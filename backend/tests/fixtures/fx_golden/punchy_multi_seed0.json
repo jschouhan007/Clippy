@@ -1,0 +1,408 @@
+{
+  "schema_version": "1.0",
+  "default_style": "punchy",
+  "scenes": [
+    {
+      "scene_id": "clip01.fx",
+      "schema_version": "1.0",
+      "style": "punchy",
+      "seed": 0,
+      "width": 1080,
+      "height": 1920,
+      "duration_e": 3.0,
+      "duration_f": 2.4635,
+      "warp": {
+        "rate_segments": [
+          {
+            "e_start": 0.1,
+            "e_end": 2.7,
+            "rate": 1.26
+          }
+        ],
+        "freezes": []
+      },
+      "cues": [
+        {
+          "cue_id": "seg0.accent",
+          "kind": "accent",
+          "clock": "E",
+          "start": 0.1,
+          "end": 2.7,
+          "intensity": 0.403,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "accent"
+          }
+        },
+        {
+          "cue_id": "seg0.flash",
+          "kind": "flash",
+          "clock": "E",
+          "start": 0.1,
+          "end": 0.22,
+          "intensity": 0.788,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "flash"
+          }
+        },
+        {
+          "cue_id": "seg0.glitch",
+          "kind": "glitch",
+          "clock": "E",
+          "start": 0.1,
+          "end": 0.28,
+          "intensity": 0.559,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "glitch"
+          }
+        },
+        {
+          "cue_id": "seg0.sfx",
+          "kind": "sfx",
+          "clock": "S",
+          "start": 0.1,
+          "end": null,
+          "intensity": 0.773,
+          "clip_ref": "clip01",
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "sfx",
+            "sample": "impact"
+          }
+        },
+        {
+          "cue_id": "seg0.shake",
+          "kind": "shake",
+          "clock": "E",
+          "start": 0.1,
+          "end": 2.7,
+          "intensity": 0.553,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "shake"
+          }
+        },
+        {
+          "cue_id": "seg0.speed",
+          "kind": "speed",
+          "clock": "E",
+          "start": 0.1,
+          "end": 2.7,
+          "intensity": 0.5,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "speed",
+            "rate": 1.26
+          }
+        },
+        {
+          "cue_id": "seg0.sticker",
+          "kind": "sticker",
+          "clock": "E",
+          "start": 0.1,
+          "end": 2.7,
+          "intensity": 0.71,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "callout",
+            "kind": "sticker"
+          }
+        },
+        {
+          "cue_id": "seg0.zoom",
+          "kind": "zoom",
+          "clock": "E",
+          "start": 0.1,
+          "end": 2.7,
+          "intensity": 0.586,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg0",
+            "word_ids": [
+              "0",
+              "1",
+              "2",
+              "3"
+            ],
+            "purpose": "punch"
+          }
+        }
+      ],
+      "caption": {
+        "template": "fx-punchy",
+        "intensity": 0.6,
+        "animation": "pop",
+        "uppercase": true,
+        "max_words_per_line": 4,
+        "position_y": 0.72
+      },
+      "hook": {
+        "text": "the quick brown fox",
+        "style": "stack",
+        "e_start": 0.1,
+        "e_end": 2.7
+      },
+      "face_track": null,
+      "matte_windows": []
+    },
+    {
+      "scene_id": "clip02.fx",
+      "schema_version": "1.0",
+      "style": "punchy",
+      "seed": 0,
+      "width": 1080,
+      "height": 1920,
+      "duration_e": 3.0,
+      "duration_f": 2.2843,
+      "warp": {
+        "rate_segments": [
+          {
+            "e_start": 0.05,
+            "e_end": 2.7,
+            "rate": 1.37
+          }
+        ],
+        "freezes": []
+      },
+      "cues": [
+        {
+          "cue_id": "seg1.accent",
+          "kind": "accent",
+          "clock": "E",
+          "start": 0.05,
+          "end": 2.7,
+          "intensity": 0.401,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "accent"
+          }
+        },
+        {
+          "cue_id": "seg1.flash",
+          "kind": "flash",
+          "clock": "E",
+          "start": 0.05,
+          "end": 0.17,
+          "intensity": 0.75,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "flash"
+          }
+        },
+        {
+          "cue_id": "seg1.glitch",
+          "kind": "glitch",
+          "clock": "E",
+          "start": 0.05,
+          "end": 0.23,
+          "intensity": 0.743,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "glitch"
+          }
+        },
+        {
+          "cue_id": "seg1.reaction",
+          "kind": "reaction",
+          "clock": "E",
+          "start": 0.05,
+          "end": 2.7,
+          "intensity": 0.834,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "callout",
+            "kind": "reaction"
+          }
+        },
+        {
+          "cue_id": "seg1.sfx",
+          "kind": "sfx",
+          "clock": "S",
+          "start": 0.05,
+          "end": null,
+          "intensity": 0.836,
+          "clip_ref": "clip02",
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "sfx",
+            "sample": "impact"
+          }
+        },
+        {
+          "cue_id": "seg1.shake",
+          "kind": "shake",
+          "clock": "E",
+          "start": 0.05,
+          "end": 2.7,
+          "intensity": 0.76,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "shake"
+          }
+        },
+        {
+          "cue_id": "seg1.speed",
+          "kind": "speed",
+          "clock": "E",
+          "start": 0.05,
+          "end": 2.7,
+          "intensity": 0.5,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "speed",
+            "rate": 1.37
+          }
+        },
+        {
+          "cue_id": "seg1.zoom",
+          "kind": "zoom",
+          "clock": "E",
+          "start": 0.05,
+          "end": 2.7,
+          "intensity": 0.37,
+          "clip_ref": null,
+          "params": {
+            "origin": "fx.resolver",
+            "beat_id": "seg1",
+            "word_ids": [
+              "4",
+              "5",
+              "6",
+              "7"
+            ],
+            "purpose": "punch"
+          }
+        }
+      ],
+      "caption": {
+        "template": "fx-punchy",
+        "intensity": 0.6,
+        "animation": "pop",
+        "uppercase": true,
+        "max_words_per_line": 4,
+        "position_y": 0.72
+      },
+      "hook": {
+        "text": "jumps over the dog",
+        "style": "stack",
+        "e_start": 0.05,
+        "e_end": 2.7
+      },
+      "face_track": null,
+      "matte_windows": []
+    }
+  ]
+}

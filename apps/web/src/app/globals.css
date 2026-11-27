@@ -1,0 +1,97 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --cf-bg: 244 247 245;
+  --cf-panel: 255 255 255;
+  --cf-deep: 237 242 239;
+  --cf-border: 211 221 215;
+  --cf-text: 12 15 16;
+  --cf-muted: 74 86 81;
+  --cf-dim: 110 122 117;
+  --cf-accent: 112 184 28;
+  --cf-accent-bright: 193 251 121;
+  --cf-accent-ink: 12 15 16;
+  --cf-moss: 233 243 236;
+  --cf-raised: 224 234 227;
+  --cf-raised-hover: 212 224 216;
+  --cf-error: 214 82 62;
+  --cf-warn: 194 134 24;
+  --background: #F4F7F5;
+  --foreground: #0C0F10;
+}
+
+html.dark {
+  --cf-bg: 12 15 16;           /* #0C0F10 */
+  --cf-panel: 20 24 25;        /* #141819 */
+  --cf-deep: 16 20 21;         /* #101415 */
+  --cf-border: 40 47 46;       /* #282F2E */
+  --cf-text: 236 240 238;      /* #ECF0EE */
+  --cf-muted: 160 170 166;     /* #A0AAA6 */
+  --cf-dim: 118 129 122;       /* #76817A */
+  --cf-accent: 193 251 121;    /* #C1FB79 */
+  --cf-accent-bright: 193 251 121;
+  --cf-accent-ink: 12 15 16;   /* #0C0F10 */
+  --cf-moss: 23 35 29;         /* #17231D */
+  --cf-raised: 32 42 35;       /* #202A23 */
+  --cf-raised-hover: 36 48 37; /* #243025 */
+  --cf-error: 246 140 122;     /* #F68C7A */
+  --cf-warn: 236 188 94;
+  --background: #0C0F10;
+  --foreground: #ECF0EE;
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+  font-family: "Inter", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@layer components {
+  .cf-label {
+    @apply block text-[11px] font-semibold uppercase tracking-[0.06em] text-cf-muted mb-1.5;
+  }
+
+  .cf-input {
+    @apply w-full px-3 py-2 bg-cf-deep border border-cf-border rounded-lg text-sm text-cf-text placeholder:text-cf-dim transition-colors focus:outline-none focus:border-cf-accent focus:ring-2 focus:ring-cf-accent/25 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  .cf-select {
+    @apply w-full px-3 py-2 bg-cf-deep border border-cf-border rounded-lg text-sm text-cf-text transition-colors focus:outline-none focus:border-cf-accent focus:ring-2 focus:ring-cf-accent/25 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  .cf-checkbox {
+    @apply w-4 h-4 rounded border border-cf-border bg-cf-deep text-cf-accent accent-[#C1FB79] focus:ring-2 focus:ring-cf-accent/30 focus:ring-offset-0 cursor-pointer shrink-0;
+  }
+
+  .cf-chip {
+    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors;
+  }
+
+  .cf-badge-mono {
+    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded border font-mono tabular-nums text-[11px] font-medium;
+  }
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgb(var(--cf-deep));
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--cf-border));
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--cf-dim));
+}

@@ -1,0 +1,127 @@
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+*.virtualenv
+
+# ---------------------------------------------------------------------------
+# Node / frontend
+# ---------------------------------------------------------------------------
+node_modules/
+.pnpm-store/
+.pnpm-debug.log*
+npm-debug.log*
+yarn-error.log*
+dist/
+build/
+.vite/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+
+# ---------------------------------------------------------------------------
+# Rust / Tauri
+# ---------------------------------------------------------------------------
+target/
+**/target/
+Cargo.lock
+
+# ---------------------------------------------------------------------------
+# Environment / secrets
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# ---------------------------------------------------------------------------
+# Local app data / runtime artifacts
+# ---------------------------------------------------------------------------
+.viralcut/
+data/
+runtime/
+*.db
+*.sqlite
+*.sqlite3
+
+# ---------------------------------------------------------------------------
+# Media outputs (never commit generated media)
+# ---------------------------------------------------------------------------
+exports/
+output/
+outputs/
+renders/
+clips/
+smoke/
+smoke_out/
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.m4v
+*.wav
+*.mp3
+*.aac
+*.srt
+*.ass
+*.vtt
+
+# ---------------------------------------------------------------------------
+# Model caches / weights (large binaries)
+# ---------------------------------------------------------------------------
+models/
+model_cache/
+.cache/
+.huggingface/
+whisper/
+*.pt
+*.pth
+*.onnx
+*.bin
+*.ckpt
+*.safetensors
+
+# ---------------------------------------------------------------------------
+# OS / editor junk
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
+
+# Reference repositories (local clones)
+reference_repos/

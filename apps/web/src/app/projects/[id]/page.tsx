@@ -1,0 +1,1541 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import { useParams } from "next/navigation";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Sparkles,
+  Film,
+  Scissors,
+  Crop,
+  Trophy,
+  Download,
+  Loader2,
+  Play,
+  Pause,
+  SlidersHorizontal,
+  Palette,
+  Volume2,
+  Globe,
+  Archive,
+  Users,
+  Wand2,
+  Copy,
+  Check,
+  X,
+  RefreshCw,
+  AlertCircle,
+  CheckCircle2,
+  Zap,
+  BarChart3,
+  Bot,
+} from "lucide-react";
+import { api } from "@/lib/api";
+import {
+  CandidateClip,
+  EditStyle,
+  FxPreview,
+  MusicTrack,
+  Project,
+  ProjectBranding,
+  RenderJob,
+  SceneBoundary,
+  SocialMetadata,
+  StylePreset,
+} from "@/types";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { useStudio } from "@/components/providers/StudioProvider";
+import { TimelineBar } from "@/components/studio/TimelineBar";
+import { ViralityBreakdown } from "@/components/studio/ViralityBreakdown";
+import { LiveCropPreviewModal } from "@/components/studio/LiveCropPreviewModal";
+import { TranscriptStudio } from "@/components/studio/TranscriptStudio";
+import { ABCompareModal } from "@/components/studio/ABCompareModal";
+import { BrandingAudioPanel } from "@/components/studio/BrandingAudioPanel";
+import { PublishPanel } from "@/components/studio/PublishPanel";
+import { PresetModal } from "@/components/studio/PresetModal";
+
+const PLATFORMS = [
+  { id: "tiktok", label: "TikTok · 9:16", dims: "1080×1920" },
+  { id: "youtube_shorts", label: "YouTube Shorts · 9:16", dims: "1080×1920" },
+  { id: "instagram_reels", label: "IG Reels · 9:16", dims: "1080×1920" },
+  { id: "instagram_post", label: "Instagram · 1:1", dims: "1080×1080" },
+  { id: "linkedin", label: "LinkedIn · 1:1", dims: "1080×1080" },
+  { id: "twitter", label: "X / Twitter · 16:9", dims: "1280×720" },
+  { id: "youtube", label: "YouTube Wide · 16:9", dims: "1920×1080" },
+];
+
+const LANGUAGES = [
+  { code: "", label: "Original Language" },
+  { code: "es", label: "Spanish (Español)" },
+  { code: "fr", label: "French (Français)" },
+  { code: "de", label: "German (Deutsch)" },
+  { code: "pt", label: "Portuguese (Português)" },
+  { code: "hi", label: "Hindi (हिन्दी)" },
+  { code: "ja", label: "Japanese (日本語)" },
+  { code: "ko", label: "Korean (한국어)" },
+  { code: "zh", label: "Chinese (中文)" },
+  { code: "ar", label: "Arabic (العربية)" },
+];
+
+function fmtTime(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+export default function ProjectStudioPage() {
+  const params = useParams();
+  const projectId = params.id as string;
+  const { toast } = useStudio();
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [activeTab, setActiveTab] = useState<"clips" | "transcript" | "branding" | "publish">("clips");
+
+  // Core data
+  const [project, setProject] = useState<Project | null>(null);
+  const [clips, setClips] = useState<CandidateClip[]>([]);
+  const [latestJob, setLatestJob] = useState<RenderJob | null>(null);
+  const [scenes, setScenes] = useState<SceneBoundary[]>([]);
+  const [presets, setPresets] = useState<Record<string, StylePreset>>({});
+  const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [branding, setBranding] = useState<ProjectBranding | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // Player state
+  const [currentTime, setCurrentTime] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [activeClipId, setActiveClipId] = useState<string | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+
+  // Studio Render Config Sidebar
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [platform, setPlatform] = useState("tiktok");
+  const [clipCount, setClipCount] = useState(5);
+  const [targetDuration, setTargetDuration] = useState<number>(30);
+  const [captionStyle, setCaptionStyle] = useState("bold_hook");
+  const [visualEffect, setVisualEffect] = useState("none");
+  const [editStyle, setEditStyle] = useState<EditStyle>("clean");
+  const [burnHook, setBurnHook] = useState(true);
+  const [punchIn, setPunchIn] = useState(false);
+  const [tightenSilence, setTightenSilence] = useState(true);
+  const [speechCleanup, setSpeechCleanup] = useState(false);
+  const [splitTwoSpeakers, setSplitTwoSpeakers] = useState(false);
+  const [framingMode, setFramingMode] = useState("auto");
+  const [musicTrack, setMusicTrack] = useState("");
+  const [targetLanguage, setTargetLanguage] = useState("");
+  const [bilingual, setBilingual] = useState(false);
+  const [hookOverrides, setHookOverrides] = useState<Record<string, string>>({});
+
+  // Operations
+  const [suggesting, setSuggesting] = useState(false);
+  const [startingRender, setStartingRender] = useState(false);
+  const [fxPreview, setFxPreview] = useState<FxPreview | null>(null);
+  const [showFxDetails, setShowFxDetails] = useState(false);
+
+  // Modals
+  const [cropModalClip, setCropModalClip] = useState<CandidateClip | null>(null);
+  const [abModalClip, setAbModalClip] = useState<CandidateClip | null>(null);
+  const [showPresetModal, setShowPresetModal] = useState(false);
+
+  // AI Viral Pack + Nemotron modal
+  const [aiModalClip, setAiModalClip] = useState<CandidateClip | null>(null);
+  const [aiMeta, setAiMeta] = useState<SocialMetadata | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [nemotronPrompt, setNemotronPrompt] = useState("Rewrite the opening 3 seconds for maximum retention and critique pacing.");
+  const [nemotronReply, setNemotronReply] = useState<string | null>(null);
+  const [nemotronLoading, setNemotronLoading] = useState(false);
+  const [copiedTitleIdx, setCopiedTitleIdx] = useState<number | null>(null);
+
+  const loadWorkspace = async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [proj, clipList, job, sceneRes, presetMap, lib, brand] = await Promise.all([
+        api.getProject(projectId),
+        api.getClips(projectId).catch(() => []),
+        api.getLatestJob(projectId).catch(() => null),
+        api.getProjectScenes(projectId).catch(() => ({ scenes: [] })),
+        api.getPresets().catch(() => ({})),
+        api.getAudioLibrary().catch(() => ({ tracks: [] })),
+        api.getBranding(projectId).catch(() => null),
+      ]);
+      setProject(proj);
+      setClips(clipList);
+      if (job) setLatestJob(job);
+      setScenes(sceneRes.scenes || []);
+      setPresets(presetMap);
+      setTracks(lib.tracks || []);
+      if (brand) {
+        setBranding(brand);
+        if (!silent) {
+          if (brand.music_track) setMusicTrack(brand.music_track);
+          if (brand.speech_cleanup) setSpeechCleanup(brand.speech_cleanup);
+        }
+      }
+    } catch (err) {
+      if (!silent) toast.error(err instanceof Error ? err.message : "Failed to load project");
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadWorkspace();
+  }, [projectId]);
+
+  // Poll downloading project
+  useEffect(() => {
+    if (!project || (project.status !== "downloading" && project.status !== "processing")) return;
+    const t = setInterval(() => loadWorkspace(true), 2500);
+    return () => clearInterval(t);
+  }, [project]);
+
+  // Poll active render job
+  useEffect(() => {
+    if (!latestJob || (latestJob.status !== "pending" && latestJob.status !== "running")) return;
+    const t = setInterval(async () => {
+      try {
+        const updated = await api.getJobStatus(latestJob.id);
+        setLatestJob(updated);
+        if (updated.status === "done") {
+          toast.success("All clips rendered & quality-checked!");
+          loadWorkspace(true);
+        } else if (updated.status === "failed") {
+          toast.error(updated.error || "Render job failed");
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 1500);
+    return () => clearInterval(t);
+  }, [latestJob, toast]);
+
+  // Keyboard shortcuts for Studio player
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (activeTab !== "clips" || !videoRef.current) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (videoRef.current.paused) {
+          videoRef.current.play().catch(() => {});
+        } else {
+          videoRef.current.pause();
+        }
+      } else if (e.code === "ArrowLeft") {
+        e.preventDefault();
+        videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 5);
+      } else if (e.code === "ArrowRight") {
+        e.preventDefault();
+        videoRef.current.currentTime = Math.min(videoRef.current.duration || 99999, videoRef.current.currentTime + 5);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab]);
+
+  const seekTo = (t: number) => {
+    setCurrentTime(t);
+    if (videoRef.current) {
+      videoRef.current.currentTime = t;
+      videoRef.current.play().catch(() => {});
+    }
+  };
+
+  const applyPreset = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    const p = presets[presetId];
+    if (!p) return;
+    setPlatform(p.platform);
+    setCaptionStyle(p.burn_captions ? p.caption_style : "none");
+    setVisualEffect(p.visual_effect);
+    setEditStyle((p.fx_style as EditStyle) || "clean");
+    setPunchIn(Boolean(p.punch_in));
+    setTightenSilence(p.tighten_silence);
+    if (p.music_path) setMusicTrack(p.music_path);
+    toast.info(`Applied style preset "${p.name}"`);
+  };
+
+  const handleSuggestClips = async () => {
+    setSuggesting(true);
+    try {
+      const suggested = await api.suggestClips(projectId, clipCount, targetDuration);
+      setClips(suggested);
+      toast.success(`Found ${suggested.length} top viral highlights!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to analyze clips");
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
+  const handlePreviewFx = async () => {
+    try {
+      const data = await api.getFxPreview(projectId, {
+        style: editStyle,
+        clipIds: selectedClipIds.length ? selectedClipIds : undefined,
+      });
+      setFxPreview(data);
+      setShowFxDetails(true);
+    } catch {
+      toast.error("Generate candidate highlights first to inspect FX timeline");
+    }
+  };
+
+  const handleAutopilot = async () => {
+    setStartingRender(true);
+    try {
+      const job = await api.startAutopilot(projectId, clipCount, captionStyle, visualEffect, targetDuration, editStyle, {
+        platform,
+        burn_hook: burnHook,
+        punch_in: punchIn,
+        music_track: musicTrack || undefined,
+        speech_cleanup: speechCleanup,
+        tighten_silence: tightenSilence,
+        target_language: targetLanguage || undefined,
+        bilingual,
+        split_two_speakers: splitTwoSpeakers || framingMode === "interview_split",
+        framing_mode: framingMode,
+        preset_id: selectedPresetId || undefined,
+      });
+      setLatestJob(job);
+      toast.info("Autopilot pipeline launched!");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to start Autopilot");
+    } finally {
+      setStartingRender(false);
+    }
+  };
+
+  const handleBatchRender = async (clipIds?: string[]) => {
+    const ids = clipIds || (selectedClipIds.length ? selectedClipIds : clips.map((c) => c.id));
+    if (ids.length === 0) {
+      toast.error("Suggest or create at least one clip first.");
+      return;
+    }
+    setStartingRender(true);
+    try {
+      const job = await api.batchRender(projectId, {
+        clip_ids: ids,
+        platform,
+        caption_style: captionStyle === "none" ? "default" : captionStyle,
+        visual_effect: visualEffect,
+        burn_captions: captionStyle !== "none",
+        punch_in: punchIn,
+        tighten_silence: tightenSilence,
+        target_duration: targetDuration,
+        style: editStyle,
+        burn_hook: burnHook,
+        hook_texts: Object.keys(hookOverrides).length ? hookOverrides : undefined,
+        music_track: musicTrack || undefined,
+        speech_cleanup: speechCleanup,
+        target_language: targetLanguage || undefined,
+        bilingual,
+        split_two_speakers: splitTwoSpeakers || framingMode === "interview_split",
+        framing_mode: framingMode,
+        preset_id: selectedPresetId || undefined,
+      });
+      setLatestJob(job);
+      toast.info(`Rendering ${ids.length} clip(s) in parallel for ${platform}...`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Batch render failed");
+    } finally {
+      setStartingRender(false);
+    }
+  };
+
+  const handleCancelJob = async () => {
+    if (!latestJob) return;
+    try {
+      const cancelled = await api.cancelJob(latestJob.id);
+      setLatestJob(cancelled);
+      toast.info("Render job cancelled");
+    } catch {
+      toast.error("Could not cancel job");
+    }
+  };
+
+  const handleRetryJob = async () => {
+    if (!latestJob) return;
+    try {
+      const retried = await api.retryJob(latestJob.id);
+      setLatestJob(retried);
+      toast.info("Retrying render job...");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Retry failed");
+    }
+  };
+
+  const handleOpenAiPack = async (clip: CandidateClip) => {
+    setAiModalClip(clip);
+    setAiMeta(null);
+    setNemotronReply(null);
+    setAiLoading(true);
+    try {
+      const meta = await api.getClipMetadata(projectId, clip.id);
+      setAiMeta(meta);
+    } catch {
+      toast.error("Failed to generate AI viral metadata");
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleAskNemotron = async () => {
+    if (!aiModalClip) return;
+    setNemotronLoading(true);
+    try {
+      const res = await api.askNemotron(aiModalClip.text || "", nemotronPrompt);
+      setNemotronReply(res.response);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Nemotron unavailable");
+    } finally {
+      setNemotronLoading(false);
+    }
+  };
+
+  const handleQuickLogAnalytics = async (clipId: string) => {
+    try {
+      await api.logAnalytics({
+        project_id: projectId,
+        clip_id: clipId,
+        platform,
+        caption_style: captionStyle,
+        visual_effect: visualEffect,
+        style_preset: selectedPresetId || editStyle,
+        is_winner: true,
+        views: 1000,
+        likes: 100,
+        completion_rate: 0.75,
+        notes: "Logged from Studio Gallery",
+      });
+      toast.success("Logged to Performance & Ranking Engine!");
+    } catch {
+      toast.error("Failed to log performance");
+    }
+  };
+
+  const toggleSelectClip = (id: string) => {
+    setSelectedClipIds((prev) => (prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id]));
+  };
+
+  if (loading && !project) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center gap-3 text-cf-muted">
+        <Loader2 className="w-6 h-6 animate-spin text-cf-accent" />
+        <span className="text-sm font-medium">Loading Creator Studio...</span>
+      </div>
+    );
+  }
+
+  if (!project) {
+    return (
+      <div className="max-w-3xl mx-auto py-16 text-center space-y-4">
+        <h2 className="text-xl font-bold tracking-tight text-cf-text">Project Not Found</h2>
+        <Link href="/">
+          <Button>Back to Dashboard</Button>
+        </Link>
+      </div>
+    );
+  }
+
+  const isImporting = project.status === "downloading" || project.status === "processing";
+  const isJobActive = Boolean(
+    latestJob && (latestJob.status === "pending" || latestJob.status === "running")
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Studio Top Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-cf-border">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-cf-dim">
+            <Link
+              href="/"
+              className="hover:text-cf-accent inline-flex items-center gap-1 transition-colors font-sans font-medium text-cf-muted"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Dashboard
+            </Link>
+            <span>/</span>
+            <span>{project.id.slice(0, 8)}</span>
+            {project.width && project.height && (
+              <>
+                <span>·</span>
+                <span>
+                  {project.width}×{project.height}
+                </span>
+              </>
+            )}
+            {project.duration && (
+              <>
+                <span>·</span>
+                <span>{fmtTime(project.duration)}</span>
+              </>
+            )}
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-cf-text truncate">
+            {project.name}
+          </h1>
+        </div>
+
+        {/* Studio Navigation Tabs */}
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-cf-panel border border-cf-border shrink-0">
+          {[
+            { id: "clips", label: "Clips & Studio", icon: Film },
+            { id: "transcript", label: "Transcript Editor", icon: Scissors },
+            { id: "branding", label: "Branding & Audio", icon: Palette },
+            { id: "publish", label: "Publish & Export", icon: Archive },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  active
+                    ? "bg-cf-raised text-cf-accent border-cf-accent/35 font-semibold"
+                    : "border-transparent text-cf-muted hover:text-cf-text hover:bg-cf-raised/50"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Importing Banner */}
+      {isImporting && (
+        <Card className="p-4 sm:p-5 border-cf-accent/35 bg-cf-moss/75 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Loader2 className="w-5 h-5 animate-spin text-cf-accent shrink-0" />
+            <div>
+              <div className="text-sm font-semibold text-cf-text">
+                Importing &amp; Building 720p Studio Proxy...
+              </div>
+              <div className="text-xs text-cf-muted">
+                Status: <span className="font-mono text-cf-accent">{project.status}</span>. Highlights &amp; Transcript Editor unlock automatically as soon as ingest completes.
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {(project.status === "failed" || project.status === "error") && (
+        <Card className="p-4 sm:p-5 border-cf-error/45 bg-cf-error/10 flex items-center gap-3 text-cf-error text-sm">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span>Video import failed. Check URL accessibility or try uploading a local file instead.</span>
+        </Card>
+      )}
+
+      {/* TAB 1: CLIPS & STUDIO (Kept mounted across tab switches so Transcript seek plays cleanly) */}
+      <div className={activeTab === "clips" ? "grid grid-cols-1 xl:grid-cols-12 gap-6 items-start" : "hidden"}>
+        {/* Left Main Workspace */}
+        <div className="xl:col-span-8 space-y-6">
+          {/* Proxy Video Player + Timeline Scrubber */}
+          {(project.status === "ready" || project.status === "completed") && (
+              <Card className="overflow-hidden p-4 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-cf-muted">
+                      Master Preview Player
+                    </span>
+                    <span className="text-[11px] font-mono text-cf-dim hidden sm:inline">
+                      Shortcuts: Space (Play) · ←/→ (±5s)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        if (!videoRef.current) return;
+                        if (videoRef.current.paused) videoRef.current.play().catch(() => {});
+                        else videoRef.current.pause();
+                      }}
+                    >
+                      {isPlaying ? (
+                        <Pause className="w-3.5 h-3.5" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" />
+                      )}
+                      {isPlaying ? "Pause" : "Play"}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[380px] flex items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    src={api.getProxyUrl(project.id)}
+                    controls
+                    playsInline
+                    onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+
+                <TimelineBar
+                  duration={project.duration || 1}
+                  currentTime={currentTime}
+                  clips={clips}
+                  scenes={scenes}
+                  activeClipId={activeClipId}
+                  onSeek={seekTo}
+                  onSelectClip={(c) => {
+                    setActiveClipId(c.id);
+                    seekTo(c.start);
+                  }}
+                />
+              </Card>
+            )}
+
+            {/* Active / Latest Render Job Progress Card */}
+            {latestJob &&
+              (latestJob.status !== "done" || (latestJob.output_paths?.length || 0) === 0) && (
+                <Card className="p-4 sm:p-5 space-y-3 border-cf-accent/35 bg-cf-moss/60">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2.5 text-sm font-semibold text-cf-text min-w-0">
+                      {isJobActive ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-cf-accent shrink-0" />
+                      ) : latestJob.status === "failed" ? (
+                        <AlertCircle className="w-4 h-4 text-cf-error shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 text-cf-dim shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {latestJob.stage_message || `Job Status: ${latestJob.status}`}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs font-mono tabular-nums font-semibold text-cf-accent">
+                        {Math.round((latestJob.progress || 0) * 100)}%
+                      </span>
+                      {isJobActive && (
+                        <Button size="sm" variant="danger" onClick={handleCancelJob}>
+                          Cancel
+                        </Button>
+                      )}
+                      {(latestJob.status === "failed" || latestJob.status === "cancelled") && (
+                        <Button size="sm" variant="secondary" onClick={handleRetryJob}>
+                          <RefreshCw className="w-3.5 h-3.5" /> Retry
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <Progress value={(latestJob.progress || 0) * 100} max={100} />
+                  {latestJob.error && (
+                    <div className="text-xs font-mono text-cf-error">{latestJob.error}</div>
+                  )}
+                </Card>
+              )}
+
+            {/* Rendered Clips Gallery */}
+            {latestJob?.status === "done" && (latestJob.output_paths?.length || 0) > 0 && (
+              <Card className="p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cf-border">
+                  <div>
+                    <h2 className="text-base font-bold tracking-tight text-cf-text flex items-center gap-2">
+                      <CheckCircle2 className="w-5 h-5 text-cf-accent" />
+                      Rendered Exports ({latestJob.output_paths.length})
+                    </h2>
+                    <div className="text-xs font-mono text-cf-muted flex flex-wrap items-center gap-2 mt-1">
+                      {latestJob.manifest?.platform && (
+                        <span>Platform: {latestJob.manifest.platform}</span>
+                      )}
+                      {latestJob.manifest?.encoder && (
+                        <span className="cf-badge-mono bg-cf-deep border-cf-border text-cf-text">
+                          <Zap className="w-3 h-3 text-cf-accent" />
+                          {latestJob.manifest.encoder}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <a
+                    href={api.getExportZipUrl(latestJob.id)}
+                    download={`clipforge_export_${latestJob.id.slice(0, 8)}.zip`}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cf-accent hover:bg-cf-accent/90 text-cf-accent-ink text-xs font-semibold transition-colors"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    Export ZIP Bundle
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {latestJob.output_paths.map((_, idx) => {
+                    const meta =
+                      latestJob.manifest?.clips?.[idx] ||
+                      latestJob.manifest?.variants?.[idx];
+                    const jobPlat = latestJob.manifest?.platform || platform;
+                    const aspectClass = ["youtube", "twitter", "landscape"].includes(jobPlat)
+                      ? "aspect-video"
+                      : ["instagram_post", "linkedin", "square"].includes(jobPlat)
+                      ? "aspect-square"
+                      : "aspect-[9/16]";
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-cf-border bg-cf-deep overflow-hidden flex flex-col"
+                      >
+                        <div className={`bg-black ${aspectClass} max-h-[300px] flex items-center justify-center border-b border-cf-border`}>
+                          <video
+                            src={api.getDownloadUrl(latestJob.id, idx)}
+                            controls
+                            playsInline
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+
+                        <div className="p-3 space-y-2.5 flex-1 flex flex-col justify-between">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold font-mono text-cf-text truncate">
+                                {meta?.label || meta?.clip_id || `Clip #${idx + 1}`}
+                              </span>
+                              {meta?.qa_passed !== false ? (
+                                <span className="cf-badge-mono bg-cf-moss border-cf-accent/30 text-cf-accent shrink-0">
+                                  QA Passed
+                                </span>
+                              ) : (
+                                <span className="cf-badge-mono bg-cf-warn/15 border-cf-warn/35 text-cf-warn shrink-0">
+                                  QA Warning
+                                </span>
+                              )}
+                            </div>
+
+                            {meta?.tracking_mode && (
+                              <div
+                                title={meta.fallback_reason || undefined}
+                                className="cf-badge-mono bg-cf-panel border-cf-border text-cf-muted"
+                              >
+                                Track: {meta.tracking_mode.replace("_", " ")}
+                              </div>
+                            )}
+
+                            {meta?.fallback_reason && (
+                              <p className="text-[11px] text-cf-warn leading-snug">
+                                Note: {meta.fallback_reason}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 pt-1">
+                            <a
+                              href={api.getDownloadUrl(latestJob.id, idx)}
+                              download={`clip_${idx + 1}.mp4`}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-raised hover:bg-cf-accent hover:text-cf-accent-ink border border-cf-border text-xs font-semibold text-cf-text transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" /> Download
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickLogAnalytics(meta?.clip_id || `clip_${idx}`)}
+                              className="p-1.5 rounded-lg bg-cf-panel border border-cf-border text-cf-muted hover:text-cf-accent hover:border-cf-accent/40 transition-colors"
+                              title="Log as performing winner in Analytics"
+                              aria-label="Log to Analytics"
+                            >
+                              <BarChart3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+            )}
+
+            {/* Candidate Highlights */}
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold tracking-[-0.02em] text-cf-text">
+                    AI Viral Highlight Candidates ({clips.length})
+                  </h2>
+                  <p className="text-xs text-cf-muted mt-0.5">
+                    Click any thumbnail to jump in the timeline, inspect live speaker framing, or launch A/B style variants.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {selectedClipIds.length > 0 && (
+                    <Button
+                      size="sm"
+                      onClick={() => handleBatchRender(selectedClipIds)}
+                      disabled={startingRender || isJobActive}
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      Render Selected ({selectedClipIds.length})
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={handleSuggestClips}
+                    disabled={suggesting || isImporting}
+                  >
+                    {suggesting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-cf-accent" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-cf-accent" />
+                    )}
+                    Suggest Viral Clips
+                  </Button>
+                </div>
+              </div>
+
+              {clips.length === 0 ? (
+                <Card className="p-10 text-center border-dashed border-cf-border bg-cf-panel/70 space-y-3">
+                  <Sparkles className="w-8 h-8 text-cf-accent mx-auto" />
+                  <div className="text-sm font-semibold text-cf-text">
+                    No highlight candidates generated yet
+                  </div>
+                  <p className="text-xs text-cf-muted max-w-md mx-auto">
+                    Click &ldquo;Suggest Viral Clips&rdquo; to transcribe &amp; rank top hooks, or run Full AI Autopilot from the right studio panel.
+                  </p>
+                </Card>
+              ) : (
+                <div className="space-y-3.5">
+                  {clips.map((clip, index) => {
+                    const score = Math.round(
+                      (clip.scores?.final ??
+                        clip.scores?.combined ??
+                        clip.scores?.rule ??
+                        clip.scores?.hook ??
+                        0.8) * 100
+                    );
+                    const checked = selectedClipIds.includes(clip.id);
+                    return (
+                      <Card
+                        key={clip.id}
+                        className={`p-4 transition-colors ${
+                          activeClipId === clip.id
+                            ? "border-cf-accent/60 bg-cf-moss/45 ring-1 ring-cf-accent/30"
+                            : ""
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row gap-4">
+                          {/* Thumbnail */}
+                          <div className="relative w-full sm:w-40 aspect-video sm:aspect-[4/3] rounded-lg overflow-hidden bg-cf-deep border border-cf-border shrink-0 group">
+                            <img
+                              src={api.getClipThumbnailUrl(projectId, clip.id)}
+                              alt={`Clip ${clip.id}`}
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = "none";
+                              }}
+                              className="w-full h-full object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveClipId(clip.id);
+                                seekTo(clip.start);
+                              }}
+                              className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-cf-accent"
+                              title="Play in master player"
+                              aria-label={`Play clip ${clip.id}`}
+                            >
+                              <Play className="w-7 h-7 fill-current" />
+                            </button>
+                            <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-cf-bg/90 border border-cf-border text-cf-text text-[10px] font-mono tabular-nums">
+                              {fmtTime(clip.duration)}
+                            </div>
+                          </div>
+
+                          {/* Details */}
+                          <div className="flex-1 min-w-0 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleSelectClip(clip.id)}
+                                  className="cf-checkbox"
+                                  title="Select for batch export"
+                                />
+                                <span className="text-xs font-semibold font-mono text-cf-text">
+                                  #{index + 1} · {clip.id}
+                                </span>
+                                <span className="text-[11px] font-mono tabular-nums text-cf-dim">
+                                  {fmtTime(clip.start)} → {fmtTime(clip.end)}
+                                </span>
+                              </div>
+
+                              <span className="cf-badge-mono bg-cf-moss border-cf-accent/35 text-cf-accent font-semibold">
+                                Viral Score {score}%
+                              </span>
+                            </div>
+
+                            <p
+                              onClick={() => {
+                                setActiveClipId(clip.id);
+                                seekTo(clip.start);
+                              }}
+                              className="text-xs sm:text-sm text-cf-text leading-relaxed line-clamp-3 cursor-pointer hover:text-cf-accent transition-colors"
+                            >
+                              &ldquo;{clip.text}&rdquo;
+                            </p>
+
+                            {clip.rationale && (
+                              <p className="text-[11px] text-cf-muted italic">{clip.rationale}</p>
+                            )}
+
+                            <ViralityBreakdown scores={clip.scores || {}} />
+
+                            {burnHook && (
+                              <div className="pt-1">
+                                <input
+                                  type="text"
+                                  placeholder="Optional hook banner override (leave empty to auto-extract)"
+                                  value={hookOverrides[clip.id] || ""}
+                                  onChange={(e) =>
+                                    setHookOverrides((prev) => ({
+                                      ...prev,
+                                      [clip.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="cf-input py-1.5 text-[11px]"
+                                />
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => setCropModalClip(clip)}
+                              >
+                                <Crop className="w-3.5 h-3.5 text-cf-accent" />
+                                Live Crop
+                              </Button>
+
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => setAbModalClip(clip)}
+                              >
+                                <Trophy className="w-3.5 h-3.5 text-cf-accent" />
+                                A/B Variants
+                              </Button>
+
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => handleOpenAiPack(clip)}
+                              >
+                                <Wand2 className="w-3.5 h-3.5 text-cf-accent" />
+                                AI Viral Pack
+                              </Button>
+
+                              <Button
+                                size="sm"
+                                onClick={() => handleBatchRender([clip.id])}
+                                disabled={startingRender || isJobActive}
+                                className="ml-auto"
+                              >
+                                <Film className="w-3.5 h-3.5" />
+                                Render Clip
+                              </Button>
+                            </div>
+                          </div>
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Sticky Export Sidebar */}
+          <div className="xl:col-span-4 xl:sticky xl:top-20 space-y-4">
+            <Card className="p-5 space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-cf-border">
+                <h3 className="text-sm font-semibold tracking-tight text-cf-text flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-cf-accent" />
+                  Export Studio Controls
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowPresetModal(true)}
+                  className="text-xs font-medium text-cf-accent hover:underline"
+                >
+                  Save / Import Preset
+                </button>
+              </div>
+
+              {/* Reusable Style Preset */}
+              <div>
+                <label className="cf-label">Style Preset</label>
+                <select
+                  value={selectedPresetId}
+                  onChange={(e) => applyPreset(e.target.value)}
+                  className="cf-select text-xs"
+                >
+                  <option value="">Custom Studio Settings</option>
+                  {Object.values(presets).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.platform.replace("_", " ")})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Target Platform */}
+              <div>
+                <label className="cf-label">Target Platform &amp; Aspect Ratio</label>
+                <select
+                  value={platform}
+                  onChange={(e) => {
+                    setPlatform(e.target.value);
+                    setSelectedPresetId("");
+                  }}
+                  className="cf-select text-xs"
+                >
+                  {PLATFORMS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label} ({p.dims})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Framing / Crop Style Choice */}
+              <div>
+                <label className="cf-label">Clip Framing &amp; Crop Layout</label>
+                <select
+                  value={framingMode}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setFramingMode(next);
+                    if (next === "interview_split") setSplitTwoSpeakers(true);
+                    else if (next === "cropped" || next === "blurred_fit" || next === "center") setSplitTwoSpeakers(false);
+                  }}
+                  className="cf-select text-xs"
+                >
+                  <option value="auto">Auto Smart (Crop + Blurred Fit Fallback)</option>
+                  <option value="cropped">Vertical Crop Only (Reels / Shorts Full-Bleed)</option>
+                  <option value="blurred_fit">Full Frame + Blurred Background</option>
+                  <option value="interview_split">Two-Speaker Split Screen</option>
+                  <option value="center">Static Center Crop</option>
+                </select>
+                <p className="mt-1 text-[11px] leading-snug text-cf-dim">
+                  Choose <span className="text-cf-muted font-medium">Vertical Crop Only</span> for edge-to-edge Reels/Shorts crops, or <span className="text-cf-muted font-medium">Auto Smart</span> / <span className="text-cf-muted font-medium">Blurred</span> for wide uncropped shots.
+                </p>
+              </div>
+
+              {/* Clips & Duration */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="cf-label">Clips Count</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={15}
+                    value={clipCount}
+                    onChange={(e) =>
+                      setClipCount(Math.max(1, parseInt(e.target.value, 10) || 1))
+                    }
+                    className="cf-input text-xs font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="cf-label">Target Length (s)</label>
+                  <select
+                    value={targetDuration}
+                    onChange={(e) => setTargetDuration(parseInt(e.target.value, 10))}
+                    className="cf-select text-xs"
+                  >
+                    <option value={15}>15s Ultra Short</option>
+                    <option value={30}>30s Viral Reel</option>
+                    <option value={45}>45s Story Arc</option>
+                    <option value={60}>60s Deep Dive</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Captions & Filter FX */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="cf-label">Caption Theme</label>
+                  <select
+                    value={captionStyle}
+                    onChange={(e) => {
+                      setCaptionStyle(e.target.value);
+                      setSelectedPresetId("");
+                    }}
+                    className="cf-select text-xs"
+                  >
+                    <option value="default">Active Pill</option>
+                    <option value="bold_hook">Bold Hook</option>
+                    <option value="hormozi">Hormozi Pop</option>
+                    <option value="mrbeast">MrBeast High-Energy</option>
+                    <option value="karaoke_yellow">Karaoke Yellow</option>
+                    <option value="karaoke_green">Karaoke Green</option>
+                    <option value="clean_white">Clean White</option>
+                    <option value="minimal">Minimal Clean</option>
+                    <option value="podcast">Podcast</option>
+                    <option value="none">No Captions</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="cf-label">Visual Grade FX</label>
+                  <select
+                    value={visualEffect}
+                    onChange={(e) => {
+                      setVisualEffect(e.target.value);
+                      setSelectedPresetId("");
+                    }}
+                    className="cf-select text-xs"
+                  >
+                    <option value="none">Clean Original</option>
+                    <option value="cinematic">Cinematic Lut</option>
+                    <option value="vibrant">Vibrant Pop</option>
+                    <option value="warm_vintage">Warm Vintage</option>
+                    <option value="cinematic_vignette">Cinema Vignette</option>
+                    <option value="vignette">Soft Vignette</option>
+                    <option value="sharpen">Crisp Sharpen</option>
+                    <option value="cool_blue">Cool Blue</option>
+                    <option value="noir">Moody Noir B&amp;W</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* AI FX Energy & Preview */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="cf-label mb-0">Dynamic FX Energy</label>
+                  <button
+                    type="button"
+                    onClick={handlePreviewFx}
+                    className="text-[11px] font-medium text-cf-accent hover:underline"
+                  >
+                    Inspect FX Cues
+                  </button>
+                </div>
+                <select
+                  value={editStyle}
+                  onChange={(e) => {
+                    setEditStyle(e.target.value as EditStyle);
+                    setSelectedPresetId("");
+                  }}
+                  className="cf-select text-xs"
+                >
+                  <option value="clean">Clean (Subtle cuts &amp; safe framing)</option>
+                  <option value="punchy">Punchy (Dynamic punch-ins &amp; SFX)</option>
+                  <option value="cinematic">Cinematic (Letterbox &amp; warm grade)</option>
+                  <option value="chaotic">Chaotic (High-retention edits)</option>
+                </select>
+                {showFxDetails && fxPreview && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-cf-deep border border-cf-border text-[11px] space-y-1">
+                    <div className="flex justify-between font-semibold text-cf-text">
+                      <span>FX Schedule Preview ({fxPreview.style})</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowFxDetails(false)}
+                        className="text-cf-dim hover:text-cf-text"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div className="font-mono text-cf-muted">
+                      {fxPreview.clips.length} scenes · Seed {fxPreview.seed}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Translation & Music Quick Selectors */}
+              <div className="grid grid-cols-1 gap-3">
+                <div>
+                  <label className="cf-label flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5 text-cf-accent" />
+                    Subtitle Translation (Local Argos / LLM)
+                  </label>
+                  <select
+                    value={targetLanguage}
+                    onChange={(e) => setTargetLanguage(e.target.value)}
+                    className="cf-select text-xs"
+                  >
+                    {LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                  {targetLanguage && (
+                    <label className="flex items-center gap-2 text-xs text-cf-muted mt-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={bilingual}
+                        onChange={(e) => setBilingual(e.target.checked)}
+                        className="cf-checkbox"
+                      />
+                      Bilingual Dual Captions (Original + Translated)
+                    </label>
+                  )}
+                </div>
+
+                <div>
+                  <label className="cf-label flex items-center gap-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-cf-accent" />
+                    Background Music Bed
+                  </label>
+                  <select
+                    value={musicTrack}
+                    onChange={(e) => {
+                      setMusicTrack(e.target.value);
+                      setSelectedPresetId("");
+                    }}
+                    className="cf-select text-xs"
+                  >
+                    <option value="">None (or Project Branding Default)</option>
+                    {musicTrack && !tracks.some((t) => t.id === musicTrack) && (
+                      <option value={musicTrack}>Custom Branding Track</option>
+                    )}
+                    {tracks.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.bpm} BPM)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Pro Toggles */}
+              <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2.5 text-xs">
+                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer">
+                  <span>Burn Opening Hook Text Overlay</span>
+                  <input
+                    type="checkbox"
+                    checked={burnHook}
+                    onChange={(e) => setBurnHook(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer">
+                  <span>Opening Punch-In Camera Zoom</span>
+                  <input
+                    type="checkbox"
+                    checked={punchIn}
+                    onChange={(e) => {
+                      setPunchIn(e.target.checked);
+                      setSelectedPresetId("");
+                    }}
+                    className="cf-checkbox"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer">
+                  <span className="flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-cf-accent" />
+                    Two-Speaker Split Screen Framing
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={splitTwoSpeakers || framingMode === "interview_split"}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSplitTwoSpeakers(checked);
+                      if (checked && framingMode !== "auto" && framingMode !== "interview_split") {
+                        setFramingMode("interview_split");
+                      } else if (!checked && framingMode === "interview_split") {
+                        setFramingMode("auto");
+                      }
+                    }}
+                    className="cf-checkbox"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer">
+                  <span>Tighten Dead Silence Pauses</span>
+                  <input
+                    type="checkbox"
+                    checked={tightenSilence}
+                    onChange={(e) => {
+                      setTightenSilence(e.target.checked);
+                      setSelectedPresetId("");
+                    }}
+                    className="cf-checkbox"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer">
+                  <span>Speech Noise Denoiser + Loudnorm</span>
+                  <input
+                    type="checkbox"
+                    checked={speechCleanup}
+                    onChange={(e) => setSpeechCleanup(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+              </div>
+
+              {/* CTA Buttons */}
+              <div className="space-y-2.5 pt-1">
+                <Button
+                  size="lg"
+                  onClick={handleAutopilot}
+                  disabled={startingRender || isJobActive || isImporting}
+                  className="w-full"
+                >
+                  {startingRender || isJobActive ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  Run One-Click AI Autopilot
+                </Button>
+
+                {clips.length > 0 && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => handleBatchRender()}
+                    disabled={startingRender || isJobActive}
+                    className="w-full"
+                  >
+                    <Film className="w-4 h-4" />
+                    Render{" "}
+                    {selectedClipIds.length > 0
+                      ? `Selected (${selectedClipIds.length})`
+                      : `All (${clips.length}) Clips`}
+                  </Button>
+                )}
+              </div>
+            </Card>
+          </div>
+      </div>
+
+      {/* TAB 2: TRANSCRIPT STUDIO (Kept mounted so search/selections/diarization persist) */}
+      <div className={activeTab === "transcript" ? "block" : "hidden"}>
+        <TranscriptStudio
+          projectId={projectId}
+          currentTime={currentTime}
+          onSeek={(t) => {
+            setCurrentTime(t);
+            if (videoRef.current) {
+              videoRef.current.currentTime = t;
+              videoRef.current.play().catch(() => {});
+            }
+          }}
+          onClipCreated={() => {
+            loadWorkspace(true);
+            setActiveTab("clips");
+          }}
+          selectedClipId={activeClipId}
+        />
+      </div>
+
+      {/* TAB 3: BRANDING & AUDIO */}
+      {activeTab === "branding" && (
+        <BrandingAudioPanel
+          projectId={projectId}
+          onBrandingSaved={(b) => {
+            setBranding(b);
+            setMusicTrack(b.music_track || "");
+            setSpeechCleanup(b.speech_cleanup);
+          }}
+        />
+      )}
+
+      {/* TAB 4: PUBLISH & EXPORT */}
+      {activeTab === "publish" && (
+        <PublishPanel projectId={projectId} latestJob={latestJob} clips={clips} />
+      )}
+
+      {/* MODALS */}
+      {cropModalClip && (
+        <LiveCropPreviewModal
+          projectId={projectId}
+          clipId={cropModalClip.id}
+          clipStart={cropModalClip.start}
+          clipEnd={cropModalClip.end}
+          platform={platform}
+          initialFramingMode={framingMode}
+          onFramingModeChange={(next) => {
+            setFramingMode(next);
+            if (next === "interview_split") setSplitTwoSpeakers(true);
+            else if (["cropped", "blurred_fit", "center"].includes(next)) setSplitTwoSpeakers(false);
+          }}
+          onClose={() => setCropModalClip(null)}
+        />
+      )}
+
+      {abModalClip && (
+        <ABCompareModal
+          projectId={projectId}
+          clip={abModalClip}
+          platform={platform}
+          onClose={() => setAbModalClip(null)}
+          onWinnerPicked={(v) => {
+            if (v.caption_style) setCaptionStyle(v.caption_style);
+            if (v.visual_effect) setVisualEffect(v.visual_effect);
+            if (v.style) setEditStyle(v.style as EditStyle);
+          }}
+        />
+      )}
+
+      {showPresetModal && (
+        <PresetModal
+          currentConfig={{
+            caption_style: captionStyle === "none" ? "default" : captionStyle,
+            visual_effect: visualEffect,
+            platform,
+            fx_style: editStyle,
+            burn_captions: captionStyle !== "none",
+            punch_in: punchIn,
+            tighten_silence: tightenSilence,
+            pad_colour: "black",
+            music_path: musicTrack || null,
+          }}
+          onClose={() => setShowPresetModal(false)}
+          onSaved={(created) => {
+            setPresets((prev) => ({ ...prev, [created.id]: created }));
+            setSelectedPresetId(created.id);
+          }}
+        />
+      )}
+
+      {/* AI Viral Pack & Nemotron Modal */}
+      {aiModalClip && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-cf-panel border border-cf-border rounded-xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-cf-border bg-cf-deep/75 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-cf-accent" />
+                <h3 className="text-sm font-semibold tracking-tight text-cf-text">
+                  AI Viral Copy Pack &amp; Coach ·{" "}
+                  <span className="font-mono text-cf-muted">{aiModalClip.id}</span>
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiModalClip(null)}
+                className="p-1 rounded-md text-cf-dim hover:text-cf-text hover:bg-cf-raised transition-colors"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              {aiLoading ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-cf-muted">
+                  <Loader2 className="w-4 h-4 animate-spin text-cf-accent" /> Generating hooks, titles &amp; hashtags...
+                </div>
+              ) : aiMeta ? (
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-lg bg-cf-moss border border-cf-accent/35">
+                    <div className="text-[11px] font-mono uppercase tracking-wider font-semibold text-cf-accent mb-1.5">
+                      Suggested Burned Hook Text
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-sm font-semibold text-cf-text">
+                        {aiMeta.hook_overlay}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setHookOverrides((prev) => ({
+                            ...prev,
+                            [aiModalClip.id]: aiMeta.hook_overlay,
+                          }));
+                          setBurnHook(true);
+                          toast.success("Applied hook overlay to clip!");
+                        }}
+                      >
+                        Apply Hook
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="cf-label mb-1">Viral Titles</div>
+                    {aiMeta.titles.map((t, i) => (
+                      <div
+                        key={i}
+                        className="p-2.5 rounded-lg bg-cf-deep border border-cf-border flex items-center justify-between gap-2"
+                      >
+                        <span className="text-cf-text">{t}</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await navigator.clipboard.writeText(t);
+                            setCopiedTitleIdx(i);
+                            setTimeout(() => setCopiedTitleIdx(null), 1500);
+                          }}
+                          className="p-1 rounded text-cf-dim hover:text-cf-accent transition-colors"
+                          aria-label="Copy title"
+                        >
+                          {copiedTitleIdx === i ? (
+                            <Check className="w-3.5 h-3.5 text-cf-accent" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div>
+                    <div className="cf-label mb-1">Description &amp; Hashtags</div>
+                    <p className="text-cf-muted leading-relaxed">{aiMeta.description}</p>
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {aiMeta.hashtags.map((h) => (
+                        <span
+                          key={h}
+                          className="cf-badge-mono bg-cf-raised border-cf-border text-cf-accent"
+                        >
+                          {h}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Nemotron Critique */}
+              <div className="pt-4 border-t border-cf-border space-y-3">
+                <div className="font-semibold text-cf-text flex items-center gap-1.5">
+                  <Bot className="w-4 h-4 text-cf-accent" /> AI Script &amp; Hook Coach (OpenRouter)
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={nemotronPrompt}
+                    onChange={(e) => setNemotronPrompt(e.target.value)}
+                    className="cf-input flex-1 text-xs"
+                  />
+                  <Button size="sm" onClick={handleAskNemotron} disabled={nemotronLoading}>
+                    {nemotronLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      "Ask Coach"
+                    )}
+                  </Button>
+                </div>
+                {nemotronReply && (
+                  <div className="p-3.5 rounded-lg bg-cf-deep border border-cf-border whitespace-pre-wrap leading-relaxed text-cf-text">
+                    {nemotronReply}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
