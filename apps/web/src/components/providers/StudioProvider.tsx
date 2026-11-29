@@ -38,7 +38,7 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     try {
-      const saved = localStorage.getItem("clipforge-theme") as Theme | null;
+      const saved = (localStorage.getItem("clipcat-theme") || localStorage.getItem("clipforge-theme")) as Theme | null;
       if (saved === "light" || saved === "dark") {
         setTheme(saved);
         document.documentElement.classList.toggle("dark", saved === "dark");
@@ -53,7 +53,7 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const next = prev === "dark" ? "light" : "dark";
       document.documentElement.classList.toggle("dark", next === "dark");
       try {
-        localStorage.setItem("clipforge-theme", next);
+        localStorage.setItem("clipcat-theme", next);
       } catch {
         // ignore
       }

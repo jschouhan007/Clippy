@@ -70,7 +70,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
   const [targetPlatform, setTargetPlatform] = useState("youtube_shorts");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [tags, setTags] = useState("shorts, viral, clipforge");
+  const [tags, setTags] = useState("shorts, viral, clipcat");
   const [privacyStatus, setPrivacyStatus] = useState("private");
   const [publicVideoUrl, setPublicVideoUrl] = useState("");
   const [publishing, setPublishing] = useState(false);
@@ -161,7 +161,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
         clip_index: selectedClipIdx,
         clip_id: manifestClip?.clip_id || latestJob.manifest?.clip_id,
         platform: targetPlatform,
-        title: title.trim() || "ClipForge Highlight",
+        title: title.trim() || "ClipCat AI Highlight",
         description: description.trim(),
         tags: tags
           .split(",")
@@ -207,7 +207,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
         {hasDoneRender && latestJob ? (
           <a
             href={api.getExportZipUrl(latestJob.id)}
-            download={`clipforge_bundle_${latestJob.id.slice(0, 8)}.zip`}
+            download={`clipcat_bundle_${latestJob.id.slice(0, 8)}.zip`}
             className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-cf-accent hover:bg-cf-accent/90 text-cf-accent-ink text-xs font-semibold whitespace-nowrap transition-colors"
           >
             <Archive className="w-4 h-4" />

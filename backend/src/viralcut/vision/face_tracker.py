@@ -1,4 +1,4 @@
-"""Active-speaker, group, person, and motion reframing pipeline for ClipForge AI.
+"""Active-speaker, group, person, and motion reframing pipeline for ClipCat AI.
 
 Upgraded shot-level reframing engine implementing:
 1. Decoded-PTS sequential frame reading (VFR-accurate) & exact display

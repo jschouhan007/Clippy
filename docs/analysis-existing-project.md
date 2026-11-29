@@ -1,7 +1,7 @@
-# ClipForge AI / ViralCut — Analysis of the Existing Project
+# ClipCat AI / ViralCut — Analysis of the Existing Project
 
 > Research deliverable for the orchestrated project whose end goal is:
-> *"make the best AI-based clip maker (ClipForge AI / Vir) by studying and porting capabilities from the supoclip repo."*
+> *"make the best AI-based clip maker (ClipCat AI / Vir) by studying and porting capabilities from the supoclip repo."*
 >
 > This document is **research only**. No source code was modified. It captures the *as-implemented* state of the repository at `d:/All Projects/Vir`.
 
@@ -11,7 +11,7 @@
 
 ### 1.1 What the project is
 
-**ClipForge AI** (internal package codename **`viralcut`**, version `0.1.0`, schema version `1.0.0`) is a **local-first, zero-cost, Windows 11-first** AI short-form video maker.
+**ClipCat AI** (internal package codename **`viralcut`**, version `0.1.0`, schema version `1.0.0`) is a **local-first, zero-cost, Windows 11-first** AI short-form video maker.
 
 Its purpose: turn a single long source video (podcast, lecture, interview, YouTube download) into **N vertical 9:16 clips** (`1080x1920`, sub-60s) that are ready for TikTok / Reels / Shorts — with intelligent moment selection, smart speaker tracking, burned captions, social metadata, and automated quality checks.
 

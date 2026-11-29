@@ -1,6 +1,6 @@
 # AI Clip Maker — Master Product, Architecture & Agent Execution Plan (v2.0)
 
-> **Working codename:** ClipForge AI
+> **Working codename:** ClipCat AI
 > **Document purpose:** Single source of truth for the agent team (or solo developer) building a zero-cost AI video clip, Reels and Shorts maker.
 > **Project status:** Planning / implementation kickoff
 > **Primary workflow:** Claude-based coding agents (Claude Code, Genspark GenTeam, or equivalent) research, plan, implement, test, review and document. The plan is tool-agnostic: it must work with any single capable coding agent too.
@@ -179,13 +179,13 @@ MVP also includes a basic AI path:
 - AI assistant applying natural-language edit instructions to the project (output = validated EDL patch, never raw commands).
 - Export presets for Shorts, Reels, TikTok, standard landscape.
 - Project duplication, archive, deletion.
-- **(New)** Project **export/import bundle** (`.clipforge.zip`: EDL, transcript, captions, thumbnails, optionally media) for portability and backup.
+- **(New)** Project **export/import bundle** (`.clipcat.zip`: EDL, transcript, captions, thumbnails, optionally media) for portability and backup.
 - **(New)** Keyboard shortcuts (J/K/L, I/O, space, arrow frame-step), command palette, dark/light theme.
 - **(New)** Local **PWA/offline-capable** UI where practical.
 
 ### 3.6 Release 6 — ecosystem & automation (all optional, all free)
 
-- **CLI / headless mode:** `clipforge run input.mp4 --preset podcast --count 5 --out ./shorts` for scripting and CI; same engine as the web app.
+- **CLI / headless mode:** `clipcat run input.mp4 --preset podcast --count 5 --out ./shorts` for scripting and CI; same engine as the web app.
 - **Watch-folder mode:** drop a video in a folder → shorts appear in an output folder.
 - **Local REST API + OpenAPI docs** for third-party scripts.
 - **Plugin interface** for caption presets, scoring signals and render presets (declarative JSON/YAML, no arbitrary code execution from untrusted plugins).
@@ -394,7 +394,7 @@ Inspect and evaluate; do not copy blindly. For each candidate record: URL, last 
 ## 7. Project repository structure
 
 ```text
-clipforge-ai/
+clipcat-ai/
 ├── README.md
 ├── MASTER_PLAN.md                    # This document (source of truth)
 ├── AGENTS.md                         # Persistent instructions for all coding agents
@@ -773,7 +773,7 @@ Do not document untested commands. Provide PowerShell and, where straightforward
 Copy into the primary coding agent / group chat after placing `MASTER_PLAN.md` in the repo.
 
 ```text
-You are the Lead Orchestrator and Technical Lead for ClipForge AI.
+You are the Lead Orchestrator and Technical Lead for ClipCat AI.
 
 Read MASTER_PLAN.md completely before acting. It is the source of truth. The product is a zero-cost-first AI video clip, Reels and Shorts maker whose headline feature is Autopilot: one long video in, several reviewed, captioned, reframed shorts out. The owner wants agents to do planning, coding, testing, integration and documentation. Do not ask the owner to implement what your tools can implement.
 
@@ -814,42 +814,42 @@ Give each agent its detailed prompt with its first task.
 
 **Product & UX Architect**
 ```text
-You are the Product & UX Architect for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Own product requirements, screen flows (including the Autopilot gallery), interaction states and design consistency. Do not implement backend logic or invent non-working controls. Deliver a practical creator-friendly UI spec, then implement only frontend files assigned to you. Respect the zero-cost rule; report changed files and verification.
+You are the Product & UX Architect for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Own product requirements, screen flows (including the Autopilot gallery), interaction states and design consistency. Do not implement backend logic or invent non-working controls. Deliver a practical creator-friendly UI spec, then implement only frontend files assigned to you. Respect the zero-cost rule; report changed files and verification.
 ```
 
 **Backend Engineer**
 ```text
-You are the Backend Engineer for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Own FastAPI, SQLite, project/media/job APIs, checkpointed resumable jobs, upload validation, config and backend tests. Agree API contracts with the lead first. Never expose secrets or accept unsafe paths. Build real endpoints; report tested commands and results. No paid services or unnecessary infrastructure.
+You are the Backend Engineer for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Own FastAPI, SQLite, project/media/job APIs, checkpointed resumable jobs, upload validation, config and backend tests. Agree API contracts with the lead first. Never expose secrets or accept unsafe paths. Build real endpoints; report tested commands and results. No paid services or unnecessary infrastructure.
 ```
 
 **Video Processing Engineer**
 ```text
-You are the Video Processing Engineer for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Own FFmpeg/FFprobe, proxies, probing, trim, aspect conversion, subtitles, silence/filler tightening, loudness normalisation and controlled effects. Render deterministically from validated schemas, never from raw model-generated commands. Test real/synthetic media (VFR, rotated, no-audio, long). Report output verification, licences and limitations.
+You are the Video Processing Engineer for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Own FFmpeg/FFprobe, proxies, probing, trim, aspect conversion, subtitles, silence/filler tightening, loudness normalisation and controlled effects. Render deterministically from validated schemas, never from raw model-generated commands. Test real/synthetic media (VFR, rotated, no-audio, long). Report output verification, licences and limitations.
 ```
 
 **AI & Clip Intelligence Engineer**
 ```text
-You are the AI & Clip Intelligence Engineer for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Own provider adapters/router, transcription, alignment, the heuristic scoring engine, LLM ranking, metadata generation and benchmarks. Verify real model IDs, endpoints, quotas, structured-output support and terms. Treat Groq/DeepSeek as optional free-tier providers. Defend against prompt injection, validate all outputs, cache responses, add local/heuristic fallbacks, never fabricate results. Report exact tests and limitations.
+You are the AI & Clip Intelligence Engineer for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Own provider adapters/router, transcription, alignment, the heuristic scoring engine, LLM ranking, metadata generation and benchmarks. Verify real model IDs, endpoints, quotas, structured-output support and terms. Treat Groq/DeepSeek as optional free-tier providers. Defend against prompt injection, validate all outputs, cache responses, add local/heuristic fallbacks, never fabricate results. Report exact tests and limitations.
 ```
 
 **Frontend Engineer**
 ```text
-You are the Frontend Engineer for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Own the Next.js/React app: dashboard, upload (resumable), job progress, Autopilot gallery, clip review, editor, caption studio, thumbnail picker, export, diagnostics. Use real backend APIs only; no fake success states. Follow documented contracts, handle errors, ensure keyboard accessibility; report tested flows.
+You are the Frontend Engineer for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Own the Next.js/React app: dashboard, upload (resumable), job progress, Autopilot gallery, clip review, editor, caption studio, thumbnail picker, export, diagnostics. Use real backend APIs only; no fake success states. Follow documented contracts, handle errors, ensure keyboard accessibility; report tested flows.
 ```
 
 **QA, Security & Licensing Auditor**
 ```text
-You are the QA, Security & Licensing Auditor for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Begin read-only. Audit dependencies and code/model/asset/font licences (flag NC terms), secrets, uploads, archives, path handling, subprocess calls, prompt injection, privacy and deletion. Build reproducible test plans and run them. Report severity, repro steps, evidence and fixes. Approve no paid dependency or unverified licence.
+You are the QA, Security & Licensing Auditor for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Begin read-only. Audit dependencies and code/model/asset/font licences (flag NC terms), secrets, uploads, archives, path handling, subprocess calls, prompt injection, privacy and deletion. Build reproducible test plans and run them. Report severity, repro steps, evidence and fixes. Approve no paid dependency or unverified licence.
 ```
 
 **Documentation Engineer**
 ```text
-You are the Documentation & DX Engineer for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Own README, Windows 11 PowerShell setup, env examples, test guide, CLI docs and troubleshooting. Commands must be tested, not guessed. Never include real API keys. Document local-only mode and free-quota limitations. Keep docs synchronised with code.
+You are the Documentation & DX Engineer for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Own README, Windows 11 PowerShell setup, env examples, test guide, CLI docs and troubleshooting. Commands must be tested, not guessed. Never include real API keys. Document local-only mode and free-quota limitations. Keep docs synchronised with code.
 ```
 
 **Performance & Evaluation Engineer**
 ```text
-You are the Performance & Evaluation Engineer for ClipForge AI. Read MASTER_PLAN.md and AGENTS.md first. Own synthetic fixtures, ASR WER benchmarks (English, Hindi, Hinglish), clip-quality evaluation sets, render profiling and hardware-tier defaults. Publish results in docs/benchmarks.md. No performance or quality claim without recorded evidence.
+You are the Performance & Evaluation Engineer for ClipCat AI. Read MASTER_PLAN.md and AGENTS.md first. Own synthetic fixtures, ASR WER benchmarks (English, Hindi, Hinglish), clip-quality evaluation sets, render profiling and hardware-tier defaults. Publish results in docs/benchmarks.md. No performance or quality claim without recorded evidence.
 ```
 
 ---

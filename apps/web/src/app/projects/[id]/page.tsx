@@ -725,7 +725,7 @@ export default function ProjectStudioPage() {
 
                   <a
                     href={api.getExportZipUrl(latestJob.id)}
-                    download={`clipforge_export_${latestJob.id.slice(0, 8)}.zip`}
+                    download={`clipcat_export_${latestJob.id.slice(0, 8)}.zip`}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cf-accent hover:bg-cf-accent/90 text-cf-accent-ink text-xs font-semibold transition-colors"
                   >
                     <Archive className="w-3.5 h-3.5" />

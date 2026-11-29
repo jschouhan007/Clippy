@@ -5,7 +5,7 @@
 Accepted
 
 ## Context
-ClipForge AI is an autonomous, local-first short-form video creation studio designed to run on Windows 11 desktop environments without requiring cloud GPUs, paid subscriptions, or complex distributed systems (such as Celery/Redis).
+ClipCat AI is an autonomous, local-first short-form video creation studio designed to run on Windows 11 desktop environments without requiring cloud GPUs, paid subscriptions, or complex distributed systems (such as Celery/Redis).
 
 The system must satisfy:
 1. Complete offline functionality.

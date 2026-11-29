@@ -1,4 +1,4 @@
-# ClipForge AI — Persistent Agent Instructions
+# ClipCat AI — Persistent Agent Instructions
 
 ## Non-Negotiable Rules
 1. **Zero-Cost First**: Never introduce required paid APIs, subscription services, or cloud-hosted GPUs.

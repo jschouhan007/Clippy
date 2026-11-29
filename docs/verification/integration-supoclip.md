@@ -1,6 +1,6 @@
 # Phase 7 — Verification & Acceptance Record
 
-**Feature:** ClipForge AI (Vir) ← supoclip clean-room FX integration
+**Feature:** ClipCat AI (Vir) ← supoclip clean-room FX integration
 **Spec:** [`docs/integration-plan-supoclip.md`](../integration-plan-supoclip.md) — §"Phase 7" and §6 Definition of Done
 **Date:** 2026-11-24
 **Scope:** Verification only. No new features were added. Source videos are never overwritten or re-encoded in place; all smoke media was generated throwaway lavfi content in a temp directory.

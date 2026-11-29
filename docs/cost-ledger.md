@@ -1,4 +1,4 @@
-# ClipForge AI — Cost Ledger
+# ClipCat AI — Cost Ledger
 
 > Single source of truth for external service costs, quotas, and limits.
 > Requirement: Zero mandatory paid services. Full pipeline runs 100% offline.

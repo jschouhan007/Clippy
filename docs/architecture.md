@@ -1,6 +1,6 @@
-# ClipForge AI (ViralCut) — Architecture & System Design
+# ClipCat AI (ViralCut) — Architecture & System Design
 
-> Master architecture documentation for ClipForge AI (v2.0).
+> Master architecture documentation for ClipCat AI (v2.0).
 
 ## 1. High-Level Flow
 

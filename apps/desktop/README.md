@@ -1,10 +1,10 @@
-# ClipForge AI Desktop App (`apps/desktop`)
+# ClipCat AI Desktop App (`apps/desktop`)
 
 Zero-cost standalone Electron wrapper around the local FastAPI engine and Next.js Creator Studio.
 
 ## Features
 - Automatically spawns the local Python FastAPI engine (`127.0.0.1:8000`) and Next.js UI (`127.0.0.1:3000`) on launch and cleans up worker processes on exit.
-- Native OS file picker (`window.clipforgeDesktop.openVideoDialog()`) and Reveal-in-Explorer (`revealInFolder`).
+- Native OS file picker (`window.clipcatDesktop.openVideoDialog()`) and Reveal-in-Explorer (`revealInFolder`).
 - System tray integration for long batch renders.
 
 ## Running in Desktop Mode
@@ -22,6 +22,6 @@ Zero-cost standalone Electron wrapper around the local FastAPI engine and Next.j
    ```
 3. Or attach to already running dev servers:
    ```powershell
-   $env:CLIPFORGE_EXTERNAL_SERVERS = "1"
+   $env:CLIPCAT_EXTERNAL_SERVERS = "1"
    pnpm start
    ```

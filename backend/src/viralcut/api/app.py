@@ -38,7 +38,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
 
     app = FastAPI(
-        title="ViralCut AI - ClipForge API",
+        title="ClipCat AI API",
         description="Local-first autonomous short-form video editing REST API.",
         version=__version__,
         lifespan=lifespan,

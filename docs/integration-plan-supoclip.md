@@ -1,4 +1,4 @@
-# ClipForge AI (ViralCut) — SupoClip Integration Plan
+# ClipCat AI (ViralCut) — SupoClip Integration Plan
 
 > **Status:** Planning document (no code changes accompany this file).
 > **Goal:** Re-implement the *highest-value patterns* observed in the `supoclip`

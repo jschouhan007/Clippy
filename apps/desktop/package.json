@@ -1,7 +1,7 @@
 {
-  "name": "clipforge-desktop",
+  "name": "clipcat-desktop",
   "version": "1.0.0",
-  "description": "ClipForge AI Standalone Desktop Studio (Windows / macOS / Linux)",
+  "description": "ClipCat AI Standalone Desktop Studio (Windows / macOS / Linux)",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -13,8 +13,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "ai.clipforge.desktop",
-    "productName": "ClipForge AI",
+    "appId": "ai.clipcat.desktop",
+    "productName": "ClipCat AI",
     "directories": {
       "output": "dist"
     },

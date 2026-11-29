@@ -1,4 +1,4 @@
-"""Unit and integration tests for newly implemented ClipForge AI features."""
+"""Unit and integration tests for newly implemented ClipCat AI features."""
 
 from __future__ import annotations
 

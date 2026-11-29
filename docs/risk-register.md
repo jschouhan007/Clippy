@@ -1,4 +1,4 @@
-# ClipForge AI — Risk Register
+# ClipCat AI — Risk Register
 
 | Risk ID | Description | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|

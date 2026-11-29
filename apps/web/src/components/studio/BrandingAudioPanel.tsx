@@ -478,7 +478,7 @@ export const BrandingAudioPanel: React.FC<BrandingAudioPanelProps> = ({
                 <label className="cf-label">Intro Bumper Tag</label>
                 <input
                   type="text"
-                  placeholder="e.g. CLIPFORGE PODCAST"
+                  placeholder="e.g. CLIPCAT PODCAST"
                   value={branding.intro_text || ""}
                   onChange={(e) =>
                     setBranding((b) => ({

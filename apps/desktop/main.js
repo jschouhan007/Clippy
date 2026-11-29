@@ -78,7 +78,7 @@ async function createWindow() {
     height: 920,
     minWidth: 1024,
     minHeight: 700,
-    title: "ClipForge AI — Local Creator Studio",
+    title: "ClipCat AI — Local Creator Studio",
     backgroundColor: "#090e1a",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -105,20 +105,20 @@ async function createWindow() {
     // Allow loading UI even if backend is still warming up
   }
 
-  const targetUrl = process.env.CLIPFORGE_URL || "http://127.0.0.1:3000";
+  const targetUrl = process.env.CLIPCAT_URL || process.env.CLIPFORGE_URL || "http://127.0.0.1:3000";
   mainWindow.loadURL(targetUrl).catch(() => {
     mainWindow.loadURL(
-      "data:text/html,<body style='background:#090e1a;color:#e2e8f0;font-family:sans-serif;padding:40px'><h2>Starting ClipForge AI...</h2><p>Ensure Next.js is running on port 3000 (<code>pnpm run build && pnpm run start</code>).</p></body>"
+      "data:text/html,<body style='background:#090e1a;color:#e2e8f0;font-family:sans-serif;padding:40px'><h2>Starting ClipCat AI...</h2><p>Ensure Next.js is running on port 3000 (<code>pnpm run build && pnpm run start</code>).</p></body>"
     );
   });
 }
 
 function createTray() {
   const menu = Menu.buildFromTemplate([
-    { label: "Open ClipForge Studio", click: () => mainWindow?.show() },
+    { label: "Open ClipCat AI Studio", click: () => mainWindow?.show() },
     { type: "separator" },
     {
-      label: "Quit ClipForge AI",
+      label: "Quit ClipCat AI",
       click: () => {
         isQuitting = true;
         app.quit();
@@ -130,7 +130,7 @@ function createTray() {
     // Electron accepts an empty or SVG-free native icon fallback when packaged
     const { nativeImage } = require("electron");
     tray = new Tray(nativeImage.createEmpty());
-    tray.setToolTip("ClipForge AI");
+    tray.setToolTip("ClipCat AI");
     tray.setContextMenu(menu);
     tray.on("double-click", () => mainWindow?.show());
   } catch {
@@ -140,7 +140,7 @@ function createTray() {
 
 ipcMain.handle("dialog:openVideo", async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: "Import Video into ClipForge AI",
+    title: "Import Video into ClipCat AI",
     properties: ["openFile"],
     filters: [{ name: "Videos", extensions: ["mp4", "mkv", "mov", "webm", "avi"] }],
   });
@@ -152,7 +152,7 @@ ipcMain.handle("shell:openPath", async (_event, targetPath) => {
 });
 
 app.whenReady().then(() => {
-  if (!process.env.CLIPFORGE_EXTERNAL_SERVERS) {
+  if (!process.env.CLIPCAT_EXTERNAL_SERVERS && !process.env.CLIPFORGE_EXTERNAL_SERVERS) {
     startServices();
   }
   createTray();

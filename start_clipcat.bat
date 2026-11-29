@@ -8,7 +8,7 @@ set "FRONTEND_DIR=%ROOT_DIR%apps\web"
 set "PYTHON_EXE=%BACKEND_DIR%\.venv\Scripts\python.exe"
 
 echo ============================================================
-echo   ClipForge AI - Starting Backend ^& Frontend
+echo   ClipCat AI - Starting Backend ^& Frontend
 echo ============================================================
 echo.
 
@@ -44,7 +44,7 @@ REM Start Backend (FastAPI / Uvicorn on port 8000) if not already listening
 netstat -ano 2>nul | findstr /R /C:":8000 .*LISTENING" >nul
 if errorlevel 1 (
     echo [1/2] Starting Backend API ^(http://127.0.0.1:8000^)...
-    start "ClipForge AI - Backend (8000)" /D "%BACKEND_DIR%" cmd /k ".venv\Scripts\python.exe -m uvicorn viralcut.api.app:app --host 127.0.0.1 --port 8000"
+    start "ClipCat AI - Backend (8000)" /D "%BACKEND_DIR%" cmd /k ".venv\Scripts\python.exe -m uvicorn viralcut.api.app:app --host 127.0.0.1 --port 8000"
 ) else (
     echo [1/2] Backend already listening on port 8000.
 )
@@ -53,7 +53,7 @@ REM Start Frontend (Next.js on port 3000) if not already listening
 netstat -ano 2>nul | findstr /R /C:":3000 .*LISTENING" >nul
 if errorlevel 1 (
     echo [2/2] Starting Frontend UI via %PKG_MGR% run %WEB_SCRIPT% ^(http://localhost:3000^)...
-    start "ClipForge AI - Frontend (3000)" /D "%FRONTEND_DIR%" cmd /k "%PKG_MGR% run %WEB_SCRIPT%"
+    start "ClipCat AI - Frontend (3000)" /D "%FRONTEND_DIR%" cmd /k "%PKG_MGR% run %WEB_SCRIPT%"
 ) else (
     echo [2/2] Frontend already listening on port 3000.
 )

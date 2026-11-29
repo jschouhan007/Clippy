@@ -1566,13 +1566,13 @@ def export_job_zip(
     if not job or job.status != "done":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Completed render job not found.")
     project = db_ops.get_project(db, job.project_id)
-    proj_name = project.name if project else "ClipForge Export"
+    proj_name = project.name if project else "ClipCat AI Export"
     outputs = list(job.output_paths_json or [])
     _, manifest = _parse_job_logs(getattr(job, "logs", None))
 
     zip_dir = settings.resolved_exports_dir() / "_bundles"
     zip_path = create_social_export_zip(
-        zip_path=zip_dir / f"clipforge_bundle_{job_id[:10]}.zip",
+        zip_path=zip_dir / f"clipcat_bundle_{job_id[:10]}.zip",
         project_name=proj_name,
         output_paths=outputs,
         metadata=manifest,

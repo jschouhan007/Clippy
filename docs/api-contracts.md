@@ -1,4 +1,4 @@
-# ClipForge AI — API Contracts & Endpoints Specification
+# ClipCat AI — API Contracts & Endpoints Specification
 
 > Single source of truth for the local REST API (`/api/v1`).
 

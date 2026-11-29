@@ -4,7 +4,7 @@ import { Header } from "@/components/layout/header";
 import { StudioProvider } from "@/components/providers/StudioProvider";
 
 export const metadata: Metadata = {
-  title: "ClipForge AI — Local-First Video Shorts Studio",
+  title: "ClipCat AI — Local-First Video Shorts Studio",
   description:
     "Autonomous AI clip discovery, active speaker reframing, captions, and multi-platform export.",
 };

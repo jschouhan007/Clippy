@@ -1,4 +1,4 @@
-# ClipForge AI — Benchmark Harness & Results
+# ClipCat AI — Benchmark Harness & Results
 
 > Performance and quality benchmarks recorded against reference hardware.
 

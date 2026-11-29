@@ -63,7 +63,7 @@ export const Header: React.FC = () => {
             </div>
             <div className="leading-none flex items-baseline gap-1.5">
               <span className="font-bold text-base sm:text-lg tracking-[-0.025em] text-cf-text">
-                ClipForge
+                ClipCat
               </span>
               <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-cf-accent">
                 AI

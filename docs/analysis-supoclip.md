@@ -1,6 +1,6 @@
 # SupoClip — Technical Inspection & Port Analysis
 
-> Research deliverable for the ClipForge AI / **Vir** project.
+> Research deliverable for the ClipCat AI / **Vir** project.
 > Source inspected: [`reference_repos/supoclip/`](../reference_repos/supoclip/) (read-only).
 > Companion document: [`docs/analysis-existing-project.md`](analysis-existing-project.md) (the `viralcut` baseline).
 >
