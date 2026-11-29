@@ -13,6 +13,7 @@ import {
   Clock,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { CAPTION_STYLE_OPTIONS } from "@/lib/styles";
 import { AnalyticsSummary, ClipAnalyticsItem, Project } from "@/types";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -233,15 +234,11 @@ export default function AnalyticsPage() {
                 onChange={(e) => setForm({ ...form, caption_style: e.target.value })}
                 className="cf-select text-xs"
               >
-                <option value="default">Active Pill</option>
-                <option value="bold_hook">Bold Hook</option>
-                <option value="hormozi">Hormozi Pop</option>
-                <option value="mrbeast">MrBeast High-Energy</option>
-                <option value="karaoke_yellow">Karaoke Yellow</option>
-                <option value="karaoke_green">Karaoke Green</option>
-                <option value="clean_white">Clean White</option>
-                <option value="minimal">Minimal</option>
-                <option value="podcast">Podcast</option>
+                {CAPTION_STYLE_OPTIONS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
               </select>
             </div>
 

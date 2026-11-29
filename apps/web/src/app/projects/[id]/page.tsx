@@ -33,6 +33,11 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import {
+  CAPTION_STYLE_OPTIONS,
+  VISUAL_EFFECT_OPTIONS,
+  getCaptionStyleMeta,
+} from "@/lib/styles";
+import {
   CandidateClip,
   EditStyle,
   FxPreview,
@@ -103,6 +108,8 @@ export default function ProjectStudioPage() {
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [branding, setBranding] = useState<ProjectBranding | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingPct, setLoadingPct] = useState(15);
+  const [loadingStage, setLoadingStage] = useState("Connecting to Creator Studio...");
 
   // Player state
   const [currentTime, setCurrentTime] = useState(0);
@@ -115,7 +122,9 @@ export default function ProjectStudioPage() {
   const [platform, setPlatform] = useState("tiktok");
   const [clipCount, setClipCount] = useState(5);
   const [targetDuration, setTargetDuration] = useState<number>(30);
+  const [strictUnder1Min, setStrictUnder1Min] = useState<boolean>(false);
   const [captionStyle, setCaptionStyle] = useState("bold_hook");
+  const [captionFontSize, setCaptionFontSize] = useState<number | null>(null);
   const [visualEffect, setVisualEffect] = useState("none");
   const [editStyle, setEditStyle] = useState<EditStyle>("clean");
   const [burnHook, setBurnHook] = useState(true);
@@ -150,23 +159,29 @@ export default function ProjectStudioPage() {
   const [copiedTitleIdx, setCopiedTitleIdx] = useState<number | null>(null);
 
   const loadWorkspace = async (silent = false) => {
-    if (!silent) setLoading(true);
+    if (!silent) {
+      setLoading(true);
+      setLoadingPct(20);
+      setLoadingStage("Loading project metadata...");
+    }
     try {
-      const [proj, clipList, job, sceneRes, presetMap, lib, brand] = await Promise.all([
-        api.getProject(projectId),
+      const proj = await api.getProject(projectId);
+      setProject(proj);
+      if (!silent) {
+        setLoadingPct(50);
+        setLoadingStage("Loading highlights, presets & render status...");
+        setLoading(false);
+      }
+
+      const [clipList, job, presetMap, brand] = await Promise.all([
         api.getClips(projectId).catch(() => []),
         api.getLatestJob(projectId).catch(() => null),
-        api.getProjectScenes(projectId).catch(() => ({ scenes: [] })),
         api.getPresets().catch(() => ({})),
-        api.getAudioLibrary().catch(() => ({ tracks: [] })),
         api.getBranding(projectId).catch(() => null),
       ]);
-      setProject(proj);
       setClips(clipList);
       if (job) setLatestJob(job);
-      setScenes(sceneRes.scenes || []);
       setPresets(presetMap);
-      setTracks(lib.tracks || []);
       if (brand) {
         setBranding(brand);
         if (!silent) {
@@ -174,10 +189,31 @@ export default function ProjectStudioPage() {
           if (brand.speech_cleanup) setSpeechCleanup(brand.speech_cleanup);
         }
       }
+
+      if (!silent) {
+        setLoadingPct(85);
+        setLoadingStage("Indexing scenes & audio kit...");
+      }
+
+      // Non-blocking secondary resources so large videos never freeze Studio entry
+      if (proj.status === "ready" || proj.status === "completed") {
+        api
+          .getProjectScenes(projectId)
+          .then((sceneRes) => setScenes(sceneRes.scenes || []))
+          .catch(() => {});
+      }
+      if (!silent || tracks.length === 0) {
+        api
+          .getAudioLibrary()
+          .then((lib) => setTracks(lib.tracks || []))
+          .catch(() => {});
+      }
+      if (!silent) setLoadingPct(100);
     } catch (err) {
-      if (!silent) toast.error(err instanceof Error ? err.message : "Failed to load project");
-    } finally {
-      if (!silent) setLoading(false);
+      if (!silent) {
+        toast.error(err instanceof Error ? err.message : "Failed to load project");
+        setLoading(false);
+      }
     }
   };
 
@@ -185,12 +221,12 @@ export default function ProjectStudioPage() {
     loadWorkspace();
   }, [projectId]);
 
-  // Poll downloading project
+  // Poll downloading project smoothly for live percentage updates
   useEffect(() => {
     if (!project || (project.status !== "downloading" && project.status !== "processing")) return;
-    const t = setInterval(() => loadWorkspace(true), 2500);
+    const t = setInterval(() => loadWorkspace(true), 1500);
     return () => clearInterval(t);
-  }, [project]);
+  }, [project?.id, project?.status]);
 
   // Poll active render job
   useEffect(() => {
@@ -251,6 +287,7 @@ export default function ProjectStudioPage() {
     if (!p) return;
     setPlatform(p.platform);
     setCaptionStyle(p.burn_captions ? p.caption_style : "none");
+    setCaptionFontSize(p.caption_font_size ?? null);
     setVisualEffect(p.visual_effect);
     setEditStyle((p.fx_style as EditStyle) || "clean");
     setPunchIn(Boolean(p.punch_in));
@@ -262,7 +299,7 @@ export default function ProjectStudioPage() {
   const handleSuggestClips = async () => {
     setSuggesting(true);
     try {
-      const suggested = await api.suggestClips(projectId, clipCount, targetDuration);
+      const suggested = await api.suggestClips(projectId, clipCount, targetDuration, strictUnder1Min);
       setClips(suggested);
       toast.success(`Found ${suggested.length} top viral highlights!`);
     } catch (err) {
@@ -300,6 +337,8 @@ export default function ProjectStudioPage() {
         split_two_speakers: splitTwoSpeakers || framingMode === "interview_split",
         framing_mode: framingMode,
         preset_id: selectedPresetId || undefined,
+        caption_font_size: captionStyle === "none" ? undefined : captionFontSize ?? undefined,
+        strict_under_1min: strictUnder1Min,
       });
       setLatestJob(job);
       toast.info("Autopilot pipeline launched!");
@@ -337,6 +376,8 @@ export default function ProjectStudioPage() {
         split_two_speakers: splitTwoSpeakers || framingMode === "interview_split",
         framing_mode: framingMode,
         preset_id: selectedPresetId || undefined,
+        caption_font_size: captionStyle === "none" ? undefined : captionFontSize ?? undefined,
+        strict_under_1min: strictUnder1Min,
       });
       setLatestJob(job);
       toast.info(`Rendering ${ids.length} clip(s) in parallel for ${platform}...`);
@@ -424,9 +465,20 @@ export default function ProjectStudioPage() {
 
   if (loading && !project) {
     return (
-      <div className="min-h-[70vh] flex items-center justify-center gap-3 text-cf-muted">
-        <Loader2 className="w-6 h-6 animate-spin text-cf-accent" />
-        <span className="text-sm font-medium">Loading Creator Studio...</span>
+      <div className="min-h-[70vh] flex items-center justify-center p-4">
+        <Card className="w-full max-w-md p-6 space-y-3 border-cf-border bg-cf-panel">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-cf-text">
+              <Loader2 className="w-4 h-4 animate-spin text-cf-accent shrink-0" />
+              <span>Opening Creator Studio</span>
+            </div>
+            <span className="text-xs font-mono tabular-nums font-bold text-cf-accent">
+              {loadingPct}%
+            </span>
+          </div>
+          <Progress value={loadingPct} max={100} />
+          <p className="text-xs text-cf-muted">{loadingStage}</p>
+        </Card>
       </div>
     );
   }
@@ -512,25 +564,35 @@ export default function ProjectStudioPage() {
 
       {/* Importing Banner */}
       {isImporting && (
-        <Card className="p-4 sm:p-5 border-cf-accent/35 bg-cf-moss/75 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Loader2 className="w-5 h-5 animate-spin text-cf-accent shrink-0" />
-            <div>
-              <div className="text-sm font-semibold text-cf-text">
-                Importing &amp; Building 720p Studio Proxy...
-              </div>
-              <div className="text-xs text-cf-muted">
-                Status: <span className="font-mono text-cf-accent">{project.status}</span>. Highlights &amp; Transcript Editor unlock automatically as soon as ingest completes.
+        <Card className="p-4 sm:p-5 border-cf-accent/35 bg-cf-moss/75 space-y-2.5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <Loader2 className="w-5 h-5 animate-spin text-cf-accent shrink-0" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-cf-text truncate">
+                  {project.stage_message || "Importing & Preparing Studio Media..."}
+                </div>
+                <div className="text-xs text-cf-muted">
+                  Status: <span className="font-mono text-cf-accent">{project.status}</span>. Highlights &amp; Transcript Editor unlock automatically when ready.
+                </div>
               </div>
             </div>
+            <span className="text-sm font-mono tabular-nums font-bold text-cf-accent shrink-0">
+              {Math.round((project.progress || 0) * 100)}%
+            </span>
           </div>
+          <Progress value={(project.progress || 0) * 100} max={100} />
         </Card>
       )}
 
       {(project.status === "failed" || project.status === "error") && (
         <Card className="p-4 sm:p-5 border-cf-error/45 bg-cf-error/10 flex items-center gap-3 text-cf-error text-sm">
           <AlertCircle className="w-5 h-5 shrink-0" />
-          <span>Video import failed. Check URL accessibility or try uploading a local file instead.</span>
+          <span>
+            {project.error
+              ? `Video import failed: ${project.error}`
+              : "Video import failed. Check URL accessibility or try uploading a local file instead."}
+          </span>
         </Card>
       )}
 
@@ -1035,80 +1097,220 @@ export default function ProjectStudioPage() {
               </div>
 
               {/* Clips & Duration */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="cf-label">Clips Count</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={15}
-                    value={clipCount}
-                    onChange={(e) =>
-                      setClipCount(Math.max(1, parseInt(e.target.value, 10) || 1))
-                    }
-                    className="cf-input text-xs font-mono tabular-nums"
-                  />
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="cf-label">Clips Count</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={15}
+                      value={clipCount}
+                      onChange={(e) =>
+                        setClipCount(Math.max(1, parseInt(e.target.value, 10) || 1))
+                      }
+                      className="cf-input text-xs font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="cf-label">Target Length (s)</label>
+                    <select
+                      value={targetDuration}
+                      onChange={(e) => setTargetDuration(parseInt(e.target.value, 10))}
+                      className="cf-select text-xs"
+                    >
+                      <option value={15}>15s Ultra Short</option>
+                      <option value={30}>30s Viral Reel</option>
+                      <option value={45}>45s Story Arc</option>
+                      <option value={60}>60s Deep Dive</option>
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="cf-label">Target Length (s)</label>
-                  <select
-                    value={targetDuration}
-                    onChange={(e) => setTargetDuration(parseInt(e.target.value, 10))}
-                    className="cf-select text-xs"
-                  >
-                    <option value={15}>15s Ultra Short</option>
-                    <option value={30}>30s Viral Reel</option>
-                    <option value={45}>45s Story Arc</option>
-                    <option value={60}>60s Deep Dive</option>
-                  </select>
-                </div>
+
+                <label className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg border border-cf-border bg-cf-deep/70 hover:border-cf-accent/35 cursor-pointer transition-colors">
+                  <span className="flex items-center gap-2 text-xs text-cf-text">
+                    <input
+                      type="checkbox"
+                      checked={strictUnder1Min}
+                      onChange={(e) => setStrictUnder1Min(e.target.checked)}
+                      className="rounded border-cf-border bg-cf-panel text-cf-accent focus:ring-cf-accent/50"
+                    />
+                    <span>
+                      <span className="font-medium">Strictly under 1 min</span>
+                      <span className="block text-[10px] font-mono text-cf-dim">
+                        Hard-cap every clip &lt; 60.0s (Shorts / Reels safe)
+                      </span>
+                    </span>
+                  </span>
+                  {strictUnder1Min && (
+                    <span className="cf-badge-mono text-[10px] bg-cf-moss text-cf-accent border-cf-accent/30 shrink-0">
+                      &lt; 60s
+                    </span>
+                  )}
+                </label>
               </div>
 
               {/* Captions & Filter FX */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="cf-label">Caption Theme</label>
-                  <select
-                    value={captionStyle}
-                    onChange={(e) => {
-                      setCaptionStyle(e.target.value);
-                      setSelectedPresetId("");
-                    }}
-                    className="cf-select text-xs"
-                  >
-                    <option value="default">Active Pill</option>
-                    <option value="bold_hook">Bold Hook</option>
-                    <option value="hormozi">Hormozi Pop</option>
-                    <option value="mrbeast">MrBeast High-Energy</option>
-                    <option value="karaoke_yellow">Karaoke Yellow</option>
-                    <option value="karaoke_green">Karaoke Green</option>
-                    <option value="clean_white">Clean White</option>
-                    <option value="minimal">Minimal Clean</option>
-                    <option value="podcast">Podcast</option>
-                    <option value="none">No Captions</option>
-                  </select>
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="cf-label">Caption Theme</label>
+                    <select
+                      value={captionStyle}
+                      onChange={(e) => {
+                        setCaptionStyle(e.target.value);
+                        setSelectedPresetId("");
+                      }}
+                      className="cf-select text-xs"
+                    >
+                      {(["Trending Pop", "Box & Neon", "Classic", "Minimal"] as const).map(
+                        (grp) => (
+                          <optgroup key={grp} label={grp}>
+                            {CAPTION_STYLE_OPTIONS.filter((s) => s.group === grp).map(
+                              (s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.label}
+                                </option>
+                              )
+                            )}
+                          </optgroup>
+                        )
+                      )}
+                      <option value="none">No Captions</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="cf-label">Visual Grade FX</label>
+                    <select
+                      value={visualEffect}
+                      onChange={(e) => {
+                        setVisualEffect(e.target.value);
+                        setSelectedPresetId("");
+                      }}
+                      className="cf-select text-xs"
+                    >
+                      {(["Trending", "Standard"] as const).map((grp) => (
+                        <optgroup key={grp} label={`${grp} Grades`}>
+                          {VISUAL_EFFECT_OPTIONS.filter((v) => v.group === grp).map(
+                            (v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.label}
+                              </option>
+                            )
+                          )}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="cf-label">Visual Grade FX</label>
-                  <select
-                    value={visualEffect}
-                    onChange={(e) => {
-                      setVisualEffect(e.target.value);
-                      setSelectedPresetId("");
-                    }}
-                    className="cf-select text-xs"
-                  >
-                    <option value="none">Clean Original</option>
-                    <option value="cinematic">Cinematic Lut</option>
-                    <option value="vibrant">Vibrant Pop</option>
-                    <option value="warm_vintage">Warm Vintage</option>
-                    <option value="cinematic_vignette">Cinema Vignette</option>
-                    <option value="vignette">Soft Vignette</option>
-                    <option value="sharpen">Crisp Sharpen</option>
-                    <option value="cool_blue">Cool Blue</option>
-                    <option value="noir">Moody Noir B&amp;W</option>
-                  </select>
-                </div>
+
+                {(() => {
+                  const previewMeta = getCaptionStyleMeta(captionStyle);
+                  if (!previewMeta) return null;
+                  const words = previewMeta.sample.split(" ");
+                  const hiIdx = Math.min(1, Math.max(0, words.length - 1));
+                  const effectiveSize = captionFontSize ?? previewMeta.defaultFontSize;
+                  const previewFontPx = Math.max(10, Math.min(28, Math.round(effectiveSize * 0.31)));
+                  const quickSizes: { label: string; value: number | null }[] = [
+                    { label: "Auto", value: null },
+                    { label: "S 38", value: 38 },
+                    { label: "M 48", value: 48 },
+                    { label: "L 58", value: 58 },
+                    { label: "XL 70", value: 70 },
+                  ];
+                  return (
+                    <div className="p-3 rounded-lg bg-cf-bg/90 border border-cf-border space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-cf-dim">
+                        <span>Live Subtitle Preview</span>
+                        <span className="text-cf-accent tabular-nums">
+                          {captionFontSize ? `Custom · ${effectiveSize}px` : `Auto · ${effectiveSize}px`}
+                        </span>
+                      </div>
+
+                      <div className="min-h-[60px] px-2.5 py-3 rounded-md bg-gradient-to-b from-neutral-900 to-black border border-cf-border/60 flex items-center justify-center overflow-hidden">
+                        <div
+                          className={`px-2.5 py-1 rounded text-center font-extrabold tracking-tight leading-tight transition-all duration-150 ${
+                            previewMeta.italic ? "italic" : ""
+                          } ${previewMeta.mono ? "font-mono" : ""} ${
+                            previewMeta.serif ? "font-serif font-semibold" : ""
+                          }`}
+                          style={{
+                            fontSize: `${previewFontPx}px`,
+                            backgroundColor: previewMeta.boxBg || "transparent",
+                            color: previewMeta.primaryHex,
+                            textShadow: previewMeta.glowHex
+                              ? `0 0 8px ${previewMeta.glowHex}, 0 1px 2px #000`
+                              : "0 1px 2px rgba(0,0,0,0.95)",
+                          }}
+                        >
+                          {words.map((w, i) => (
+                            <span
+                              key={i}
+                              className="inline-block mx-0.5"
+                              style={
+                                i === hiIdx
+                                  ? {
+                                      color: previewMeta.accentHex,
+                                      transform: "scale(1.08)",
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {previewMeta.uppercase ? w.toUpperCase() : w}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 pt-1 border-t border-cf-border/50">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-cf-muted">Subtitle Size</span>
+                          <span className="font-mono tabular-nums text-cf-text">
+                            {effectiveSize}px <span className="text-cf-dim">(28–84px)</span>
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={28}
+                          max={84}
+                          step={2}
+                          value={effectiveSize}
+                          onChange={(e) => {
+                            setCaptionFontSize(parseInt(e.target.value, 10));
+                            setSelectedPresetId("");
+                          }}
+                          aria-label="Subtitle Font Size"
+                          className="w-full accent-cf-accent cursor-pointer h-1.5 bg-cf-raised rounded-lg"
+                        />
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {quickSizes.map((preset) => {
+                            const active =
+                              preset.value === null
+                                ? captionFontSize === null
+                                : captionFontSize === preset.value;
+                            return (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => {
+                                  setCaptionFontSize(preset.value);
+                                  setSelectedPresetId("");
+                                }}
+                                className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                                  active
+                                    ? "bg-cf-raised text-cf-accent border-cf-accent/45 font-semibold"
+                                    : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* AI FX Energy & Preview */}
@@ -1398,6 +1600,7 @@ export default function ProjectStudioPage() {
             tighten_silence: tightenSilence,
             pad_colour: "black",
             music_path: musicTrack || null,
+            caption_font_size: captionFontSize,
           }}
           onClose={() => setShowPresetModal(false)}
           onSaved={(created) => {

@@ -15,6 +15,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 export default function NewProjectPage() {
@@ -27,17 +28,24 @@ export default function NewProjectPage() {
   const [batchUrls, setBatchUrls] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStage, setUploadStage] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
+    setUploadProgress(null);
+    setUploadStage("");
     try {
       if (mode === "url") {
         if (!url.trim()) return;
+        setUploadProgress(15);
+        setUploadStage("Queuing YouTube / video URL download...");
         const proj = await api.createProjectFromUrl(
           url.trim(),
           projectName.trim() || undefined
         );
+        setUploadProgress(100);
         toast.success("Video download started! Opening workspace...");
         router.push(`/projects/${proj.id}`);
       } else if (mode === "batch") {
@@ -50,7 +58,10 @@ export default function NewProjectPage() {
           setSubmitting(false);
           return;
         }
+        setUploadProgress(25);
+        setUploadStage(`Queuing ${urls.length} URL download(s)...`);
         const created = await api.batchCreateProjectsFromUrls(urls);
+        setUploadProgress(100);
         toast.success(`Queued ${created.length} video downloads!`);
         router.push("/");
       } else {
@@ -59,21 +70,36 @@ export default function NewProjectPage() {
           setSubmitting(false);
           return;
         }
+        setUploadProgress(2);
+        setUploadStage("Creating project record...");
         const proj = await api.createProject(
           projectName.trim() || file.name.replace(/\.[^/.]+$/, "")
         );
         try {
-          await api.uploadAsset(proj.id, file);
+          await api.uploadAsset(proj.id, file, (pct, loaded, total) => {
+            setUploadProgress(pct);
+            if (pct >= 99) {
+              setUploadStage("Fingerprinting & probing media metadata...");
+            } else {
+              const loadedMb = (loaded / (1024 * 1024)).toFixed(1);
+              const totalMb = (total / (1024 * 1024)).toFixed(1);
+              setUploadStage(`Uploading ${loadedMb} / ${totalMb} MB...`);
+            }
+          });
         } catch (upErr) {
           await api.deleteProject(proj.id).catch(() => {});
           throw upErr;
         }
-        toast.success("Video uploaded! Building 720p studio proxy & opening workspace...");
+        setUploadProgress(100);
+        setUploadStage("Ready! Opening Creator Studio...");
+        toast.success("Video uploaded! Opening Creator Studio...");
         router.push(`/projects/${proj.id}`);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to create project");
       setSubmitting(false);
+      setUploadProgress(null);
+      setUploadStage("");
     }
   };
 
@@ -224,6 +250,20 @@ export default function NewProjectPage() {
                   className="hidden"
                 />
               </label>
+            </div>
+          )}
+
+          {submitting && uploadProgress !== null && (
+            <div className="p-3.5 rounded-xl bg-cf-moss/65 border border-cf-accent/30 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-cf-text truncate">
+                  {uploadStage || "Importing source video..."}
+                </span>
+                <span className="font-mono tabular-nums font-semibold text-cf-accent shrink-0">
+                  {Math.round(uploadProgress)}%
+                </span>
+              </div>
+              <Progress value={uploadProgress} max={100} />
             </div>
           )}
 

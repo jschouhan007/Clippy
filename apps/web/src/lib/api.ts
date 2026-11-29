@@ -76,12 +76,52 @@ export const api = {
   deleteProject: (id: string) => request<void>(`/projects/${id}`, { method: "DELETE" }),
 
   // Media Asset & Scenes
-  uploadAsset: async (projectId: string, file: File): Promise<Project> => {
+  uploadAsset: (
+    projectId: string,
+    file: File,
+    onProgress?: (pct: number, loaded: number, total: number) => void
+  ): Promise<Project> => {
     const formData = new FormData();
     formData.append("file", file);
-    return request<Project>(`/projects/${projectId}/assets`, {
-      method: "POST",
-      body: formData,
+    if (!onProgress || typeof XMLHttpRequest === "undefined") {
+      return request<Project>(`/projects/${projectId}/assets`, {
+        method: "POST",
+        body: formData,
+      });
+    }
+    return new Promise<Project>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${API_BASE}/projects/${projectId}/assets`);
+      xhr.setRequestHeader("Accept", "application/json");
+      xhr.upload.onprogress = (ev) => {
+        const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size;
+        const pct = total > 0 ? Math.min(99, Math.round((ev.loaded / total) * 100)) : 0;
+        onProgress(pct, ev.loaded, total);
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(100, file.size, file.size);
+          try {
+            resolve(JSON.parse(xhr.responseText) as Project);
+          } catch {
+            reject(new Error("Invalid JSON response from server"));
+          }
+        } else {
+          let errorMsg = `API error ${xhr.status}: ${xhr.statusText}`;
+          try {
+            const errJson = JSON.parse(xhr.responseText);
+            if (errJson?.detail) {
+              errorMsg = typeof errJson.detail === "string" ? errJson.detail : JSON.stringify(errJson.detail);
+            }
+          } catch {
+            // ignore
+          }
+          reject(new Error(errorMsg));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error during upload"));
+      xhr.onabort = () => reject(new Error("Upload aborted"));
+      xhr.send(formData);
     });
   },
   getProjectScenes: (projectId: string) =>
@@ -119,9 +159,10 @@ export const api = {
 
   // Clips & Suggestions
   getClips: (projectId: string) => request<CandidateClip[]>(`/projects/${projectId}/clips`),
-  suggestClips: (projectId: string, count = 5, targetDuration?: number) => {
+  suggestClips: (projectId: string, count = 5, targetDuration?: number, strictUnder1Min = false) => {
     const params = new URLSearchParams({ count: count.toString() });
     if (targetDuration) params.set("target_duration", targetDuration.toString());
+    if (strictUnder1Min) params.set("strict_under_1min", "true");
     return request<CandidateClip[]>(`/projects/${projectId}/clips/suggest?${params.toString()}`, {
       method: "POST",
     });
@@ -221,6 +262,8 @@ export const api = {
       split_two_speakers?: boolean;
       framing_mode?: string;
       preset_id?: string;
+      caption_font_size?: number;
+      strict_under_1min?: boolean;
     } = {}
   ) => {
     const params = new URLSearchParams({
@@ -242,6 +285,8 @@ export const api = {
     if (extra.split_two_speakers) params.set("split_two_speakers", "true");
     if (extra.framing_mode) params.set("framing_mode", extra.framing_mode);
     if (extra.preset_id) params.set("preset_id", extra.preset_id);
+    if (extra.caption_font_size) params.set("caption_font_size", extra.caption_font_size.toString());
+    if (extra.strict_under_1min) params.set("strict_under_1min", "true");
     return request<RenderJob>(`/projects/${projectId}/autopilot?${params.toString()}`, {
       method: "POST",
     });
@@ -267,6 +312,8 @@ export const api = {
       split_two_speakers?: boolean;
       framing_mode?: string;
       preset_id?: string;
+      caption_font_size?: number;
+      strict_under_1min?: boolean;
     }
   ) =>
     request<RenderJob>(`/projects/${projectId}/renders/batch`, {

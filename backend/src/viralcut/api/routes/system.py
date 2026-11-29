@@ -135,6 +135,7 @@ class PresetCreateRequest(BaseModel):
     watermark_position: str = "top-right"
     watermark_opacity: float = 0.7
     watermark_scale: float = 0.12
+    caption_font_size: int | None = Field(default=None, ge=24, le=120)
 
 
 @router.get("/presets")
@@ -181,6 +182,7 @@ def create_preset(
         watermark_position=payload.watermark_position,
         watermark_opacity=payload.watermark_opacity,
         watermark_scale=payload.watermark_scale,
+        caption_font_size=payload.caption_font_size,
         builtin=False,
     )
     save_user_preset(settings.resolved_app_data_dir(), preset)

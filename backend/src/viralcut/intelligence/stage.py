@@ -144,8 +144,11 @@ class CandidateStage(PipelineStage):
         if self._candidate_config_override is not None:
             return self._candidate_config_override
         settings = self._resolve_settings(ctx)
+        strict_short = bool(getattr(settings, "strict_under_1min", False))
         target = settings.target_clip_duration
         if target:
+            if strict_short:
+                target = min(float(target), 55.0)
             if target <= 35:
                 min_dur, max_dur = 15.0, 42.0
             elif target <= 50:
@@ -156,23 +159,33 @@ class CandidateStage(PipelineStage):
                 min_dur, max_dur = 65.0, 110.0
             else:
                 min_dur, max_dur = max(10.0, target * 0.65), min(180.0, target * 1.35)
+            if strict_short:
+                min_dur = min(min_dur, 35.0)
+                max_dur = min(max_dur, 58.5)
             return CandidateConfig(
                 min_duration=min_dur,
                 max_duration=max_dur,
                 target_duration=target,
             )
+        min_dur = float(settings.clip_min_duration)
+        max_dur = float(settings.clip_max_duration)
+        if strict_short:
+            min_dur = min(min_dur, 35.0)
+            max_dur = min(max_dur, 58.5)
         return CandidateConfig(
-            min_duration=settings.clip_min_duration,
-            max_duration=settings.clip_max_duration,
+            min_duration=min_dur,
+            max_duration=max_dur,
         )
 
     def cache_params(self, ctx: PipelineContext) -> dict[str, Any]:
         config = self._candidate_config(ctx)
         segment = self._segment_config or SegmentationConfig()
+        settings = self._resolve_settings(ctx)
         return {
             "min_duration": config.min_duration,
             "max_duration": config.resolved_max(),
             "target_duration": config.target_duration,
+            "strict_under_1min": bool(getattr(settings, "strict_under_1min", False)),
             "lead_padding": config.lead_padding,
             "tail_padding": config.tail_padding,
             "sentence_pause": segment.sentence_pause_seconds,
@@ -228,6 +241,13 @@ class CandidateStage(PipelineStage):
                 media_duration=media_duration,
             )
             clips = windows_to_clips(windows)
+            if bool(getattr(self._resolve_settings(ctx), "strict_under_1min", False)):
+                clips = [
+                    c.model_copy(update={"end": round(c.start + 59.0, 3)})
+                    if (c.end - c.start) > 59.0
+                    else c
+                    for c in clips
+                ]
             if self._rule_scorer is not None:
                 scorer = self._rule_scorer
             elif cand_cfg.target_duration:
@@ -319,6 +339,8 @@ class RankStage(PipelineStage):
             "model": active_model,
             "local_only": settings.local_only,
             "llm_weight": settings.llm_weight,
+            "target_clip_duration": settings.target_clip_duration,
+            "strict_under_1min": bool(getattr(settings, "strict_under_1min", False)),
         }
 
     def _resolve_candidates(self, ctx: PipelineContext) -> CandidateResult:

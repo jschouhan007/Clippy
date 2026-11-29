@@ -131,6 +131,8 @@ def _run_autopilot_task(
     framing_mode: str = "auto",
     preset_id: str | None = None,
     explicit_style: bool = False,
+    caption_font_size: int | None = None,
+    strict_under_1min: bool = False,
 ) -> None:
     """Background worker executing the complete pipeline cleanly without shell strings."""
     from viralcut.core.schemas import CandidateClip
@@ -168,6 +170,8 @@ def _run_autopilot_task(
                 burn_captions = preset_obj.burn_captions
                 punch_in = preset_obj.punch_in
                 tighten_silence = preset_obj.tighten_silence
+                if caption_font_size is None and getattr(preset_obj, "caption_font_size", None):
+                    caption_font_size = preset_obj.caption_font_size
                 if not music_track and preset_obj.music_path:
                     music_track = preset_obj.music_path
                 settings_update = dict(settings_update or {})
@@ -184,9 +188,14 @@ def _run_autopilot_task(
 
         target_width, target_height, target_aspect = resolve_platform_dimensions(platform)
 
-        pipeline_settings_update: dict[str, Any] = {"clip_count": clips_count}
+        pipeline_settings_update: dict[str, Any] = {
+            "clip_count": clips_count,
+            "strict_under_1min": strict_under_1min,
+        }
         if target_duration:
-            pipeline_settings_update["target_clip_duration"] = target_duration
+            pipeline_settings_update["target_clip_duration"] = (
+                min(float(target_duration), 55.0) if strict_under_1min else float(target_duration)
+            )
         if clean_settings_update:
             pipeline_settings_update.update(clean_settings_update)
 
@@ -256,6 +265,13 @@ def _run_autopilot_task(
                     rank_stage = RankStage()
                     rank_result = rank_stage.run(ctx)
                     matched = rank_result.candidates[:clips_count]
+                if strict_under_1min:
+                    matched = [
+                        c.model_copy(update={"end": round(c.start + 59.0, 3)})
+                        if (c.end - c.start) > 59.0
+                        else c
+                        for c in matched
+                    ]
                 ctx.artifacts["rank"] = RankResult(candidates=matched)
             else:
                 cand_stage = CandidateStage()
@@ -342,6 +358,7 @@ def _run_autopilot_task(
                 brand_color=branding.get("brand_color"),
                 intro_text=branding.get("intro_text"),
                 outro_text=branding.get("outro_text"),
+                max_duration=59.2 if strict_under_1min else None,
             )
             caption_config = CAPTION_PRESETS.get(caption_style, None)
             render_stage = RenderStage(
@@ -361,6 +378,8 @@ def _run_autopilot_task(
                 target_language=target_language,
                 bilingual=bilingual,
                 watch_job_id=job_id,
+                caption_font_size=caption_font_size,
+                strict_under_1min=strict_under_1min,
             )
             render_result = render_stage.run(ctx)
             if _check_cancelled(session, job_id):
@@ -453,6 +472,8 @@ def start_autopilot(
     split_two_speakers: bool = Query(default=False),
     framing_mode: str = Query(default="auto"),
     preset_id: str | None = Query(default=None),
+    caption_font_size: int | None = Query(default=None, ge=24, le=120),
+    strict_under_1min: bool = Query(default=False),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -487,6 +508,8 @@ def start_autopilot(
         split_two_speakers=split_two_speakers,
         framing_mode=framing_mode,
         preset_id=preset_id,
+        caption_font_size=caption_font_size,
+        strict_under_1min=strict_under_1min,
     )
     queue_job = jobs.enqueue_job(
         db,
@@ -773,6 +796,8 @@ class BatchRenderRequest(BaseModel):
     split_two_speakers: bool = False
     framing_mode: str = "auto"
     preset_id: str | None = None
+    caption_font_size: int | None = Field(default=None, ge=24, le=120)
+    strict_under_1min: bool = False
 
 
 @router.post(
@@ -822,6 +847,8 @@ def batch_render_clips(
         split_two_speakers=payload.split_two_speakers,
         framing_mode=payload.framing_mode,
         preset_id=payload.preset_id,
+        caption_font_size=payload.caption_font_size,
+        strict_under_1min=payload.strict_under_1min,
     )
     queue_job = jobs.enqueue_job(
         db,
@@ -883,6 +910,8 @@ def _build_render_payload(
     split_two_speakers: bool = False,
     framing_mode: str = "auto",
     preset_id: str | None = None,
+    caption_font_size: int | None = None,
+    strict_under_1min: bool = False,
 ) -> dict[str, Any]:
     """Build the engine-independent JSON payload stored on the queued job."""
     resolved_style = _coerce_fx_style(style) or settings.fx_style
@@ -907,6 +936,8 @@ def _build_render_payload(
         "split_two_speakers": split_two_speakers,
         "framing_mode": framing_mode,
         "preset_id": preset_id,
+        "caption_font_size": caption_font_size,
+        "strict_under_1min": strict_under_1min,
         "explicit_style": style is not None,
         "settings_update": {"fx_style": resolved_style},
     }
@@ -944,6 +975,8 @@ def _execute_queued_job(payload: dict[str, Any], settings: Settings) -> str | No
         framing_mode=str(payload.get("framing_mode", "auto")),
         preset_id=payload.get("preset_id"),
         explicit_style=bool(payload.get("explicit_style", False)),
+        caption_font_size=payload.get("caption_font_size"),
+        strict_under_1min=bool(payload.get("strict_under_1min", False)),
     )
     from viralcut.projects.db import get_session_factory
 

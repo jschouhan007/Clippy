@@ -213,6 +213,25 @@ GRADE_EFFECTS: dict[str, str] = {
     "noir": "hue=s=0,eq=contrast=1.25:brightness=-0.02",
     "vignette": "vignette=angle=PI/5",
     "sharpen": "unsharp=5:5:0.8:5:5:0.0",
+    "neon_punch": (
+        "eq=contrast=1.18:saturation=1.42:brightness=0.01,"
+        "colorbalance=rs=0.05:gs=-0.04:bs=0.10:rh=-0.04:gh=0.02:bh=0.10"
+    ),
+    "teal_orange": (
+        "eq=contrast=1.14:saturation=1.18,"
+        "colorbalance=rs=-0.07:gs=0.02:bs=0.09:rh=0.09:gh=0.02:bh=-0.07"
+    ),
+    "golden_hour": (
+        "eq=contrast=1.08:brightness=0.03:saturation=1.22,"
+        "colorbalance=rs=0.10:gs=0.05:bs=-0.08:rh=0.08:gh=0.04:bh=-0.06"
+    ),
+    "dreamy_soft": "eq=contrast=1.04:brightness=0.03:saturation=1.12,unsharp=3:3:-0.4:3:3:0.0,vignette=angle=PI/6",
+    "high_contrast": "eq=contrast=1.24:saturation=1.12,unsharp=5:5:0.7:5:5:0.0",
+    "kodak_film": (
+        "eq=contrast=1.08:brightness=0.02:saturation=0.92,"
+        "colorbalance=rs=0.06:gs=0.02:bs=-0.04:rm=0.04:gm=0.01:bm=-0.03,"
+        "vignette=angle=PI/5"
+    ),
 }
 
 

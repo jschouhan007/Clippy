@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -158,6 +159,7 @@ def download_video(
     settings: Settings | None = None,
     ca_bundle: Path | str | None = None,
     insecure: bool | None = None,
+    progress_callback: Callable[[float, str], None] | None = None,
 ) -> DownloadedVideo:
     """Download a video from a supported URL (YouTube, Vimeo, etc.) into `output_dir`.
 
@@ -225,9 +227,42 @@ def download_video(
         os.environ.setdefault("SSL_CERT_FILE", str(ca_certs))
         os.environ.setdefault("REQUESTS_CA_BUNDLE", str(ca_certs))
 
+    def _progress_hook(d: dict[str, Any]) -> None:
+        if progress_callback is None:
+            return
+        try:
+            st = d.get("status")
+            if st == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                dl = d.get("downloaded_bytes") or 0
+                pct = min(0.84, max(0.02, (float(dl) / float(total)) * 0.84)) if total > 0 else 0.15
+                mb_dl = dl / (1024 * 1024)
+                mb_tot = total / (1024 * 1024)
+                speed = d.get("speed")
+                spd_str = f" · {speed / (1024 * 1024):.1f} MB/s" if speed else ""
+                if total > 0:
+                    progress_callback(pct, f"Downloading video ({mb_dl:.1f} / {mb_tot:.1f} MB{spd_str})...")
+                else:
+                    progress_callback(pct, f"Downloading video ({mb_dl:.1f} MB{spd_str})...")
+            elif st == "finished":
+                progress_callback(0.85, "Merging video & audio streams...")
+        except Exception:
+            pass
+
+    def _postprocessor_hook(d: dict[str, Any]) -> None:
+        if progress_callback is not None and d.get("status") == "started":
+            try:
+                progress_callback(0.87, "Finalizing MP4 container...")
+            except Exception:
+                pass
+
     ydl_opts: dict[str, Any] = {
-        # Select best mp4 compatible video up to max_height and best audio
-        "format": f"bestvideo[height<={max_height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best",
+        # Prefer H.264/MP4 up to max_height (fast decode/proxy/scrubbing) with broad fallback
+        "format": (
+            f"bestvideo[height<={max_height}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+            f"bestvideo[height<={max_height}][ext=mp4]+bestaudio[ext=m4a]/"
+            f"bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best"
+        ),
         "outtmpl": outtmpl,
         "merge_output_format": "mp4",
         "noplaylist": True,
@@ -235,8 +270,13 @@ def download_video(
         "no_warnings": True,
         "retries": 3,
         "fragment_retries": 3,
+        "concurrent_fragment_downloads": 4,
+        "http_chunk_size": 10 * 1024 * 1024,
         "windowsfilenames": True,
     }
+    if progress_callback is not None:
+        ydl_opts["progress_hooks"] = [_progress_hook]
+        ydl_opts["postprocessor_hooks"] = [_postprocessor_hook]
     if ffmpeg_dir:
         ydl_opts["ffmpeg_location"] = ffmpeg_dir
     ydl_opts.update(ssl_opts)

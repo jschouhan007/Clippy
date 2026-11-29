@@ -21,6 +21,7 @@ import { api } from "@/lib/api";
 import { AnalyticsSummary, Project, ProviderStatus } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 export default function DashboardPage() {
@@ -341,8 +342,24 @@ export default function DashboardPage() {
                     {project.id.slice(0, 8)} ·{" "}
                     {project.width && project.height
                       ? `${project.width}×${project.height}`
-                      : "Importing"}
+                      : project.stage_message || "Importing"}
                   </p>
+                  {(project.status === "downloading" || project.status === "processing") && (
+                    <div className="mt-2.5 space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-mono text-cf-muted">
+                        <span className="truncate">{project.stage_message || "Downloading..."}</span>
+                        <span className="text-cf-accent font-semibold tabular-nums">
+                          {Math.round((project.progress || 0) * 100)}%
+                        </span>
+                      </div>
+                      <Progress value={(project.progress || 0) * 100} max={100} />
+                    </div>
+                  )}
+                  {isProjectFailed(project.status) && project.error && (
+                    <p className="text-[10px] font-mono text-cf-error mt-1.5 line-clamp-2">
+                      {project.error}
+                    </p>
+                  )}
                 </div>
 
                 <div className="pt-3 border-t border-cf-border flex items-center justify-between text-xs text-cf-muted">

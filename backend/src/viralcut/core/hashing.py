@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-_CHUNK_SIZE = 1024 * 1024  # 1 MiB
+_CHUNK_SIZE = 8 * 1024 * 1024  # 8 MiB streaming hash buffer
 
 
 def _canonical_json(payload: Any) -> bytes:

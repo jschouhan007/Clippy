@@ -18,6 +18,7 @@ interface PresetModalProps {
     tighten_silence: boolean;
     pad_colour: string;
     music_path?: string | null;
+    caption_font_size?: number | null;
   };
   onClose: () => void;
   onSaved: (preset: StylePreset) => void;
@@ -166,6 +167,12 @@ export const PresetModal: React.FC<PresetModalProps> = ({
                 </div>
                 <div>
                   Captions: <strong className="text-cf-text">{currentConfig.caption_style}</strong>
+                </div>
+                <div>
+                  Subtitle Size:{" "}
+                  <strong className="text-cf-text">
+                    {currentConfig.caption_font_size ? `${currentConfig.caption_font_size}px` : "Theme Auto"}
+                  </strong>
                 </div>
                 <div>
                   Filter FX: <strong className="text-cf-text">{currentConfig.visual_effect}</strong>

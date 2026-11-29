@@ -273,12 +273,12 @@ def compute_feasible_interval_for_union(
 class MotionLimits:
     """Tuning knobs for shot-level constrained QP smoothing & fallback thresholds."""
 
-    speed_weight: float = 14.0
-    accel_weight: float = 5.0
-    max_speed_ratio: float = 1.65  # max speed in crop_widths / second
-    max_accel_ratio: float = 6.0   # max accel in crop_widths / s^2
-    brief_gap_max_s: float = 0.80  # gaps <= this hold/bridge surrounding composition
-    min_subject_presence_ratio: float = 0.35
+    speed_weight: float = 8.5
+    accel_weight: float = 3.0
+    max_speed_ratio: float = 2.40  # max speed in crop_widths / second
+    max_accel_ratio: float = 8.5   # max accel in crop_widths / s^2
+    brief_gap_max_s: float = 1.20  # gaps <= this hold/bridge surrounding composition
+    min_subject_presence_ratio: float = 0.22
     alignment: int = 2
 
 
@@ -822,8 +822,8 @@ def plan_shot_crop(
         for a, b in zip(valid_indices[:-1], valid_indices[1:]):
             if b > a + 1:
                 max_gap = max(max_gap, sample_times[b] - sample_times[a])
-    # Only reject via sustained gap when the majority of the shot isn't reliably anchored or gap is long
-    if allow_padded_fallback and max_gap > max(cfg.brief_gap_max_s * 2.5, 2.0) and presence_ratio < 0.70:
+    # Only reject via sustained gap when subjects vanish across the majority of the shot (>3.5s)
+    if allow_padded_fallback and max_gap > max(cfg.brief_gap_max_s * 3.0, 3.5) and presence_ratio < 0.35:
         return ShotCropSolution(
             shot_id=shot_id,
             scene_id=scene_id,
@@ -982,8 +982,8 @@ def plan_shot_crop(
             accels = np.hypot(ax, ay)
             max_accel = float(np.max(accels)) if accels.size else 0.0
 
-    speed_limit = max(220.0, crop_width * cfg.max_speed_ratio)
-    accel_limit = max(800.0, crop_width * cfg.max_accel_ratio)
+    speed_limit = max(260.0, crop_width * cfg.max_speed_ratio)
+    accel_limit = max(900.0, crop_width * cfg.max_accel_ratio)
     if (not (stat_x and stat_y)) and (max_speed > speed_limit or max_accel > accel_limit):
         # Retry once with heavier smoothness penalty before triggering padded fallback
         sol_x2, stat_x2 = solve_constrained_camera_path(
@@ -992,8 +992,8 @@ def plan_shot_crop(
             lb_x,
             ub_x,
             comp_weights,
-            speed_weight=cfg.speed_weight * 4.0,
-            accel_weight=cfg.accel_weight * 4.0,
+            speed_weight=cfg.speed_weight * 3.5,
+            accel_weight=cfg.accel_weight * 3.5,
             align=cfg.alignment,
         )
         sol_y2, stat_y2 = solve_constrained_camera_path(
@@ -1002,14 +1002,14 @@ def plan_shot_crop(
             lb_y,
             ub_y,
             comp_weights,
-            speed_weight=cfg.speed_weight * 4.0,
-            accel_weight=cfg.accel_weight * 4.0,
+            speed_weight=cfg.speed_weight * 3.5,
+            accel_weight=cfg.accel_weight * 3.5,
             align=cfg.alignment,
         )
         dts = np.maximum(0.03, np.diff(np.asarray(sample_times, dtype=np.float64)))
         speeds2 = np.hypot(np.diff(sol_x2.astype(np.float64)) / dts, np.diff(sol_y2.astype(np.float64)) / dts)
         max_speed = float(np.max(speeds2)) if speeds2.size else 0.0
-        if allow_padded_fallback and max_speed > speed_limit * 1.25:
+        if allow_padded_fallback and max_speed > speed_limit * 1.50:
             return ShotCropSolution(
                 shot_id=shot_id,
                 scene_id=scene_id,

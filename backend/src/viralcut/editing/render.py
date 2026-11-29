@@ -76,6 +76,12 @@ VISUAL_EFFECTS: dict[str, str] = {
     "sharpen": "unsharp=5:5:0.8:5:5:0.0",
     "cool_blue": "colorbalance=rs=-0.05:gs=0.0:bs=0.1:rh=-0.03:gh=0.0:bh=0.08,eq=contrast=1.1:saturation=1.15",
     "noir": "hue=s=0,eq=contrast=1.25:brightness=-0.02",
+    "neon_punch": "eq=contrast=1.18:saturation=1.42:brightness=0.01,colorbalance=rs=0.05:gs=-0.04:bs=0.10:rh=-0.04:gh=0.02:bh=0.10",
+    "teal_orange": "eq=contrast=1.14:saturation=1.18,colorbalance=rs=-0.07:gs=0.02:bs=0.09:rh=0.09:gh=0.02:bh=-0.07",
+    "golden_hour": "eq=contrast=1.08:brightness=0.03:saturation=1.22,colorbalance=rs=0.10:gs=0.05:bs=-0.08:rh=0.08:gh=0.04:bh=-0.06",
+    "dreamy_soft": "eq=contrast=1.04:brightness=0.03:saturation=1.12,unsharp=3:3:-0.4:3:3:0.0,vignette=angle=PI/6",
+    "high_contrast": "eq=contrast=1.24:saturation=1.12,unsharp=5:5:0.7:5:5:0.0",
+    "kodak_film": "eq=contrast=1.08:brightness=0.02:saturation=0.92,colorbalance=rs=0.06:gs=0.02:bs=-0.04:rm=0.04:gm=0.01:bm=-0.03,vignette=angle=PI/5",
 }
 
 #: Output dimensions for each supported social platform.
@@ -288,6 +294,8 @@ class RenderConfig:
     #: Optional opening / closing branding bumper text.
     intro_text: str | None = None
     outro_text: str | None = None
+    #: Optional hard ceiling for rendered clip duration (e.g. 59.2s for <1m mode).
+    max_duration: float | None = None
 
     def resolved_watermark(self) -> WatermarkConfig | None:
         if self.watermark is not None:
@@ -767,6 +775,11 @@ def _build_command(
             visual_effect=request.visual_effect,
             hook_overlay=request.hook_overlay,
         )
+        simple_dur = (
+            min(request.duration, float(config.max_duration))
+            if config.max_duration is not None
+            else request.duration
+        )
         args: list[str] = [
             "-hide_banner",
             "-loglevel",
@@ -779,7 +792,7 @@ def _build_command(
             "-i",
             str(request.source_path),
             "-t",
-            f"{request.duration:.3f}",
+            f"{simple_dur:.3f}",
             "-map",
             "0:v:0",
             # Optional audio map so no-audio inputs render cleanly.
@@ -919,6 +932,8 @@ def _build_fx_command(
     else:
         # Unwarped/untightened complex renders (watermark, split, blurred_fit) end at exact clip duration
         out_cap = request.duration
+    if config.max_duration is not None:
+        out_cap = min(out_cap, float(config.max_duration))
 
     args: list[str] = [
         "-hide_banner",

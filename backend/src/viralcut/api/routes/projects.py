@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -66,11 +69,50 @@ class ProjectResponse(BaseModel):
     codec: str | None = None
     has_audio: bool = False
     status: str
+    progress: float | None = None
+    stage_message: str | None = None
+    error: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
 
 
+def _needs_web_proxy(dest_path: Path, media_info: Any) -> bool:
+    """Only transcode a 720p web proxy when the source is >720p, non-MP4, or non-H.264."""
+    height = int(getattr(media_info, "height", 0) or 0)
+    codec = str(getattr(media_info, "codec", "") or "").lower()
+    if dest_path.suffix.lower() != ".mp4":
+        return True
+    if height > 720:
+        return True
+    if codec and codec not in ("h264", "avc1"):
+        return True
+    return False
+
+
+def _set_import_status(
+    proj: db_ops.Project,
+    *,
+    progress: float,
+    stage_message: str,
+    error: str | None = None,
+) -> None:
+    settings_json = dict(proj.settings_json or {})
+    status_payload: dict[str, Any] = {
+        "progress": round(max(0.0, min(1.0, float(progress))), 4),
+        "stage_message": stage_message,
+    }
+    if error:
+        status_payload["error"] = error
+    settings_json["import_status"] = status_payload
+    proj.settings_json = settings_json
+
+
 def _format_project(proj: db_ops.Project) -> dict[str, Any]:
+    settings_json = proj.settings_json or {}
+    import_status = settings_json.get("import_status") if isinstance(settings_json, dict) else None
+    if not isinstance(import_status, dict):
+        import_status = {}
+    default_progress = 1.0 if proj.status == "ready" else (0.0 if proj.status == "error" else None)
     return {
         "id": proj.id,
         "name": proj.name,
@@ -83,6 +125,9 @@ def _format_project(proj: db_ops.Project) -> dict[str, Any]:
         "codec": proj.codec,
         "has_audio": proj.has_audio,
         "status": proj.status,
+        "progress": import_status.get("progress", default_progress),
+        "stage_message": import_status.get("stage_message"),
+        "error": import_status.get("error"),
         "created_at": proj.created_at.isoformat() if proj.created_at else None,
         "updated_at": proj.updated_at.isoformat() if proj.updated_at else None,
     }
@@ -137,6 +182,7 @@ def create_project_from_url(
         settings=payload.settings,
     )
     project.status = "downloading"
+    _set_import_status(project, progress=0.02, stage_message="Starting URL download...")
     db.commit()
 
     # Capture serialisable values for the background thread (no ORM objects).
@@ -162,48 +208,96 @@ def create_project_from_url(
                 _logger.error("BG download: project %s vanished", project_id)
                 return
 
+            last_report_ts = 0.0
+            last_report_frac = -1.0
+
+            def _on_dl_progress(frac: float, message: str) -> None:
+                nonlocal last_report_ts, last_report_frac
+                now = time.monotonic()
+                if frac < 0.99 and abs(frac - last_report_frac) < 0.02 and (now - last_report_ts) < 0.4:
+                    return
+                last_report_ts = now
+                last_report_frac = frac
+                scaled = 0.03 + max(0.0, min(1.0, frac)) * 0.82
+                _set_import_status(proj, progress=scaled, stage_message=message)
+                try:
+                    session.commit()
+                except Exception:
+                    session.rollback()
+
             try:
-                downloaded = download_video(url, dest_dir, settings=settings)
+                downloaded = download_video(
+                    url,
+                    dest_dir,
+                    settings=settings,
+                    progress_callback=_on_dl_progress,
+                )
             except (DownloaderError, Exception) as exc:
                 _logger.error("BG download failed for %s: %s", project_id, exc)
                 proj.status = "error"
+                _set_import_status(
+                    proj,
+                    progress=0.0,
+                    stage_message="URL download failed",
+                    error=str(exc),
+                )
                 session.commit()
                 return
 
             if not (user_name and user_name.strip()) and downloaded.title:
                 proj.name = downloaded.title
 
+            _set_import_status(proj, progress=0.88, stage_message="Fingerprinting downloaded video...")
+            session.commit()
+
             dest_path = downloaded.file_path
             source_hash = hash_file(dest_path)
+
+            _set_import_status(proj, progress=0.94, stage_message="Probing video metadata...")
+            session.commit()
 
             try:
                 media_info = probe_media(dest_path)
             except Exception as exc:
                 _logger.error("BG probe failed for %s: %s", project_id, exc)
                 proj.status = "error"
+                _set_import_status(
+                    proj,
+                    progress=0.0,
+                    stage_message="Media probe failed",
+                    error=str(exc),
+                )
                 session.commit()
                 return
 
             proj.source_path = str(dest_path.resolve())
             db_ops.update_project_media(session, project_id, media_info, source_hash=source_hash)
             proj.status = "ready"
+            _set_import_status(proj, progress=1.0, stage_message="Ready")
             session.commit()
             _logger.info("BG download complete for %s", project_id)
 
-            # Auto-generate lightweight 720p web proxy for smooth in-browser scrubbing
-            try:
-                proxy_path = dest_dir / "proxy_720p.mp4"
-                if not proxy_path.is_file():
-                    generate_proxy_video(dest_path, proxy_path)
-                    _logger.info("Auto-generated 720p web proxy for %s", project_id)
-            except Exception as p_exc:
-                _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
+            # Auto-generate lightweight 720p web proxy only when needed for smooth scrubbing
+            if _needs_web_proxy(dest_path, media_info):
+                try:
+                    proxy_path = dest_dir / "proxy_720p.mp4"
+                    if not proxy_path.is_file():
+                        generate_proxy_video(dest_path, proxy_path)
+                        _logger.info("Auto-generated 720p web proxy for %s", project_id)
+                except Exception as p_exc:
+                    _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
         except Exception as exc:
             _logger.exception("BG download unexpected error for %s: %s", project_id, exc)
             try:
                 proj = db_ops.get_project(session, project_id)
                 if proj:
                     proj.status = "error"
+                    _set_import_status(
+                        proj,
+                        progress=0.0,
+                        stage_message="Unexpected import error",
+                        error=str(exc),
+                    )
                     session.commit()
             except Exception:
                 pass
@@ -272,9 +366,16 @@ async def upload_asset(
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = dest_dir / f"source_{Path(filename).name}"
 
+    # Stream to disk in 4 MiB chunks while computing SHA-256 inline (avoids 2nd disk pass).
+    hasher = hashlib.sha256()
     try:
         with open(dest_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+            while True:
+                chunk = await file.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                buffer.write(chunk)
+                hasher.update(chunk)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -283,7 +384,7 @@ async def upload_asset(
     finally:
         await file.close()
 
-    source_hash = hash_file(dest_path)
+    source_hash = hasher.hexdigest()
     try:
         media_info = probe_media(dest_path)
     except Exception as exc:
@@ -300,22 +401,24 @@ async def upload_asset(
         source_hash=source_hash,
     )
     project.status = "ready"
+    _set_import_status(project, progress=1.0, stage_message="Ready")
     db.commit()
     db.refresh(project)
 
-    # Auto-generate lightweight 720p web proxy in background for smooth scrubbing
-    resolved_src = dest_path.resolve()
-    proxy_target = dest_dir / "proxy_720p.mp4"
+    # Auto-generate lightweight 720p web proxy in background only when helpful
+    if _needs_web_proxy(dest_path, media_info):
+        resolved_src = dest_path.resolve()
+        proxy_target = dest_dir / "proxy_720p.mp4"
 
-    def _bg_upload_proxy() -> None:
-        try:
-            if not proxy_target.is_file():
-                generate_proxy_video(resolved_src, proxy_target)
-                _logger.info("Auto-generated 720p web proxy for upload %s", project_id)
-        except Exception as p_exc:
-            _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
+        def _bg_upload_proxy() -> None:
+            try:
+                if not proxy_target.is_file():
+                    generate_proxy_video(resolved_src, proxy_target)
+                    _logger.info("Auto-generated 720p web proxy for upload %s", project_id)
+            except Exception as p_exc:
+                _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
 
-    threading.Thread(target=_bg_upload_proxy, daemon=True, name=f"proxy-{project_id[:8]}").start()
+        threading.Thread(target=_bg_upload_proxy, daemon=True, name=f"proxy-{project_id[:8]}").start()
 
     return _format_project(project)
 
@@ -490,39 +593,51 @@ def get_project_scenes(
     try:
         import cv2
 
-        cap = cv2.VideoCapture(str(source))
+        proxy_candidate = source.parent / "proxy_720p.mp4"
+        scan_source = proxy_candidate if proxy_candidate.is_file() else source
+        cap = cv2.VideoCapture(str(scan_source))
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        if fps <= 0:
+            fps = 30.0
         duration = float(project.duration or 0.0)
         if duration <= 0 and cap.isOpened():
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0
+            frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
             duration = frames / max(1.0, fps)
 
         prev_hist = None
         last_cut = 0.0
-        step = 1.0 if duration > 300 else 0.5
-        t = 0.0
+        # Target <= 180 sequential histogram samples (zero keyframe random-seek stalls).
+        step_sec = max(0.5, duration / 180.0) if duration > 0 else 0.5
+        frame_stride = max(1, int(round(fps * step_sec)))
+        frame_idx = 0
         idx = 0
-        while cap.isOpened() and t < duration:
-            cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
-            ret, frame = cap.read()
-            if not ret or frame is None:
+
+        while cap.isOpened():
+            grabbed = cap.grab()
+            if not grabbed:
                 break
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            hist = cv2.calcHist([gray], [0], None, [64], [0, 256])
-            cv2.normalize(hist, hist)
-            if prev_hist is not None:
-                dist = float(cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA))
-                if dist > 0.45 and (t - last_cut) >= 2.0:
-                    scenes.append({
-                        "index": idx,
-                        "start": round(last_cut, 2),
-                        "end": round(t, 2),
-                        "score": round(dist, 3),
-                    })
-                    last_cut = t
-                    idx += 1
-            prev_hist = hist
-            t += step
+            if frame_idx % frame_stride == 0:
+                ret, frame = cap.retrieve()
+                if not ret or frame is None:
+                    break
+                t = frame_idx / fps
+                tiny = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+                gray = cv2.cvtColor(tiny, cv2.COLOR_BGR2GRAY)
+                hist = cv2.calcHist([gray], [0], None, [64], [0, 256])
+                cv2.normalize(hist, hist)
+                if prev_hist is not None:
+                    dist = float(cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA))
+                    if dist > 0.45 and (t - last_cut) >= 2.0:
+                        scenes.append({
+                            "index": idx,
+                            "start": round(last_cut, 2),
+                            "end": round(t, 2),
+                            "score": round(dist, 3),
+                        })
+                        last_cut = t
+                        idx += 1
+                prev_hist = hist
+            frame_idx += 1
         cap.release()
         if duration > last_cut + 0.5:
             scenes.append({"index": idx, "start": round(last_cut, 2), "end": round(duration, 2), "score": 0.0})

@@ -72,6 +72,7 @@ def suggest_clips(
     project_id: str,
     count: int = Query(default=5, ge=1, le=20),
     target_duration: float | None = Query(default=None, ge=10.0, le=180.0),
+    strict_under_1min: bool = Query(default=False),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> list[dict[str, Any]]:
@@ -94,9 +95,14 @@ def suggest_clips(
     database_url = settings.resolved_database_url()
     cache = StageCache(settings.resolved_cache_dir())
 
-    settings_update: dict[str, Any] = {"clip_count": count}
+    settings_update: dict[str, Any] = {
+        "clip_count": count,
+        "strict_under_1min": strict_under_1min,
+    }
     if target_duration:
-        settings_update["target_clip_duration"] = target_duration
+        settings_update["target_clip_duration"] = (
+            min(float(target_duration), 55.0) if strict_under_1min else float(target_duration)
+        )
 
     ctx = PipelineContext(
         project_id=project_id,
@@ -605,7 +611,7 @@ def get_clip_crop_preview(
     cache_key = CacheKey.from_params(
         source_hash=project.source_hash or project_id,
         stage_name="crop_preview",
-        stage_version="4.0.0",
+        stage_version="4.2.0",
         params={
             "in": round(float(target_clip.start), 3),
             "out": round(float(target_clip.end), 3),
@@ -635,7 +641,7 @@ def get_clip_crop_preview(
         source_height=src_h,
         target_width=tw,
         target_height=th,
-        sample_rate_fps=4.0,
+        sample_rate_fps=6.0,
         override=override_obj,
         rotation=rotation,
     )
@@ -704,7 +710,7 @@ def get_clip_crop_debug_video(
         source_height=src_h,
         target_width=tw,
         target_height=th,
-        sample_rate_fps=4.0,
+        sample_rate_fps=6.0,
         override=override_obj,
         rotation=rot,
     )

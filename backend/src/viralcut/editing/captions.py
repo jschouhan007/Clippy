@@ -74,6 +74,14 @@ class CaptionConfig:
     #: Platform safe area margins (pixels from edges to avoid UI chrome).
     safe_area_top: int = 150
     safe_area_bottom: int = 300
+    #: ASS typography & poppy word-emphasis enhancements.
+    bold: int = -1  # -1 = bold, 0 = regular
+    italic: int = 0  # -1 = italic, 0 = regular
+    spacing: float = 0.0
+    border_style: int = 1  # 1 = outline + drop shadow, 3 = opaque box/pill backdrop
+    shadow: float = 0.0
+    back_colour: str = "&H64000000"  # &HAABBGGRR box/shadow colour
+    word_pop_scale: int = 100  # >100 (e.g. 120) pops active karaoke word scale
 
 
 CAPTION_PRESETS: dict[str, CaptionConfig] = {
@@ -165,6 +173,165 @@ CAPTION_PRESETS: dict[str, CaptionConfig] = {
         emojis=False,
         uppercase=False,
         style_preset="podcast",
+    ),
+    # --- Trending & Poppy Creator Caption Styles ---------------------------
+    "tiktok_pop": CaptionConfig(
+        font_name="Arial Black",
+        font_size=58,
+        outline=5,
+        shadow=3.0,
+        primary_colour="&H00FFFFFF",
+        outline_colour="&H00000000",
+        highlight_colour="&H0079FBC1",  # Acid-lime/mint pop
+        karaoke=True,
+        emojis=True,
+        uppercase=True,
+        max_chars_per_line=14,
+        word_pop_scale=122,
+        style_preset="tiktok_pop",
+    ),
+    "hormozi_pill": CaptionConfig(
+        font_name="Arial Black",
+        font_size=54,
+        outline=10,
+        border_style=3,
+        primary_colour="&H00FFFFFF",
+        outline_colour="&H00121414",
+        back_colour="&HD8121414",
+        highlight_colour="&H0000E5FF",  # Gold/amber active word pop
+        karaoke=True,
+        emojis=True,
+        uppercase=True,
+        max_chars_per_line=16,
+        word_pop_scale=116,
+        style_preset="hormozi_pill",
+    ),
+    "beast_slam": CaptionConfig(
+        font_name="Impact",
+        font_size=64,
+        outline=6,
+        shadow=4.0,
+        spacing=1.0,
+        primary_colour="&H0000FFFF",
+        outline_colour="&H00000000",
+        highlight_colour="&H000033FF",  # Fiery red-orange active punch
+        karaoke=True,
+        emojis=True,
+        uppercase=True,
+        max_chars_per_line=12,
+        word_pop_scale=126,
+        style_preset="beast_slam",
+    ),
+    "neon_cyber": CaptionConfig(
+        font_name="Trebuchet MS",
+        font_size=54,
+        outline=3,
+        shadow=5.0,
+        primary_colour="&H00FFFFFF",
+        outline_colour="&H00C800FF",  # Electric magenta neon rim
+        back_colour="&H90C800FF",
+        highlight_colour="&H00FFFF00",  # Electric cyan pop
+        karaoke=True,
+        emojis=True,
+        uppercase=True,
+        max_chars_per_line=16,
+        word_pop_scale=118,
+        style_preset="neon_cyber",
+    ),
+    "neon_lime": CaptionConfig(
+        font_name="Segoe UI Black",
+        font_size=54,
+        outline=4,
+        shadow=4.0,
+        primary_colour="&H00FFFFFF",
+        outline_colour="&H00183018",
+        back_colour="&H9022FF66",
+        highlight_colour="&H0079FBC1",  # Neon lime active word
+        karaoke=True,
+        emojis=True,
+        uppercase=True,
+        max_chars_per_line=15,
+        word_pop_scale=120,
+        style_preset="neon_lime",
+    ),
+    "glass_box": CaptionConfig(
+        font_name="Segoe UI",
+        font_size=46,
+        outline=11,
+        border_style=3,
+        primary_colour="&H00FFFFFF",
+        outline_colour="&H00141819",
+        back_colour="&HB8141819",  # Frosted dark translucent pill
+        highlight_colour="&H0079FBC1",
+        karaoke=True,
+        emojis=False,
+        uppercase=False,
+        max_chars_per_line=22,
+        word_pop_scale=112,
+        style_preset="glass_box",
+    ),
+    "serif_editorial": CaptionConfig(
+        font_name="Georgia",
+        font_size=50,
+        bold=0,
+        italic=-1,
+        outline=2,
+        shadow=3.0,
+        primary_colour="&H00F8F8F2",
+        outline_colour="&H00121212",
+        highlight_colour="&H007BE0FF",  # Warm champagne gold
+        karaoke=True,
+        emojis=False,
+        uppercase=False,
+        max_chars_per_line=20,
+        word_pop_scale=110,
+        style_preset="serif_editorial",
+    ),
+    "creator_mint": CaptionConfig(
+        font_name="Segoe UI Black",
+        font_size=52,
+        outline=4,
+        shadow=3.0,
+        primary_colour="&H00FFFFFF",
+        outline_colour="&H000D1412",
+        highlight_colour="&H0060FFA8",
+        karaoke=True,
+        emojis=True,
+        uppercase=False,
+        max_chars_per_line=18,
+        word_pop_scale=118,
+        style_preset="creator_mint",
+    ),
+    "fire_gradient": CaptionConfig(
+        font_name="Impact",
+        font_size=58,
+        outline=5,
+        shadow=4.0,
+        primary_colour="&H00FFFFFF",
+        outline_colour="&H00180000",
+        highlight_colour="&H00007BFF",  # Vibrant tangerine flame
+        karaoke=True,
+        emojis=True,
+        uppercase=True,
+        max_chars_per_line=14,
+        word_pop_scale=122,
+        style_preset="fire_gradient",
+    ),
+    "retro_arcade": CaptionConfig(
+        font_name="Consolas",
+        font_size=48,
+        outline=3,
+        shadow=3.0,
+        spacing=1.5,
+        primary_colour="&H00B0FF98",
+        outline_colour="&H000C1808",
+        highlight_colour="&H0000FFFF",  # Arcade yellow active word
+        karaoke=True,
+        emojis=False,
+        uppercase=True,
+        max_chars_per_line=20,
+        word_pop_scale=114,
+        style_preset="retro_arcade",
     ),
 }
 
@@ -349,28 +516,34 @@ def caption_config_for_platform(
     raise_for_low_face: bool = False,
     font_name_override: str | None = None,
     brand_highlight_ass: str | None = None,
+    font_size_override: int | None = None,
 ) -> CaptionConfig:
-    """Adapt caption PlayRes, wrap budget, and safe-area margins for target dimensions."""
+    """Adapt caption PlayRes, wrap budget, font size, and safe-area margins for target dimensions."""
     from dataclasses import replace as _replace
 
     resolved = base or CaptionConfig()
+    base_font_size = (
+        max(24, min(120, int(font_size_override)))
+        if font_size_override is not None
+        else resolved.font_size
+    )
     aspect = width / max(1, height)
     if aspect >= 1.4:  # 16:9 landscape
         margin_v = max(60, int(height * 0.08))
         margin_l = max(80, int(width * 0.08))
-        font_size = max(36, int(resolved.font_size * 0.85))
+        font_size = max(28, int(base_font_size * 0.85))
         max_chars = max(32, int(resolved.max_chars_per_line * 1.6))
     elif aspect >= 0.9:  # 1:1 square
         margin_v = max(90, int(height * 0.11))
         margin_l = 60
-        font_size = max(40, int(resolved.font_size * 0.92))
+        font_size = max(30, int(base_font_size * 0.92))
         max_chars = max(24, int(resolved.max_chars_per_line * 1.15))
     else:  # 9:16 portrait (TikTok/Reels/Shorts bottom chrome safe zone)
         margin_v = max(resolved.margin_v, int(height * 0.155))
         if raise_for_low_face:
             margin_v = max(margin_v, int(height * 0.24))
         margin_l = resolved.margin_l
-        font_size = resolved.font_size
+        font_size = base_font_size
         max_chars = resolved.max_chars_per_line
 
     updates: dict[str, object] = {
@@ -430,11 +603,11 @@ def _ass_style_line(config: CaptionConfig) -> str:
     return (
         "Style: Default,"
         f"{config.font_name},{config.font_size},"
-        f"{config.primary_colour},&H000000FF,{config.outline_colour},&H64000000,"
-        "-1,0,0,0,"
-        "100,100,0,0,"
-        "1,"
-        f"{config.outline},0,"
+        f"{config.primary_colour},&H000000FF,{config.outline_colour},{config.back_colour},"
+        f"{config.bold},{config.italic},0,0,"
+        f"100,100,{config.spacing:g},0,"
+        f"{config.border_style},"
+        f"{config.outline},{config.shadow:g},"
         f"{config.alignment},"
         f"{config.margin_l},{config.margin_r},{config.margin_v},1"
     )
@@ -453,6 +626,9 @@ HOOK_TITLE_STYLES: dict[str, tuple[int, str, str, int, int]] = {
     "outline": (46, "&H00FFFFFF", "&H000000FF", 8, 170),
     "slam": (54, "&H0000FFFF", "&H00000000", 8, 150),
     "neon": (44, "&H0000FF00", "&H00FF00FF", 8, 165),
+    "viral_lime": (48, "&H0079FBC1", "&H00000000", 8, 155),
+    "fire_red": (52, "&H000055FF", "&H00000000", 8, 155),
+    "cyan_glow": (46, "&H00FFFF00", "&H00900090", 8, 160),
 }
 
 
@@ -543,8 +719,17 @@ def render_ass(
                 f"Default,,0,0,0,,{anim_tag}{text}"
             )
     else:
-        highlight_tag = _format_color_tag(resolved.highlight_colour)
-        primary_tag = _format_color_tag(resolved.primary_colour)
+        pop_scale = max(100, int(getattr(resolved, "word_pop_scale", 100) or 100))
+        if pop_scale > 100:
+            hi_c = resolved.highlight_colour.strip()
+            hi_c = hi_c if hi_c.endswith("&") else f"{hi_c}&"
+            pr_c = resolved.primary_colour.strip()
+            pr_c = pr_c if pr_c.endswith("&") else f"{pr_c}&"
+            highlight_tag = f"{{\\c{hi_c}\\fscx{pop_scale}\\fscy{pop_scale}}}"
+            primary_tag = f"{{\\c{pr_c}\\fscx100\\fscy100}}"
+        else:
+            highlight_tag = _format_color_tag(resolved.highlight_colour)
+            primary_tag = _format_color_tag(resolved.primary_colour)
 
         for line in track.lines:
             if not line.words:

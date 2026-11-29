@@ -153,6 +153,8 @@ class RenderStage(PipelineStage):
         target_language: str | None = None,
         bilingual: bool = False,
         watch_job_id: str | None = None,
+        caption_font_size: int | None = None,
+        strict_under_1min: bool = False,
     ) -> None:
         self._cache = cache
         self._settings = settings
@@ -178,6 +180,8 @@ class RenderStage(PipelineStage):
         self._target_language = target_language
         self._bilingual = bilingual
         self._watch_job_id = watch_job_id
+        self._caption_font_size = caption_font_size
+        self._strict_under_1min = strict_under_1min
 
     # -- resolution helpers ------------------------------------------------
     def _resolve_settings(self, ctx: PipelineContext) -> Settings:
@@ -196,15 +200,20 @@ class RenderStage(PipelineStage):
 
     def _render_config(self) -> RenderConfig:
         if self._render_config_override is not None:
-            return self._render_config_override
-        return RenderConfig(
-            thumbnail=self._thumbnails,
-            burn_captions=self._captions,
-            visual_effect=self._visual_effect,
-            music_path=self._music_path,
-            sfx_dir=self._sfx_dir,
-            loudness_target=self._loudness_target,
-        )
+            cfg = self._render_config_override
+        else:
+            cfg = RenderConfig(
+                thumbnail=self._thumbnails,
+                burn_captions=self._captions,
+                visual_effect=self._visual_effect,
+                music_path=self._music_path,
+                sfx_dir=self._sfx_dir,
+                loudness_target=self._loudness_target,
+            )
+        if self._strict_under_1min:
+            cap = 59.2 if cfg.max_duration is None else min(float(cfg.max_duration), 59.2)
+            return replace(cfg, max_duration=cap)
+        return cfg
 
     def _fx_enabled(self, ctx: PipelineContext) -> bool:
         """Return whether the FX layer should be resolved/rendered for this run."""
@@ -264,15 +273,23 @@ class RenderStage(PipelineStage):
             return existing
 
         ranked = self._resolve_ranked(ctx, cache)
+        candidates = ranked.candidates
+        if self._strict_under_1min:
+            candidates = [
+                c.model_copy(update={"end": round(c.start + 59.0, 3)})
+                if (c.end - c.start) > 59.0
+                else c
+                for c in candidates
+            ]
         media = self._resolve_media(ctx, cache)
         plan_config = self._plan_config_override or PlanConfig()
         plan = build_edit_plan(
-            ranked.candidates,
+            candidates,
             source_hash=ctx.source_hash,
             source_path=Path(ctx.source_path) if ctx.source_path else None,
             media=media,
             config=plan_config,
-            clip_order=[candidate.id for candidate in ranked.candidates],
+            clip_order=[candidate.id for candidate in candidates],
             cache=cache,
             crop_overrides=self._crop_overrides,
             hook_texts=self._hook_texts,
@@ -477,6 +494,7 @@ class RenderStage(PipelineStage):
             raise_for_low_face=bool(safe_margin and safe_margin > int(r_cfg.height * 0.20)),
             font_name_override=font_override,
             brand_highlight_ass=brand_ass,
+            font_size_override=self._caption_font_size,
         )
 
         words: list[Any] = []
@@ -611,6 +629,8 @@ class RenderStage(PipelineStage):
             "brand_color": render.brand_color or "",
             "intro_text": render.intro_text or "",
             "outro_text": render.outro_text or "",
+            "caption_font_size": self._caption_font_size or 0,
+            "strict_under_1min": self._strict_under_1min,
         }
 
     def _is_watch_cancelled(self, database_url: str | None) -> bool:

@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { CAPTION_STYLE_OPTIONS, VISUAL_EFFECT_OPTIONS } from "@/lib/styles";
 import { CandidateClip, RenderJob } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -40,21 +41,21 @@ interface ABCompareModalProps {
 
 const DEFAULT_VARIANTS: VariantSpec[] = [
   {
-    label: "Variant A · Bold Hook",
-    caption_style: "bold_hook",
-    visual_effect: "none",
-    style: "clean",
-  },
-  {
-    label: "Variant B · Kinetic Punch",
-    caption_style: "hormozi",
+    label: "Variant A · TikTok Viral Pop",
+    caption_style: "tiktok_pop",
     visual_effect: "vibrant",
     style: "punchy",
   },
   {
-    label: "Variant C · Cinema Glow",
-    caption_style: "default",
-    visual_effect: "cinematic",
+    label: "Variant B · Hormozi Box",
+    caption_style: "hormozi_pill",
+    visual_effect: "high_contrast",
+    style: "punchy",
+  },
+  {
+    label: "Variant C · Neon Cyber",
+    caption_style: "neon_cyber",
+    visual_effect: "neon_punch",
     style: "cinematic",
   },
 ];
@@ -235,15 +236,11 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
                           }
                           className="cf-select py-1.5 text-xs"
                         >
-                          <option value="default">Active Pill</option>
-                          <option value="bold_hook">Bold Hook</option>
-                          <option value="hormozi">Hormozi Pop</option>
-                          <option value="mrbeast">MrBeast High-Energy</option>
-                          <option value="karaoke_yellow">Karaoke Yellow</option>
-                          <option value="karaoke_green">Karaoke Green</option>
-                          <option value="clean_white">Clean White</option>
-                          <option value="minimal">Minimal</option>
-                          <option value="podcast">Podcast</option>
+                          {CAPTION_STYLE_OPTIONS.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -255,15 +252,11 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
                           }
                           className="cf-select py-1.5 text-xs"
                         >
-                          <option value="none">None</option>
-                          <option value="cinematic">Cinematic Lut</option>
-                          <option value="vibrant">Vibrant Pop</option>
-                          <option value="warm_vintage">Warm Vintage</option>
-                          <option value="cinematic_vignette">Cinema Vignette</option>
-                          <option value="vignette">Soft Vignette</option>
-                          <option value="sharpen">Crisp Sharpen</option>
-                          <option value="cool_blue">Cool Blue</option>
-                          <option value="noir">Moody Noir B&amp;W</option>
+                          {VISUAL_EFFECT_OPTIONS.map((fx) => (
+                            <option key={fx.id} value={fx.id}>
+                              {fx.label}
+                            </option>
+                          ))}
                         </select>
                       </div>
                     </div>

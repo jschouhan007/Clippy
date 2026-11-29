@@ -85,15 +85,31 @@ def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, flo
     return inter / union if union > 0 else 0.0
 
 
-def _nms_detections(dets: list[Detection], iou_thresh: float = 0.38) -> list[Detection]:
-    """Merge duplicate detections across cascades via confidence/area NMS."""
+def _nms_detections(dets: list[Detection], iou_thresh: float = 0.38, iomin_thresh: float = 0.72) -> list[Detection]:
+    """Merge duplicate or nested/concentric detections via confidence/area NMS + IoMin."""
     if len(dets) <= 1:
         return dets
     ordered = sorted(dets, key=lambda d: (round(d.confidence, 3), d.area), reverse=True)
     kept: list[Detection] = []
     for cand in ordered:
-        c_box = (float(cand.x), float(cand.y), float(cand.width), float(cand.height))
-        if any(_iou(c_box, (float(k.x), float(k.y), float(k.width), float(k.height))) >= iou_thresh for k in kept):
+        cx1, cy1, cw, ch = float(cand.x), float(cand.y), float(cand.width), float(cand.height)
+        cx2, cy2 = cx1 + cw, cy1 + ch
+        c_area = max(1.0, cw * ch)
+        duplicate = False
+        for k in kept:
+            kx1, ky1, kw, kh = float(k.x), float(k.y), float(k.width), float(k.height)
+            kx2, ky2 = kx1 + kw, ky1 + kh
+            ix1, iy1 = max(cx1, kx1), max(cy1, ky1)
+            ix2, iy2 = min(cx2, kx2), min(cy2, ky2)
+            if ix2 > ix1 and iy2 > iy1:
+                inter = (ix2 - ix1) * (iy2 - iy1)
+                k_area = max(1.0, kw * kh)
+                iou_val = inter / max(1.0, c_area + k_area - inter)
+                iomin_val = inter / min(c_area, k_area)
+                if iou_val >= iou_thresh or iomin_val >= iomin_thresh:
+                    duplicate = True
+                    break
+        if duplicate:
             continue
         kept.append(cand)
     return kept
@@ -247,13 +263,14 @@ def detect_faces_multi(
     high_res: bool = False,
     cascade_override: Any = None,
     roi: tuple[int, int, int, int] | None = None,
+    allow_haar: bool = True,
 ) -> list[Detection]:
-    """Detect faces + mouth landmarks via local YuNet CNN with fast Haar fallback.
+    """Detect faces + mouth landmarks via local YuNet CNN with gated Haar fallback.
 
     YuNet runs in ~8-15 ms/frame on CPU with near-zero background false positives,
     full +/-60 deg yaw/pitch coverage, calibrated confidences, and exact mouth
-    landmarks. When YuNet finds nothing (e.g., synthetic test patterns or stylized
-    art) or ``cascade_override`` is passed, falls back cleanly to fast frontal Haar.
+    landmarks. When ``allow_haar=False`` and YuNet is active, misses return ``[]``
+    directly so caller high-res/ROI YuNet passes run cleanly without Haar ghosts.
     """
     if frame is None:
         return []
@@ -300,7 +317,7 @@ def detect_faces_multi(
             clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
             scan_bgr = cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_ch)), cv2.COLOR_LAB2BGR)
 
-        yunet = _get_yunet_detector(yn_w, yn_h, score_threshold=0.42 if high_res else 0.50)
+        yunet = _get_yunet_detector(yn_w, yn_h, score_threshold=0.40 if high_res else 0.46)
         if yunet is not None:
             _, yn_faces = yunet.detect(scan_bgr)
             if yn_faces is not None and len(yn_faces) > 0:
@@ -319,6 +336,9 @@ def detect_faces_multi(
                         det_width=fw, det_height=fh,
                         source_width=sw, source_height=sh,
                     )
+                    aspect = mw / max(1.0, float(mh))
+                    if aspect < 0.50 or aspect > 1.85 or mw > sw * 0.88:
+                        continue
                     # Build exact mouth ROI from YuNet right/left mouth corners (indices 10..13)
                     m_box: tuple[int, int, int, int] | None = None
                     if len(row) >= 14:
@@ -352,16 +372,15 @@ def detect_faces_multi(
                 if yn_dets:
                     return _nms_detections(yn_dets, iou_thresh=0.35)
 
-    # 2. Fast Haar fallback (synthetic test patterns, explicit cascade_override, or when YuNet unavailable)
+    # 2. Fast Haar fallback (only for explicit override, synthetic frames, or unavailable YuNet)
     yunet_active = (cascade_override is None and _YUNET_MODEL_PATH.is_file())
-    if yunet_active and high_res:
-        # YuNet high_res (1280px + CLAHE) already ran cleanly; skip slow multi-cascade Haar ghosts.
+    if yunet_active and (high_res or not allow_haar):
         return []
 
     gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY) if len(work.shape) == 3 else work
     gh, gw = gray.shape[:2]
 
-    max_scan_w = 480.0 if yunet_active else (960.0 if high_res else 640.0)
+    max_scan_w = 960.0 if high_res else 640.0
     scale = min(1.0, max_scan_w / max(1, gw))
     if scale < 1.0:
         gray_scan = cv2.resize(gray, (max(1, int(gw * scale)), max(1, int(gh * scale))), interpolation=cv2.INTER_LINEAR)
@@ -381,7 +400,7 @@ def detect_faces_multi(
     if cascade_override is not None:
         min_neighbors = 4
     scale_factor = 1.08
-    min_sz = (20, 20)
+    min_sz = (24, 24) if yunet_active else (20, 20)
 
     raw_dets: list[Detection] = []
     scan_h, scan_w = gray_scan.shape[:2]
@@ -401,6 +420,8 @@ def detect_faces_multi(
                 det_width=fw, det_height=fh,
                 source_width=sw, source_height=sh,
             )
+            if yunet_active and cascade_override is None and (mw > sw * 0.45 or mh > sh * 0.60):
+                continue
             raw_dets.append(Detection(x=mx, y=my, width=mw, height=mh, confidence=conf, kind="face", source=src_tag))
 
     if frontal is not None:
@@ -445,13 +466,16 @@ def detect_upper_bodies(
     cascades = _load_cascades()
     ub = cascades.get("upper_body")
     if ub is not None:
-        rects = ub.detectMultiScale(gray_small, scaleFactor=1.08, minNeighbors=3, minSize=(48, 48))
+        rects = ub.detectMultiScale(gray_small, scaleFactor=1.08, minNeighbors=5, minSize=(48, 48))
         for rx, ry, rw, rh in rects:
             mx, my, mw, mh = map_box_to_source(
                 rx / scale, ry / scale, rw / scale, rh / scale,
                 det_width=fw, det_height=fh, source_width=sw, source_height=sh,
             )
-            dets.append(Detection(x=mx, y=my, width=mw, height=mh, confidence=0.62, kind="upper_body", source="upper_body"))
+            aspect = mw / max(1.0, float(mh))
+            if aspect < 0.55 or aspect > 1.45 or mw > sw * 0.75:
+                continue
+            dets.append(Detection(x=mx, y=my, width=mw, height=mh, confidence=0.58, kind="upper_body", source="upper_body"))
 
     if include_hog and not dets:
         try:
@@ -609,6 +633,9 @@ class HardCutDetector:
             elif norm_mad >= (self.norm_mad_threshold * 1.45) and hist_dist >= 0.30:
                 is_cut = True
                 reason = "structural_jump_cut"
+            elif mean_val < 58.0 and corr < 0.42 and norm_mad >= 22.0:
+                is_cut = True
+                reason = "dark_scene_cut"
 
         self._prev_thumb = thumb
         self._prev_zero_mean = zero_mean
@@ -725,8 +752,9 @@ class ByteStyleTracker:
         dt_global = (t - self._last_t) if self._last_t >= 0 else 0.0
         self._last_t = t
 
-        # Separate primary (face/head) vs secondary (upper_body/person/low-conf) detections
-        primary = [d for d in detections if d.kind in ("face", "head") and d.confidence >= 0.70]
+        # Separate primary (face/head >= 0.45 so real off-angle YuNet detections still track/spawn)
+        # vs secondary (upper_body/person/low-conf only used to recover lost existing tracks)
+        primary = [d for d in detections if d.kind in ("face", "head") and d.confidence >= 0.45]
         secondary = [d for d in detections if d not in primary]
 
         matched_tracks: dict[int, Detection] = {}
@@ -743,8 +771,11 @@ class ByteStyleTracker:
                     dbox = (float(det.x), float(det.y), float(det.width), float(det.height))
                     iou_val = _iou(pbox, dbox)
                     dist = float(np.hypot(det.center_x - pcx, det.center_y - pcy))
-                    max_dist = max(det.width, pbox[2], 60.0) * max_dist_ratio
-                    if iou_val >= min_iou or dist <= max_dist:
+                    dt_t = max(0.05, min(1.0, t - tr.last_t))
+                    motion_budget = source_diag * 0.14 * max(0.25, dt_t / 0.25)
+                    max_dist = max(max(det.width, pbox[2], 70.0) * max_dist_ratio, motion_budget)
+                    size_ratio = max(det.width, pbox[2]) / max(1.0, min(det.width, pbox[2]))
+                    if (iou_val >= min_iou or dist <= max_dist) and size_ratio <= 2.6:
                         cost = (1.0 - iou_val) + 0.55 * (dist / max(1.0, source_diag * 0.25))
                         pairs.append((cost, tid, j))
             pairs.sort(key=lambda x: x[0])
@@ -759,8 +790,8 @@ class ByteStyleTracker:
                 assigned.append((tid, j))
             return assigned
 
-        # Stage 1: High-confidence detections
-        for tid, j in _associate(primary, min_iou=0.18, max_dist_ratio=1.65):
+        # Stage 1: Primary face/head detections (generous distance budget for brisk head turns)
+        for tid, j in _associate(primary, min_iou=0.15, max_dist_ratio=2.15):
             det = primary[j]
             tr = self._tracks[tid]
             dt_t = max(0.03, t - tr.last_t)

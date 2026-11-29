@@ -665,29 +665,41 @@ def _choose_protected_tracks_for_shot(
     if n == 0:
         return [], [], 0, False
 
-    # Collect track stats across this shot
+    # Collect track stats across this shot (track whether face detections exist)
     stats: dict[int, dict[str, Any]] = {}
     for fi, fdict in enumerate(shot_tracks):
         for tid, det in fdict.items():
-            st = stats.setdefault(tid, {"hits": 0, "areas": [], "xs": [], "first_t": shot_samples[fi].t_rel})
+            st = stats.setdefault(
+                tid,
+                {"hits": 0, "face_hits": 0, "areas": [], "xs": [], "first_t": shot_samples[fi].t_rel},
+            )
             st["hits"] += 1
+            if det.kind in ("face", "head"):
+                st["face_hits"] += 1
             st["areas"].append(det.area)
             st["xs"].append(det.center_x)
 
     if not stats:
         return [[] for _ in range(n)], [None] * n, 0, False
 
-    max_med_area = max(statistics.median(v["areas"]) for v in stats.values())
-    min_hits = 2 if n >= 3 else 1
+    has_any_face_track = any(v["face_hits"] > 0 for v in stats.values())
+    candidate_stats = (
+        {tid: v for tid, v in stats.items() if v["face_hits"] > 0}
+        if has_any_face_track
+        else stats
+    )
+    max_med_area = max(statistics.median(v["areas"]) for v in candidate_stats.values())
+    min_hits = max(2, int(round(n * 0.25))) if n >= 5 else (2 if n >= 3 else 1)
     foreground_tids = [
-        tid for tid, v in stats.items()
-        if v["hits"] >= min_hits and statistics.median(v["areas"]) >= max_med_area * 0.22
+        tid for tid, v in candidate_stats.items()
+        if v["hits"] >= min_hits and statistics.median(v["areas"]) >= max_med_area * 0.38
     ]
     if not foreground_tids:
-        foreground_tids = [max(stats, key=lambda tid: (stats[tid]["hits"], statistics.median(stats[tid]["areas"])))]
-    foreground_set = set(foreground_tids)
+        foreground_tids = [
+            max(candidate_stats, key=lambda tid: (candidate_stats[tid]["face_hits"], candidate_stats[tid]["hits"], statistics.median(candidate_stats[tid]["areas"])))
+        ]
     # Left-to-right spatial order for deterministic UI override index mapping
-    foreground_ltr = sorted(foreground_tids, key=lambda tid: statistics.median(stats[tid]["xs"]))
+    foreground_ltr = sorted(foreground_tids, key=lambda tid: statistics.median(candidate_stats[tid]["xs"]))
 
     # Override target participant
     if override and override.target_face_index is not None and foreground_ltr:
@@ -841,12 +853,12 @@ def inspect_clip_framing(
     source_height: int,
     target_width: int = 1080,
     target_height: int = 1920,
-    sample_rate_fps: float = 4.0,
+    sample_rate_fps: float = 6.0,
     smoothing: float = 0.80,
     override: CropOverride | None = None,
     rotation: int = 0,
     speaker_switch_lead_s: float = 0.50,
-    max_gap_interpolate_s: float = 0.30,
+    max_gap_interpolate_s: float = 0.45,
 ) -> FramingInspection:
     """Analyze original source frames, split hard cuts into shots, protect whole heads,
     solve smoothed shot-level crop trajectories with containment guarantees, and trigger
@@ -1049,25 +1061,28 @@ def inspect_clip_framing(
         shot_mouths: list[dict[int, float]] = []
         shot_fallback_dets: list[Detection | None] = []
         prev_shot_gray = None
+        yunet_hit_count = 0
+        shot_haar_confirmed = False
 
         for local_i, smp in enumerate(shot_samples):
             is_cut_first = (local_i == 0 and shot_idx > 0)
-            # Fast pass (~8-12ms via YuNet 640px, high_res on cut frame 0)
+            # Fast neural pass (~8-12ms via YuNet 640px; never emit Haar ghosts ahead of YuNet retry)
             raw_dets = detect_faces_multi(
                 smp.frame,
                 source_width=source_width,
                 source_height=source_height,
                 high_res=is_cut_first,
+                allow_haar=False,
             )
 
-            # Targeted high-res ROI retry for lost active tracks, or periodic full high-res / upper-body check
+            # Targeted high-res ROI retry for lost active tracks, then full-frame high-res YuNet
             if not raw_dets:
                 recovery_tracks = tracker.needs_gap_recovery(smp.t_rel)
                 if recovery_tracks:
                     for tr in recovery_tracks:
                         px, py, pw, ph = tr.predict_box(smp.t_rel)
-                        roi_pad_w = max(140, int(pw * 2.4))
-                        roi_pad_h = max(140, int(ph * 2.4))
+                        roi_pad_w = max(160, int(pw * 2.6))
+                        roi_pad_h = max(160, int(ph * 2.6))
                         roi_box = (
                             int(px - roi_pad_w * 0.30),
                             int(py - roi_pad_h * 0.30),
@@ -1081,23 +1096,42 @@ def inspect_clip_framing(
                                 source_height=source_height,
                                 high_res=True,
                                 roi=roi_box,
+                                allow_haar=False,
                             )
                         )
-                if not raw_dets and (is_cut_first or recovery_tracks or local_i % 2 == 0):
+                if not raw_dets and (is_cut_first or recovery_tracks or local_i == 0 or local_i % 6 == 0):
                     raw_dets = detect_faces_multi(
                         smp.frame,
                         source_width=source_width,
                         source_height=source_height,
                         high_res=True,
+                        allow_haar=False,
                     )
-                if not raw_dets and (local_i == 0 or local_i % 3 == 0):
+                # Strict Haar probe ONLY on frame 0 (for synthetic/stylized shots) or when already confirmed
+                strong_yunet_confirmed = yunet_hit_count >= 2
+                if not raw_dets and not strong_yunet_confirmed and (local_i <= 2 or local_i % 3 == 0 or shot_haar_confirmed):
+                    raw_dets = detect_faces_multi(
+                        smp.frame,
+                        source_width=source_width,
+                        source_height=source_height,
+                        high_res=False,
+                        allow_haar=True,
+                    )
+                    if raw_dets:
+                        shot_haar_confirmed = True
+                if not raw_dets and not tracker.active_tracks and not strong_yunet_confirmed and (local_i == 0 or local_i % 6 == 0):
                     ub_dets = detect_upper_bodies(
                         smp.frame,
                         source_width=source_width,
                         source_height=source_height,
-                        include_hog=(not tracker.active_tracks and local_i % 8 == 0),
+                        include_hog=False,
                     )
                     raw_dets.extend(ub_dets)
+
+            if any(d.source.startswith("yunet") and d.confidence >= 0.62 for d in raw_dets):
+                yunet_hit_count += 2
+            elif any(d.source.startswith("yunet") for d in raw_dets):
+                yunet_hit_count += 1
 
             tracked_map = tracker.update(
                 raw_dets,
@@ -1107,13 +1141,13 @@ def inspect_clip_framing(
                 source_diag=src_diag,
             )
 
-            # Associate unmatched upper-body/person or motion fallback when zero face tracks active
+            # Associate unmatched upper-body/person or bounded motion fallback ONLY when no face track exists in shot
             fb_det: Detection | None = None
             if not tracked_map:
                 if raw_dets:
                     fb_det = max(raw_dets, key=lambda d: (d.confidence, d.area))
                     total_person_hits += 1
-                elif prev_shot_gray is not None and prev_shot_gray.shape == smp.gray.shape:
+                elif yunet_hit_count == 0 and prev_shot_gray is not None and prev_shot_gray.shape == smp.gray.shape:
                     import cv2
 
                     diff = cv2.absdiff(prev_shot_gray, smp.gray)
@@ -1130,8 +1164,10 @@ def inspect_clip_framing(
                             my = max(0, int(ry / sd))
                             mw = min(source_width - mx, max(16, int(rw / sd)))
                             mh = min(source_height - my, max(16, int(rh / sd)))
-                            fb_det = Detection(x=mx, y=my, width=mw, height=mh, confidence=0.5, kind="motion", source="motion")
-                            total_motion_hits += 1
+                            # Reject global fade/lighting contours spanning >65% frame width
+                            if mw <= source_width * 0.65 and (mw * mh) <= source_width * source_height * 0.45:
+                                fb_det = Detection(x=mx, y=my, width=mw, height=mh, confidence=0.5, kind="motion", source="motion")
+                                total_motion_hits += 1
 
             # Measure mouth motion ONLY inside same shot (prev_shot_gray is None on cut!)
             mouths_here: dict[int, float] = {}
@@ -1233,8 +1269,8 @@ def inspect_clip_framing(
                     if leader_tid == tid or active_idx is None:
                         active_idx = ui_idx
 
-            # Handle fallback person/motion detection when no tracked face was active
-            if not boxes_ui and shot_fallback_dets[local_i] is not None:
+            # When a face shot already exists, ignore stray motion-only fallback boxes so they never widen/break crop bounds
+            if not boxes_ui and shot_fallback_dets[local_i] is not None and not shot_has_faces:
                 fbd = shot_fallback_dets[local_i]
                 assert fbd is not None
                 hb = expand_face_to_protected_head(
@@ -1258,7 +1294,43 @@ def inspect_clip_framing(
                 required_pboxes.append(hb)
                 active_idx = 0
 
+            # Single-subject tight close-up guard: keep crop locked around core face center instead of
+            # letting +40% hair/ear padding exceed narrow vertical crop_width and trigger padded_infeasible
+            if len(required_pboxes) == 1 and not is_shot_group:
+                only_pb = required_pboxes[0]
+                if only_pb.width > crop_width or only_pb.height > crop_height:
+                    max_pw = max(32, crop_width - 8)
+                    max_ph = max(32, crop_height - 8)
+                    new_w = min(only_pb.width, max_pw)
+                    new_h = min(only_pb.height, max_ph)
+                    cx = only_pb.center_x
+                    cy = only_pb.center_y
+                    nx = max(0, min(source_width - new_w, int(round(cx - new_w / 2.0))))
+                    ny = max(0, min(source_height - new_h, int(round(cy - new_h * 0.45))))
+                    required_pboxes = [
+                        ProtectedBox(
+                            x=nx,
+                            y=ny,
+                            width=new_w,
+                            height=new_h,
+                            track_id=only_pb.track_id,
+                            kind=only_pb.kind,
+                            partially_clipped=only_pb.partially_clipped,
+                            clipped_edges=only_pb.clipped_edges,
+                        )
+                    ]
+
             union_b = union_protected_boxes(required_pboxes)
+            # If a close pair of faces fits within 112% of crop_width (just outer hair margin spillover),
+            # gently trim the outer margins symmetrically so both speakers stay framed without padding.
+            if union_b is not None and len(required_pboxes) >= 2:
+                uw = union_b[2] - union_b[0]
+                if crop_width < uw <= int(crop_width * 1.12):
+                    ucx = 0.5 * (union_b[0] + union_b[2])
+                    half_fit = max(16, (crop_width - 8) / 2.0)
+                    tx0 = max(0, int(round(ucx - half_fit)))
+                    tx1 = min(source_width, tx0 + crop_width - 8)
+                    union_b = (tx0, union_b[1], tx1, union_b[3])
             if union_b is not None:
                 if union_b[3] > source_height * 0.72:
                     low_face_frames += 1
@@ -1271,19 +1343,22 @@ def inspect_clip_framing(
             shot_face_boxes.append(boxes_ui)
             shot_active_indices.append(active_idx)
 
-        # Detect intra-shot active-speaker cuts when focus switches across separated tracks
+        # Detect intra-shot speaker switches or sudden whip/jump cuts across adjacent frames
         internal_cuts: list[int] = []
         for local_i in range(1, len(shot_samples)):
             prev_tids = set(req_tids_per_frame[local_i - 1]) if local_i - 1 < len(req_tids_per_frame) else set()
             curr_tids = set(req_tids_per_frame[local_i]) if local_i < len(req_tids_per_frame) else set()
-            if prev_tids and curr_tids and prev_tids != curr_tids:
-                u_prev = shot_unions[local_i - 1]
-                u_curr = shot_unions[local_i]
-                if u_prev is not None and u_curr is not None:
-                    cx_prev = 0.5 * (u_prev[0] + u_prev[2])
-                    cx_curr = 0.5 * (u_curr[0] + u_curr[2])
-                    if abs(cx_curr - cx_prev) >= crop_width * 0.35:
-                        internal_cuts.append(local_i)
+            u_prev = shot_unions[local_i - 1]
+            u_curr = shot_unions[local_i]
+            if u_prev is None or u_curr is None:
+                continue
+            cx_prev = 0.5 * (u_prev[0] + u_prev[2])
+            cx_curr = 0.5 * (u_curr[0] + u_curr[2])
+            dt_step = shot_samples[local_i].t_rel - shot_samples[local_i - 1].t_rel
+            speaker_switch_jump = prev_tids and curr_tids and prev_tids != curr_tids and abs(cx_curr - cx_prev) >= crop_width * 0.35
+            instant_whip_jump = dt_step <= 0.35 and abs(cx_curr - cx_prev) >= crop_width * 0.55
+            if speaker_switch_jump or instant_whip_jump:
+                internal_cuts.append(local_i)
 
         shot_mode = (
             "active_speaker" if (shot_has_faces and (switches > 0 or is_shot_group))
@@ -1480,7 +1555,7 @@ def track_face_crop_keyframes(
     source_height: int,
     target_width: int = 1080,
     target_height: int = 1920,
-    sample_rate_fps: float = 4.0,
+    sample_rate_fps: float = 6.0,
     smoothing: float = 0.80,
 ) -> list[CropKeyframe]:
     """Return shot-planned smooth crop keyframes for [in_point, out_point]."""
@@ -1516,7 +1591,7 @@ def keyframes_for_framing(
     framing_policy: Any,
     target_width: int = 1080,
     target_height: int = 1920,
-    sample_rate_fps: float = 4.0,
+    sample_rate_fps: float = 6.0,
     smoothing: float = 0.80,
 ) -> list[CropKeyframe]:
     """Return crop keyframes consistent with a chosen :class:`FramingPolicy`."""

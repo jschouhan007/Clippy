@@ -105,6 +105,8 @@ class Settings(BaseSettings):
     clip_count: int = 5
     #: Target duration for clips in seconds (e.g. 30, 45, 60, 90). If None, uses min/max.
     target_clip_duration: float | None = None
+    #: Strictly enforce all clips stay < 60.0s (clamped <= 59.0s) for YouTube Shorts / Reels / TikTok.
+    strict_under_1min: bool = False
     #: Minimum acceptable clip duration in seconds.
     clip_min_duration: float = 15.0
     #: Target maximum clip duration in seconds (clamped below the 180s cap).

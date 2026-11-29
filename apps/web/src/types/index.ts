@@ -10,6 +10,9 @@ export interface Project {
   codec?: string;
   has_audio: boolean;
   status: string;
+  progress?: number | null;
+  stage_message?: string | null;
+  error?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -136,6 +139,7 @@ export interface StylePreset {
   watermark_position: string;
   watermark_opacity: number;
   watermark_scale: number;
+  caption_font_size?: number | null;
   builtin: boolean;
 }
 
