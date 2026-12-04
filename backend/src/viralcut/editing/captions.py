@@ -773,8 +773,20 @@ def render_ass(
                     else:
                         parts.append(escaped_word)
 
-                # Animate line entrance once instead of restarting pop/bounce on every word
-                line_anim = anim_tag if (anim_tag and not has_lead_in and i == 0) else ""
+                # Animate line entrance once instead of restarting pop/bounce on every word.
+                # For fade animations on karaoke lines, apply fade-in only on the first word
+                # and fade-out only on the final word so early words never fade out mid-line.
+                line_anim = ""
+                if anim_tag and not has_lead_in:
+                    if animation == "fade":
+                        if i == 0 and n_words == 1:
+                            line_anim = anim_tag
+                        elif i == 0:
+                            line_anim = "{\\fad(120,0)}"
+                    elif i == 0:
+                        line_anim = anim_tag
+                if animation == "fade" and i == n_words - 1 and n_words > 1 and line.end <= prev_word_end + 0.05:
+                    line_anim = f"{line_anim}{{\\fad(0,120)}}"
                 event_text = f"{line_anim}{' '.join(parts)}" if line_anim else " ".join(parts)
                 events.append(
                     "Dialogue: 0,"
@@ -835,24 +847,26 @@ def write_ass(
 # ---------------------------------------------------------------------------
 # FFmpeg filter-path escaping (Windows footgun)
 # ---------------------------------------------------------------------------
+_FFMPEG_FILTER_PATH_TRANS = str.maketrans({
+    "\\": "\\\\",
+    ":": "\\:",
+    "'": "'\\\\\\''",
+})
+
+
 def escape_ffmpeg_filter_path(path: Path | str) -> str:
     r"""Return an absolute path safe to embed in an FFmpeg filter argument.
 
     FFmpeg's filtergraph parser splits arguments on ``:`` and uses ``\`` as an
     escape character, so a raw Windows path like ``C:\Users\a\f.ass`` breaks.
-    The transformation, applied in this order, is:
+    The transformation, applied in a single pass, is:
 
     1. resolve to an absolute path and use forward slashes;
-    2. escape ``\`` -> ``\\`` (for any surviving backslashes);
-    3. escape ``:`` -> ``\:`` (drive letters, filter separators);
-    4. escape single quotes and wrap the whole path in single quotes so embedded
-       spaces survive.
+    2. escape ``\`` -> ``\\``, ``:`` -> ``\:``, and ``'`` -> ``'\\\'''`` in one pass;
+    3. wrap the whole path in single quotes so embedded spaces survive.
 
     The result is deterministic and testable on any platform.
     """
     absolute = Path(path).resolve()
-    text = absolute.as_posix()
-    text = text.replace("\\", "\\\\")
-    text = text.replace(":", "\\:")
-    text = text.replace("'", "\\'")
+    text = absolute.as_posix().translate(_FFMPEG_FILTER_PATH_TRANS)
     return f"'{text}'"

@@ -163,28 +163,60 @@ def enqueue_job(
         session.flush()
         return existing
 
-    return db_ops.create_job(
-        session,
-        stage=stage,
-        dedupe_key=key,
-        project_id=project_id,
-        payload=payload,
-        next_run_at=when,
-        max_attempts=max_attempts,
-        state=JobState.PENDING.value,
-    )
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        with session.begin_nested():
+            return db_ops.create_job(
+                session,
+                stage=stage,
+                dedupe_key=key,
+                project_id=project_id,
+                payload=payload,
+                next_run_at=when,
+                max_attempts=max_attempts,
+                state=JobState.PENDING.value,
+            )
+    except IntegrityError:
+        concurrent = db_ops.get_job_by_dedupe(session, key)
+        if concurrent is None:
+            raise
+        if JobState(concurrent.state) in ACTIVE_STATES:
+            return concurrent
+        concurrent.state = JobState.PENDING.value
+        concurrent.attempts = 0
+        concurrent.max_attempts = max_attempts
+        concurrent.next_run_at = when
+        concurrent.payload_json = payload if payload is not None else concurrent.payload_json
+        concurrent.last_error = None
+        concurrent.locked_at = None
+        concurrent.worker_id = None
+        session.flush()
+        return concurrent
 
 
 # ---------------------------------------------------------------------------
 # Claim (with admission control)
 # ---------------------------------------------------------------------------
+def _begin_immediate_sqlite(session: Session) -> None:
+    """Acquire an immediate SQLite write lock when starting an explicit write step."""
+    try:
+        bind = session.get_bind()
+        if bind is not None and bind.dialect.name == "sqlite" and not session.in_transaction():
+            from sqlalchemy import text
+
+            session.execute(text("BEGIN IMMEDIATE"))
+    except Exception:
+        pass
+
+
 def _reclaim_stale_locks(
     session: Session,
     *,
     now: datetime,
     stale_seconds: float | None = 3600.0,
 ) -> int:
-    """Return expired ``running`` locks back to ``pending`` after worker crashes."""
+    """Recover expired ``running`` locks, dead-lettering once max_attempts is reached."""
     if stale_seconds is None or stale_seconds <= 0:
         return 0
     from sqlalchemy import select
@@ -199,14 +231,47 @@ def _reclaim_stale_locks(
     ).all()
     reclaimed = 0
     for row in stale_rows:
-        row.state = JobState.PENDING.value
-        row.locked_at = None
-        row.worker_id = None
-        row.last_error = row.last_error or "Recovered stale running lock"
+        if row.attempts < 1:
+            row.attempts = 1
+        effective_max = max(1, int(row.max_attempts or 1))
+        if row.attempts >= effective_max:
+            dead_letter(
+                session,
+                row.id,
+                error=row.last_error or "Exceeded max attempts after stale running lock",
+            )
+        else:
+            row.state = JobState.PENDING.value
+            row.locked_at = None
+            row.worker_id = None
+            row.last_error = row.last_error or "Recovered stale running lock"
         reclaimed += 1
     if reclaimed:
         session.flush()
     return reclaimed
+
+
+def heartbeat_job(
+    session: Session,
+    job_id: str,
+    *,
+    now: datetime | None = None,
+    worker_id: str | None = None,
+) -> bool:
+    """Refresh ``locked_at`` for an active ``running`` job so long renders stay owned."""
+    from sqlalchemy import update
+
+    when = _as_naive_utc(now) if now is not None else _utcnow()
+    stmt = update(JobQueue).where(
+        JobQueue.id == job_id,
+        JobQueue.state == JobState.RUNNING.value,
+    )
+    if worker_id is not None:
+        stmt = stmt.where(JobQueue.worker_id == worker_id)
+    res = session.execute(
+        stmt.values(locked_at=when).execution_options(synchronize_session=False)
+    )
+    return int(res.rowcount or 0) == 1
 
 
 def running_count(session: Session) -> int:
@@ -228,37 +293,48 @@ def claim_next_due(
     project_id: str | None = None,
     stale_lock_seconds: float | None = 3600.0,
 ) -> JobQueue | None:
-    """Claim the earliest due ``pending`` job, or ``None``.
+    """Atomically claim the earliest due ``pending`` job, or return ``None``."""
+    from sqlalchemy import select, update
 
-    Returns ``None`` when the admission limit is already saturated or no job is
-    due. ``attempts`` is incremented at claim time; the claimer is responsible
-    for calling :func:`complete_job` / :func:`fail_job` afterwards.
-    """
     when = _as_naive_utc(now) if now is not None else _utcnow()
+    _begin_immediate_sqlite(session)
     _reclaim_stale_locks(session, now=when, stale_seconds=stale_lock_seconds)
-    if not can_admit(session, max_concurrent=max_concurrent):
-        return None
 
-    from sqlalchemy import select
+    while True:
+        if not can_admit(session, max_concurrent=max_concurrent):
+            return None
 
-    stmt = select(JobQueue).where(
-        JobQueue.state == JobState.PENDING.value,
-        JobQueue.next_run_at <= when,
-    )
-    if project_id is not None:
-        stmt = stmt.where(JobQueue.project_id == project_id)
-    stmt = stmt.order_by(JobQueue.next_run_at, JobQueue.created_at, JobQueue.id).limit(1)
+        stmt = select(JobQueue.id).where(
+            JobQueue.state == JobState.PENDING.value,
+            JobQueue.next_run_at <= when,
+        )
+        if project_id is not None:
+            stmt = stmt.where(JobQueue.project_id == project_id)
+        stmt = stmt.order_by(JobQueue.next_run_at, JobQueue.created_at, JobQueue.id).limit(1)
 
-    job = session.scalars(stmt).first()
-    if job is None:
-        return None
+        cand_id = session.scalars(stmt).first()
+        if cand_id is None:
+            return None
 
-    job.state = JobState.RUNNING.value
-    job.attempts += 1
-    job.locked_at = when
-    job.worker_id = worker_id
-    session.flush()
-    return job
+        res = session.execute(
+            update(JobQueue)
+            .where(
+                JobQueue.id == cand_id,
+                JobQueue.state == JobState.PENDING.value,
+            )
+            .values(
+                state=JobState.RUNNING.value,
+                attempts=JobQueue.attempts + 1,
+                locked_at=when,
+                worker_id=worker_id,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if int(res.rowcount or 0) == 1:
+            job = db_ops.get_job(session, cand_id)
+            if job is not None:
+                session.refresh(job)
+            return job
 
 
 def claim_job(
@@ -270,24 +346,34 @@ def claim_job(
     worker_id: str | None = None,
     stale_lock_seconds: float | None = 3600.0,
 ) -> JobQueue | None:
-    """Claim a *specific* pending job by id (admission-controlled).
+    """Atomically claim a *specific* pending job by id (admission-controlled)."""
+    from sqlalchemy import update
 
-    Returns ``None`` if the job is missing, not pending, or the concurrency
-    limit is already saturated (in which case the job stays queued).
-    """
     when = _as_naive_utc(now) if now is not None else _utcnow()
+    _begin_immediate_sqlite(session)
     _reclaim_stale_locks(session, now=when, stale_seconds=stale_lock_seconds)
-    job = db_ops.get_job(session, job_id)
-    if job is None or JobState(job.state) is not JobState.PENDING:
-        return None
     if not can_admit(session, max_concurrent=max_concurrent):
         return None
 
-    job.state = JobState.RUNNING.value
-    job.attempts += 1
-    job.locked_at = when
-    job.worker_id = worker_id
-    session.flush()
+    res = session.execute(
+        update(JobQueue)
+        .where(
+            JobQueue.id == job_id,
+            JobQueue.state == JobState.PENDING.value,
+        )
+        .values(
+            state=JobState.RUNNING.value,
+            attempts=JobQueue.attempts + 1,
+            locked_at=when,
+            worker_id=worker_id,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if int(res.rowcount or 0) != 1:
+        return None
+    job = db_ops.get_job(session, job_id)
+    if job is not None:
+        session.refresh(job)
     return job
 
 
@@ -408,7 +494,11 @@ class JobScheduler:
             return to_record(enqueue_job(session, **kwargs))
 
     def claim_next_due(
-        self, *, now: datetime | None = None, max_concurrent: int = 2
+        self,
+        *,
+        now: datetime | None = None,
+        max_concurrent: int = 2,
+        stale_lock_seconds: float | None = 3600.0,
     ) -> JobRecord | None:
         with session_scope(self._database_url) as session:
             job = claim_next_due(
@@ -416,18 +506,30 @@ class JobScheduler:
                 now=now,
                 max_concurrent=max_concurrent,
                 worker_id=self._worker_id,
+                stale_lock_seconds=stale_lock_seconds,
             )
             return to_record(job) if job is not None else None
 
-    def claim_job(self, job_id: str, *, max_concurrent: int = 2) -> JobRecord | None:
+    def claim_job(
+        self,
+        job_id: str,
+        *,
+        max_concurrent: int = 2,
+        stale_lock_seconds: float | None = 3600.0,
+    ) -> JobRecord | None:
         with session_scope(self._database_url) as session:
             job = claim_job(
                 session,
                 job_id,
                 max_concurrent=max_concurrent,
                 worker_id=self._worker_id,
+                stale_lock_seconds=stale_lock_seconds,
             )
             return to_record(job) if job is not None else None
+
+    def heartbeat(self, job_id: str) -> bool:
+        with session_scope(self._database_url) as session:
+            return heartbeat_job(session, job_id, worker_id=self._worker_id)
 
     def complete(self, job_id: str) -> None:
         with session_scope(self._database_url) as session:
@@ -478,6 +580,7 @@ __all__ = [
     "dead_letter",
     "enqueue_job",
     "fail_job",
+    "heartbeat_job",
     "make_dedupe_key",
     "reschedule",
     "running_count",

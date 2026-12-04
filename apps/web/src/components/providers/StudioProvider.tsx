@@ -2,6 +2,8 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
+import { api } from "@/lib/api";
+import { AuthUser } from "@/types";
 
 type Theme = "dark" | "light";
 type ToastType = "success" | "error" | "info";
@@ -15,6 +17,11 @@ interface ToastItem {
 interface StudioContextValue {
   theme: Theme;
   toggleTheme: () => void;
+  user: AuthUser | null;
+  authLoading: boolean;
+  googleOAuthEnabled: boolean;
+  refreshAuth: () => Promise<AuthUser | null>;
+  logout: () => Promise<void>;
   toast: {
     success: (msg: string) => void;
     error: (msg: string) => void;
@@ -35,10 +42,42 @@ export function useStudio() {
 export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setTheme] = useState<Theme>("dark");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState<boolean>(false);
+
+  const refreshAuth = useCallback(async (): Promise<AuthUser | null> => {
+    try {
+      const res = await api.getMe();
+      setGoogleOAuthEnabled(Boolean(res.google_oauth_enabled));
+      if (res.authenticated && res.user) {
+        setUser(res.user);
+        return res.user;
+      }
+      setUser(null);
+      return null;
+    } catch {
+      setUser(null);
+      return null;
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore
+    }
+    setUser(null);
+  }, []);
 
   useEffect(() => {
     try {
-      const saved = (localStorage.getItem("clipcat-theme") || localStorage.getItem("clipforge-theme")) as Theme | null;
+      const m = document.cookie.match(/(?:^|; )clipcat-theme=([^;]+)/);
+      const fromCookie = m ? decodeURIComponent(m[1]) : null;
+      const saved = (fromCookie || localStorage.getItem("clipcat-theme") || localStorage.getItem("clipforge-theme")) as Theme | null;
       if (saved === "light" || saved === "dark") {
         setTheme(saved);
         document.documentElement.classList.toggle("dark", saved === "dark");
@@ -46,7 +85,8 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } catch {
       // ignore SSR / privacy restrictions
     }
-  }, []);
+    refreshAuth();
+  }, [refreshAuth]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -54,6 +94,7 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       document.documentElement.classList.toggle("dark", next === "dark");
       try {
         localStorage.setItem("clipcat-theme", next);
+        document.cookie = `clipcat-theme=${next}; path=/; max-age=31536000; SameSite=Lax`;
       } catch {
         // ignore
       }
@@ -81,8 +122,17 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const contextValue = useMemo(
-    () => ({ theme, toggleTheme, toast }),
-    [theme, toggleTheme, toast]
+    () => ({
+      theme,
+      toggleTheme,
+      user,
+      authLoading,
+      googleOAuthEnabled,
+      refreshAuth,
+      logout,
+      toast,
+    }),
+    [theme, toggleTheme, user, authLoading, googleOAuthEnabled, refreshAuth, logout, toast]
   );
 
   return (

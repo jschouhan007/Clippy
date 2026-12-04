@@ -11,7 +11,10 @@ Supports:
 from __future__ import annotations
 
 import json
+import math
+import time
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,14 +78,23 @@ def create_social_export_zip(
             mp4 = Path(raw_mp4)
             if mp4.is_file():
                 zf.write(mp4, arcname=mp4.name)
-                # Include sibling SRT/ASS from captions/ subdir (standard) or same folder (A/B)
+                # Include sibling SRT/ASS from captions/ subdir (by clip stem first, then index)
                 captions_dir = mp4.parent / "captions"
                 stem = f"clip_{idx + 1:02d}"
                 for ext in (".srt", ".ass"):
-                    sub_file = captions_dir / f"{stem}{ext}"
-                    if not sub_file.is_file():
-                        sub_file = mp4.with_suffix(ext)
-                    if sub_file.is_file():
+                    candidates_sub = [
+                        captions_dir / f"{mp4.stem}{ext}",
+                        captions_dir / f"{stem}{ext}",
+                        mp4.with_suffix(ext),
+                    ]
+                    if captions_dir.is_dir():
+                        # Fallback match by stem prefix if rendered file includes variant suffix
+                        for entry in sorted(captions_dir.glob(f"*{ext}")):
+                            if entry.stem in mp4.stem or mp4.stem.startswith(entry.stem):
+                                candidates_sub.insert(1, entry)
+                                break
+                    sub_file = next((p for p in candidates_sub if p.is_file()), None)
+                    if sub_file is not None:
                         zf.write(sub_file, arcname=f"captions/{mp4.stem}{ext}")
 
         manifest = {
@@ -95,6 +107,18 @@ def create_social_export_zip(
 
     tmp_zip.replace(zip_path)
     return zip_path
+
+
+def _iter_file_chunks(path: Path, start: int, end: int, chunk_size: int = 4 * 1024 * 1024) -> Iterator[bytes]:
+    with path.open("rb") as fh:
+        fh.seek(start)
+        remaining = end - start
+        while remaining > 0:
+            data = fh.read(min(chunk_size, remaining))
+            if not data:
+                break
+            remaining -= len(data)
+            yield data
 
 
 def upload_to_social_platform(
@@ -156,11 +180,11 @@ def upload_to_social_platform(
             },
         }
         try:
-            file_bytes = video_path.read_bytes()
+            file_size = video_path.stat().st_size
             headers = {
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json; charset=UTF-8",
-                "X-Upload-Content-Length": str(len(file_bytes)),
+                "X-Upload-Content-Length": str(file_size),
                 "X-Upload-Content-Type": "video/mp4",
             }
             with httpx.Client(timeout=60.0) as client:
@@ -184,8 +208,9 @@ def upload_to_social_platform(
                     headers={
                         "Authorization": f"Bearer {token}",
                         "Content-Type": "video/mp4",
+                        "Content-Length": str(file_size),
                     },
-                    content=file_bytes,
+                    content=_iter_file_chunks(video_path, 0, file_size),
                 )
                 up_resp.raise_for_status()
                 data = up_resp.json()
@@ -202,10 +227,11 @@ def upload_to_social_platform(
             return UploadOutcome(success=False, platform=platform, status="failed", error=str(exc))
 
     if plat == "tiktok":
-        # TikTok Content Posting API v2 (FILE_UPLOAD init -> PUT chunk)
+        # TikTok Content Posting API v2 (FILE_UPLOAD init -> chunked PUT)
         try:
-            file_bytes = video_path.read_bytes()
-            file_size = len(file_bytes)
+            file_size = video_path.stat().st_size
+            chunk_size = min(file_size, 10 * 1024 * 1024) if file_size > 0 else 0
+            total_chunks = max(1, math.ceil(file_size / chunk_size)) if chunk_size > 0 else 1
             init_payload = {
                 "post_info": {
                     "title": f"{title} {' '.join('#' + t for t in clean_tags[:5])}".strip()[:150],
@@ -214,8 +240,8 @@ def upload_to_social_platform(
                 "source_info": {
                     "source": "FILE_UPLOAD",
                     "video_size": file_size,
-                    "chunk_size": file_size,
-                    "total_chunk_count": 1,
+                    "chunk_size": chunk_size,
+                    "total_chunk_count": total_chunks,
                 },
             }
             with httpx.Client(timeout=60.0) as client:
@@ -238,15 +264,20 @@ def upload_to_social_platform(
                         status="failed",
                         error=f"TikTok init did not return upload_url: {resp.text}",
                     )
-                put_resp = client.put(
-                    up_url,
-                    headers={
-                        "Content-Range": f"bytes 0-{file_size - 1}/{file_size}",
-                        "Content-Type": "video/mp4",
-                    },
-                    content=file_bytes,
-                )
-                put_resp.raise_for_status()
+                for chunk_idx in range(total_chunks):
+                    c_start = chunk_idx * chunk_size
+                    c_end = min(file_size, c_start + chunk_size) if chunk_size > 0 else 0
+                    c_len = max(0, c_end - c_start)
+                    put_resp = client.put(
+                        up_url,
+                        headers={
+                            "Content-Range": f"bytes {c_start}-{max(0, c_end - 1)}/{file_size}",
+                            "Content-Length": str(c_len),
+                            "Content-Type": "video/mp4",
+                        },
+                        content=_iter_file_chunks(video_path, c_start, c_end),
+                    )
+                    put_resp.raise_for_status()
             return UploadOutcome(
                 success=True,
                 platform=platform,
@@ -286,6 +317,38 @@ def upload_to_social_platform(
                 )
                 c_resp.raise_for_status()
                 creation_id = c_resp.json().get("id")
+                if not creation_id:
+                    return UploadOutcome(
+                        success=False,
+                        platform=platform,
+                        status="failed",
+                        error="Instagram container creation did not return an id.",
+                    )
+                for _attempt in range(30):
+                    st_resp = client.get(
+                        f"https://graph.facebook.com/v19.0/{creation_id}",
+                        params={"fields": "status_code,status", "access_token": token},
+                    )
+                    st_resp.raise_for_status()
+                    st_data = st_resp.json()
+                    status_code = str(st_data.get("status_code") or "").upper()
+                    if status_code == "FINISHED":
+                        break
+                    if status_code in {"ERROR", "EXPIRED"}:
+                        return UploadOutcome(
+                            success=False,
+                            platform=platform,
+                            status="failed",
+                            error=f"Instagram container failed ({status_code}): {st_data.get('status') or ''}".strip(),
+                        )
+                    time.sleep(2.0)
+                else:
+                    return UploadOutcome(
+                        success=False,
+                        platform=platform,
+                        status="failed",
+                        error="Timed out waiting for Instagram video container processing to finish.",
+                    )
                 p_resp = client.post(
                     f"https://graph.facebook.com/v19.0/{ig_user_id}/media_publish",
                     data={"creation_id": creation_id, "access_token": token},

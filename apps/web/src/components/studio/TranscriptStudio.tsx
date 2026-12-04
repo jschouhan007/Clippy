@@ -59,6 +59,7 @@ export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
   const { toast } = useStudio();
   const [transcript, setTranscript] = useState<TranscriptResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [editMode, setEditMode] = useState(false);
   const [draftSegments, setDraftSegments] = useState<Record<number, string>>({});
@@ -85,6 +86,7 @@ export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
   const loadTranscript = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const data = await api.getTranscript(projectId);
       setTranscript(data);
       const drafts: Record<number, string> = {};
@@ -92,8 +94,12 @@ export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
         drafts[s.id] = s.text;
       });
       setDraftSegments(drafts);
-    } catch {
+    } catch (err) {
       setTranscript(null);
+      const statusCode = (err as { status?: number } | null)?.status;
+      if (statusCode !== 404) {
+        setLoadError(err instanceof Error ? err.message : "Failed to load transcript");
+      }
     } finally {
       setLoading(false);
     }
@@ -246,6 +252,16 @@ export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
   }
 
   if (!transcript) {
+    if (loadError) {
+      return (
+        <Card className="p-8 text-center space-y-3 border-cf-error/40 bg-cf-error/5">
+          <p className="text-sm text-cf-error">{loadError}</p>
+          <Button size="sm" variant="secondary" onClick={loadTranscript}>
+            Retry
+          </Button>
+        </Card>
+      );
+    }
     return (
       <Card className="p-8 text-center space-y-2 border-dashed border-cf-border bg-cf-panel/70">
         <p className="text-sm text-cf-muted">

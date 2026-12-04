@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -30,8 +30,10 @@ import {
   Zap,
   BarChart3,
   Bot,
+  Crosshair,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { AuthGuard } from "@/components/auth/AuthGuard";
 import {
   CAPTION_STYLE_OPTIONS,
   VISUAL_EFFECT_OPTIONS,
@@ -39,7 +41,13 @@ import {
 } from "@/lib/styles";
 import {
   CandidateClip,
+  CharacterFocusPlan,
+  ContentProfileSpec,
   EditStyle,
+  ExportFpsMode,
+  ExportQualityLevel,
+  ExportResolutionProfile,
+  ExportVideoCodec,
   FxPreview,
   MusicTrack,
   Project,
@@ -48,6 +56,7 @@ import {
   SceneBoundary,
   SocialMetadata,
   StylePreset,
+  TimelineCharacterRule,
 } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -59,6 +68,7 @@ import { LiveCropPreviewModal } from "@/components/studio/LiveCropPreviewModal";
 import { TranscriptStudio } from "@/components/studio/TranscriptStudio";
 import { ABCompareModal } from "@/components/studio/ABCompareModal";
 import { BrandingAudioPanel } from "@/components/studio/BrandingAudioPanel";
+import { EffectsMotionStudio } from "@/components/studio/EffectsMotionStudio";
 import { PublishPanel } from "@/components/studio/PublishPanel";
 import { PresetModal } from "@/components/studio/PresetModal";
 
@@ -91,13 +101,15 @@ function fmtTime(sec: number) {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export default function ProjectStudioPage() {
+function ProjectStudioContent() {
   const params = useParams();
+  const router = useRouter();
   const projectId = params.id as string;
   const { toast } = useStudio();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [activeTab, setActiveTab] = useState<"clips" | "transcript" | "branding" | "publish">("clips");
+  const videoContainerRef = useRef<HTMLDivElement | null>(null);
+  const [activeTab, setActiveTab] = useState<"clips" | "effects" | "transcript" | "branding" | "publish">("clips");
 
   // Core data
   const [project, setProject] = useState<Project | null>(null);
@@ -116,6 +128,17 @@ export default function ProjectStudioPage() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [activeClipId, setActiveClipId] = useState<string | null>(null);
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const [pickFaceMode, setPickFaceMode] = useState(false);
+  const [pickingFace, setPickingFace] = useState(false);
+  const [activePickCharId, setActivePickCharId] = useState<string | null>(null);
+  const [selectedTimelineRuleId, setSelectedTimelineRuleId] = useState<string | null>(null);
+  const [videoContentBox, setVideoContentBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [lastClickRipple, setLastClickRipple] = useState<{ xPct: number; yPct: number } | null>(null);
 
   // Studio Render Config Sidebar
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
@@ -127,7 +150,9 @@ export default function ProjectStudioPage() {
   const [captionFontSize, setCaptionFontSize] = useState<number | null>(null);
   const [visualEffect, setVisualEffect] = useState("none");
   const [editStyle, setEditStyle] = useState<EditStyle>("clean");
-  const [burnHook, setBurnHook] = useState(true);
+  const [profileId, setProfileId] = useState<string>("auto");
+  const [profiles, setProfiles] = useState<ContentProfileSpec[]>([]);
+  const [burnHook, setBurnHook] = useState(false);
   const [punchIn, setPunchIn] = useState(false);
   const [tightenSilence, setTightenSilence] = useState(true);
   const [speechCleanup, setSpeechCleanup] = useState(false);
@@ -137,6 +162,17 @@ export default function ProjectStudioPage() {
   const [targetLanguage, setTargetLanguage] = useState("");
   const [bilingual, setBilingual] = useState(false);
   const [hookOverrides, setHookOverrides] = useState<Record<string, string>>({});
+  const [qualityLevel, setQualityLevel] = useState<ExportQualityLevel>("high");
+  const [resolutionProfile, setResolutionProfile] = useState<ExportResolutionProfile>("auto_source");
+  const [fpsMode, setFpsMode] = useState<ExportFpsMode>("source");
+  const [videoCodec, setVideoCodec] = useState<ExportVideoCodec>("h264");
+  const [characterFocus, setCharacterFocus] = useState<CharacterFocusPlan>({
+    characters: [],
+    selected_character_ids: [],
+    timeline_rules: [],
+    filter_clips_by_selected: false,
+    smoothness_preset: "ultra_steady",
+  });
 
   // Operations
   const [suggesting, setSuggesting] = useState(false);
@@ -201,11 +237,19 @@ export default function ProjectStudioPage() {
           .getProjectScenes(projectId)
           .then((sceneRes) => setScenes(sceneRes.scenes || []))
           .catch(() => {});
+        api
+          .getCharacterFocus(projectId)
+          .then((cf) => setCharacterFocus(cf))
+          .catch(() => {});
       }
       if (!silent || tracks.length === 0) {
         api
           .getAudioLibrary()
           .then((lib) => setTracks(lib.tracks || []))
+          .catch(() => {});
+        api
+          .getEditingProfiles()
+          .then((pList) => setProfiles(pList))
           .catch(() => {});
       }
       if (!silent) setLoadingPct(100);
@@ -273,11 +317,197 @@ export default function ProjectStudioPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeTab]);
 
-  const seekTo = (t: number) => {
+  const syncVideoContentBox = () => {
+    const vEl = videoRef.current;
+    const cEl = videoContainerRef.current;
+    if (!vEl || !cEl) return;
+    const cRect = cEl.getBoundingClientRect();
+    if (cRect.width <= 0 || cRect.height <= 0) return;
+    const vw = vEl.videoWidth || cRect.width;
+    const vh = vEl.videoHeight || cRect.height;
+    const containerAspect = cRect.width / cRect.height;
+    const videoAspect = vw / Math.max(1, vh);
+    let rw = cRect.width;
+    let rh = cRect.height;
+    let ox = 0;
+    let oy = 0;
+    if (videoAspect > containerAspect) {
+      rh = cRect.width / videoAspect;
+      oy = (cRect.height - rh) / 2;
+    } else {
+      rw = cRect.height * videoAspect;
+      ox = (cRect.width - rw) / 2;
+    }
+    setVideoContentBox({ left: ox, top: oy, width: rw, height: rh });
+  };
+
+  useEffect(() => {
+    syncVideoContentBox();
+    const onResize = () => syncVideoContentBox();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [pickFaceMode, project?.id]);
+
+  const handleTogglePickFaceMode = () => {
+    const next = !pickFaceMode;
+    setPickFaceMode(next);
+    syncVideoContentBox();
+    if (next) {
+      pauseMasterVideo();
+    } else {
+      setLastClickRipple(null);
+    }
+  };
+
+  const pauseMasterVideo = () => {
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+    }
+  };
+
+  const handleVideoFrameClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!pickFaceMode || pickingFace) return;
+    pauseMasterVideo();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const yRatio = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    const t = videoRef.current ? videoRef.current.currentTime : currentTime;
+
+    setLastClickRipple({ xPct: xRatio * 100, yPct: yRatio * 100 });
+    setPickingFace(true);
+    try {
+      const res = await api.pickFaceAtFrame(projectId, {
+        t,
+        x_ratio: xRatio,
+        y_ratio: yRatio,
+      });
+      setCharacterFocus(res.plan);
+      setActivePickCharId(res.picked_character.id);
+
+      // Simplified 2-step workflow: automatically create/assign a timeline range at `t`
+      // cleanly into the surrounding empty gap so the user can immediately slide handles to adjust!
+      const totalDur = Math.max(1, project?.duration || (videoRef.current?.duration || 60));
+      const existingRules = [...(res.plan.timeline_rules || [])].sort((a, b) => a.start - b.start);
+      const hitRule = existingRules.find((r) => t >= r.start - 0.1 && t <= r.end + 0.1);
+      const hitScene = scenes.find((sc) => t >= sc.start && t <= sc.end);
+      let updatedRules: TimelineCharacterRule[] = existingRules;
+      let focusRuleId: string | null = hitRule?.id || null;
+
+      if (!hitRule) {
+        const prevEnd = existingRules.reduce(
+          (acc, r) => (r.end <= t + 0.1 ? Math.max(acc, r.end) : acc),
+          0
+        );
+        const nextStart = existingRules.reduce(
+          (acc, r) => (r.start >= t - 0.1 ? Math.min(acc, r.start) : acc),
+          totalDur
+        );
+        let s = Math.max(prevEnd, Math.round(Math.max(0, t - 2) * 10) / 10);
+        let e = Math.min(nextStart, Math.round(Math.min(totalDur, t + 13) * 10) / 10);
+        if (hitScene && hitScene.end - hitScene.start >= 1.0) {
+          s = Math.max(prevEnd, Math.round(hitScene.start * 10) / 10);
+          e = Math.min(nextStart, Math.round(hitScene.end * 10) / 10);
+        }
+        if (e - s >= 0.8) {
+          const newRule: TimelineCharacterRule = {
+            id: `rule_${Date.now()}`,
+            start: s,
+            end: e,
+            character_id: res.picked_character.id,
+            mode: "focus_character",
+            stability_mode: "steady_lock",
+          };
+          focusRuleId = newRule.id;
+          updatedRules = [...existingRules, newRule].sort((a, b) => a.start - b.start);
+        }
+      } else if (hitRule.character_id !== res.picked_character.id) {
+        if (t - hitRule.start >= 1.0 && hitRule.end - t >= 1.0) {
+          // Split existing rule cleanly at `t` so the new character starts at `t`
+          const splitTime = Math.round(t * 10) / 10;
+          const newRule: TimelineCharacterRule = {
+            id: `rule_${Date.now()}`,
+            start: splitTime,
+            end: hitRule.end,
+            character_id: res.picked_character.id,
+            mode: "focus_character",
+            stability_mode: "steady_lock",
+          };
+          focusRuleId = newRule.id;
+          updatedRules = existingRules
+            .flatMap((r) =>
+              r.id === hitRule.id ? [{ ...r, end: splitTime }, newRule] : [r]
+            )
+            .sort((a, b) => a.start - b.start);
+        } else {
+          focusRuleId = hitRule.id;
+          updatedRules = existingRules.map((r) =>
+            r.id === hitRule.id
+              ? { ...r, mode: "focus_character", character_id: res.picked_character.id }
+              : r
+          );
+        }
+      }
+
+      if (updatedRules !== existingRules) {
+        const nextPlan: CharacterFocusPlan = {
+          ...res.plan,
+          timeline_rules: updatedRules,
+        };
+        setCharacterFocus(nextPlan);
+        const savedPlan = await api.updateCharacterFocus(projectId, nextPlan);
+        setCharacterFocus(savedPlan);
+      }
+      if (focusRuleId) setSelectedTimelineRuleId(focusRuleId);
+
+      toast.success(
+        `Assigned "${res.picked_character.name}" on timeline — slide its left/right handles below to adjust duration! (Empty gaps use AI auto-clipping)`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not capture face at click location");
+    } finally {
+      setPickingFace(false);
+    }
+  };
+
+  const handleTimelineRulesUpdate = async (nextRules: TimelineCharacterRule[]) => {
+    const nextPlan: CharacterFocusPlan = {
+      ...characterFocus,
+      timeline_rules: nextRules,
+    };
+    setCharacterFocus(nextPlan);
+    try {
+      const saved = await api.updateCharacterFocus(projectId, nextPlan);
+      setCharacterFocus(saved);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save timeline rules");
+    }
+  };
+
+  const handleDeleteCharacter = async (charId: string) => {
+    pauseMasterVideo();
+    try {
+      const removedChar = characterFocus.characters.find((c) => c.id === charId);
+      const updated = await api.deleteCharacter(projectId, charId);
+      setCharacterFocus(updated);
+      if (activePickCharId === charId) {
+        setActivePickCharId(null);
+      }
+      if (selectedTimelineRuleId && !updated.timeline_rules.some((r) => r.id === selectedTimelineRuleId)) {
+        setSelectedTimelineRuleId(null);
+      }
+      toast.success(`Removed "${removedChar?.name || charId}"`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to delete character");
+    }
+  };
+
+  const seekTo = (t: number, keepPaused = true) => {
     setCurrentTime(t);
     if (videoRef.current) {
       videoRef.current.currentTime = t;
-      videoRef.current.play().catch(() => {});
+      if (keepPaused || pickFaceMode) {
+        videoRef.current.pause();
+      }
     }
   };
 
@@ -303,6 +533,11 @@ export default function ProjectStudioPage() {
       setClips(suggested);
       toast.success(`Found ${suggested.length} top viral highlights!`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 402) {
+        toast.info(err.message);
+        router.push("/plans");
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "Failed to analyze clips");
     } finally {
       setSuggesting(false);
@@ -339,10 +574,20 @@ export default function ProjectStudioPage() {
         preset_id: selectedPresetId || undefined,
         caption_font_size: captionStyle === "none" ? undefined : captionFontSize ?? undefined,
         strict_under_1min: strictUnder1Min,
+        profile_id: profileId !== "auto" ? profileId : undefined,
+        quality_level: qualityLevel,
+        resolution_profile: resolutionProfile,
+        fps_mode: fpsMode,
+        video_codec: videoCodec,
       });
       setLatestJob(job);
       toast.info("Autopilot pipeline launched!");
     } catch (err) {
+      if (err instanceof ApiError && err.status === 402) {
+        toast.info(err.message);
+        router.push("/plans");
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "Failed to start Autopilot");
     } finally {
       setStartingRender(false);
@@ -368,7 +613,7 @@ export default function ProjectStudioPage() {
         target_duration: targetDuration,
         style: editStyle,
         burn_hook: burnHook,
-        hook_texts: Object.keys(hookOverrides).length ? hookOverrides : undefined,
+        hook_texts: burnHook && Object.keys(hookOverrides).length ? hookOverrides : undefined,
         music_track: musicTrack || undefined,
         speech_cleanup: speechCleanup,
         target_language: targetLanguage || undefined,
@@ -378,10 +623,20 @@ export default function ProjectStudioPage() {
         preset_id: selectedPresetId || undefined,
         caption_font_size: captionStyle === "none" ? undefined : captionFontSize ?? undefined,
         strict_under_1min: strictUnder1Min,
+        profile_id: profileId !== "auto" ? profileId : undefined,
+        quality_level: qualityLevel,
+        resolution_profile: resolutionProfile,
+        fps_mode: fpsMode,
+        video_codec: videoCodec,
       });
       setLatestJob(job);
       toast.info(`Rendering ${ids.length} clip(s) in parallel for ${platform}...`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 402) {
+        toast.info(err.message);
+        router.push("/plans");
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "Batch render failed");
     } finally {
       setStartingRender(false);
@@ -487,8 +742,8 @@ export default function ProjectStudioPage() {
     return (
       <div className="max-w-3xl mx-auto py-16 text-center space-y-4">
         <h2 className="text-xl font-bold tracking-tight text-cf-text">Project Not Found</h2>
-        <Link href="/">
-          <Button>Back to Dashboard</Button>
+        <Link href="/studio">
+          <Button>Back to Studio</Button>
         </Link>
       </div>
     );
@@ -506,10 +761,10 @@ export default function ProjectStudioPage() {
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-cf-dim">
             <Link
-              href="/"
+              href="/studio"
               className="hover:text-cf-accent inline-flex items-center gap-1 transition-colors font-sans font-medium text-cf-muted"
             >
-              <ArrowLeft className="w-3.5 h-3.5" /> Dashboard
+              <ArrowLeft className="w-3.5 h-3.5" /> Studio
             </Link>
             <span>/</span>
             <span>{project.id.slice(0, 8)}</span>
@@ -537,6 +792,7 @@ export default function ProjectStudioPage() {
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-cf-panel border border-cf-border shrink-0">
           {[
             { id: "clips", label: "Clips & Studio", icon: Film },
+            { id: "effects", label: "Effects & Keyframes", icon: Zap },
             { id: "transcript", label: "Transcript Editor", icon: Scissors },
             { id: "branding", label: "Branding & Audio", icon: Palette },
             { id: "publish", label: "Publish & Export", icon: Archive },
@@ -615,11 +871,24 @@ export default function ProjectStudioPage() {
                   <div className="flex items-center gap-2">
                     <Button
                       size="sm"
+                      variant={pickFaceMode ? "primary" : "secondary"}
+                      onClick={handleTogglePickFaceMode}
+                      title="Pause & click any person on the video to lock them into Character Timelines below"
+                    >
+                      <Crosshair className="w-3.5 h-3.5" />
+                      {pickFaceMode ? "Done Picking Faces" : "Pick Face on Video"}
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="secondary"
                       onClick={() => {
                         if (!videoRef.current) return;
-                        if (videoRef.current.paused) videoRef.current.play().catch(() => {});
-                        else videoRef.current.pause();
+                        if (videoRef.current.paused) {
+                          if (pickFaceMode) setPickFaceMode(false);
+                          videoRef.current.play().catch(() => {});
+                        } else {
+                          videoRef.current.pause();
+                        }
                       }}
                     >
                       {isPlaying ? (
@@ -632,29 +901,91 @@ export default function ProjectStudioPage() {
                   </div>
                 </div>
 
-                <div className="bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[380px] flex items-center justify-center">
+                {pickFaceMode && (
+                  <div className="rounded-md bg-cf-moss/65 border border-cf-accent/45 px-3 py-1.5 text-xs text-cf-text flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong className="text-cf-accent">Manual Face Pick Mode (AI auto-detector off):</strong>{" "}
+                      Click directly on a person&apos;s face on the paused video, then adjust their range on{" "}
+                      <strong>Character Timelines</strong> below. Click <strong>Done Picking Faces</strong> when finished — empty scenes will be clipped by AI automatically.
+                    </span>
+                    {pickingFace && (
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-cf-accent">
+                        <Loader2 className="w-3 h-3 animate-spin" /> Capturing face...
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  ref={videoContainerRef}
+                  className="relative bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[380px] flex items-center justify-center"
+                >
                   <video
                     ref={videoRef}
                     src={api.getProxyUrl(project.id)}
-                    controls
+                    controls={!pickFaceMode}
                     playsInline
+                    onLoadedMetadata={syncVideoContentBox}
                     onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                     onPlay={() => setIsPlaying(true)}
                     onPause={() => setIsPlaying(false)}
                     className="w-full h-full object-contain"
                   />
+
+                  {pickFaceMode && videoContentBox && (
+                    <div
+                      onClick={handleVideoFrameClick}
+                      style={{
+                        left: `${videoContentBox.left}px`,
+                        top: `${videoContentBox.top}px`,
+                        width: `${videoContentBox.width}px`,
+                        height: `${videoContentBox.height}px`,
+                      }}
+                      className="absolute z-20 cursor-crosshair"
+                      title="Click any face in this video frame to select/add as a Character"
+                    >
+                      {lastClickRipple && (
+                        <div
+                          style={{
+                            left: `${lastClickRipple.xPct}%`,
+                            top: `${lastClickRipple.yPct}%`,
+                          }}
+                          className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-lg border-2 border-cf-accent bg-cf-accent/20 pointer-events-none shadow-[0_0_0_1px_rgba(0,0,0,0.65)]"
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <TimelineBar
+                  projectId={project.id}
                   duration={project.duration || 1}
                   currentTime={currentTime}
                   clips={clips}
                   scenes={scenes}
                   activeClipId={activeClipId}
+                  focusPlan={characterFocus}
+                  activeCharId={activePickCharId}
+                  selectedRuleId={selectedTimelineRuleId}
+                  pickFaceMode={pickFaceMode}
+                  onSelectChar={(cid) => {
+                    pauseMasterVideo();
+                    setActivePickCharId(cid);
+                  }}
+                  onDeleteChar={handleDeleteCharacter}
+                  onSelectRuleId={(rid) => {
+                    pauseMasterVideo();
+                    setSelectedTimelineRuleId(rid);
+                  }}
+                  onTogglePickMode={handleTogglePickFaceMode}
+                  onUpdateRules={(nextRules) => {
+                    pauseMasterVideo();
+                    handleTimelineRulesUpdate(nextRules);
+                  }}
                   onSeek={seekTo}
                   onSelectClip={(c) => {
                     setActiveClipId(c.id);
-                    seekTo(c.start);
+                    seekTo(c.start, true);
                   }}
                 />
               </Card>
@@ -713,6 +1044,22 @@ export default function ProjectStudioPage() {
                     <div className="text-xs font-mono text-cf-muted flex flex-wrap items-center gap-2 mt-1">
                       {latestJob.manifest?.platform && (
                         <span>Platform: {latestJob.manifest.platform}</span>
+                      )}
+                      {latestJob.manifest?.width && latestJob.manifest?.height && (
+                        <span className="cf-badge-mono bg-cf-deep border-cf-border text-cf-text">
+                          {latestJob.manifest.width}x{latestJob.manifest.height}
+                          {latestJob.manifest.fps ? ` · ${latestJob.manifest.fps}fps` : ""}
+                        </span>
+                      )}
+                      {latestJob.manifest?.quality_level && (
+                        <span className="cf-badge-mono bg-cf-deep border-cf-border text-cf-accent uppercase">
+                          {latestJob.manifest.quality_level} · {(latestJob.manifest.video_codec || "h264").toUpperCase()}
+                        </span>
+                      )}
+                      {latestJob.manifest?.source_hdr_tonemapped && (
+                        <span className="cf-badge-mono bg-cf-panel border-cf-border text-cf-muted">
+                          HDR→SDR BT.709
+                        </span>
                       )}
                       {latestJob.manifest?.encoder && (
                         <span className="cf-badge-mono bg-cf-deep border-cf-border text-cf-text">
@@ -781,6 +1128,13 @@ export default function ProjectStudioPage() {
                                 className="cf-badge-mono bg-cf-panel border-cf-border text-cf-muted"
                               >
                                 Track: {meta.tracking_mode.replace("_", " ")}
+                              </div>
+                            )}
+
+                            {meta?.qa_details?.video_bitrate_kbps && (
+                              <div className="text-[10px] font-mono text-cf-dim">
+                                {meta.qa_details.video_bitrate_kbps} kbps
+                                {meta.qa_details.pix_fmt ? ` · ${meta.qa_details.pix_fmt}` : ""}
                               </div>
                             )}
 
@@ -975,6 +1329,18 @@ export default function ProjectStudioPage() {
                               <Button
                                 size="sm"
                                 variant="secondary"
+                                onClick={() => {
+                                  setActiveClipId(clip.id);
+                                  setActiveTab("effects");
+                                }}
+                              >
+                                <Zap className="w-3.5 h-3.5 text-cf-accent" />
+                                Effects &amp; FX
+                              </Button>
+
+                              <Button
+                                size="sm"
+                                variant="secondary"
                                 onClick={() => setCropModalClip(clip)}
                               >
                                 <Crop className="w-3.5 h-3.5 text-cf-accent" />
@@ -1094,6 +1460,24 @@ export default function ProjectStudioPage() {
                 <p className="mt-1 text-[11px] leading-snug text-cf-dim">
                   Choose <span className="text-cf-muted font-medium">Vertical Crop Only</span> for edge-to-edge Reels/Shorts crops, or <span className="text-cf-muted font-medium">Auto Smart</span> / <span className="text-cf-muted font-medium">Blurred</span> for wide uncropped shots.
                 </p>
+                {(characterFocus.characters.length > 0 || characterFocus.timeline_rules.length > 0) && (
+                  <div className="mt-2 px-2.5 py-1.5 rounded-md bg-cf-moss/50 border border-cf-accent/35 text-[11px] text-cf-text flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      Focus Active:{" "}
+                      <strong className="text-cf-accent">
+                        {characterFocus.selected_character_ids.length} selected
+                      </strong>
+                      {characterFocus.timeline_rules.length > 0
+                        ? ` · ${characterFocus.timeline_rules.length} timeline rule${
+                            characterFocus.timeline_rules.length > 1 ? "s" : ""
+                          }`
+                        : ""}
+                    </span>
+                    <span className="font-mono text-[10px] text-cf-muted shrink-0">
+                      {characterFocus.smoothness_preset}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Clips & Duration */}
@@ -1113,16 +1497,32 @@ export default function ProjectStudioPage() {
                     />
                   </div>
                   <div>
-                    <label className="cf-label">Target Length (s)</label>
+                    <label className="cf-label">Target Length</label>
                     <select
                       value={targetDuration}
-                      onChange={(e) => setTargetDuration(parseInt(e.target.value, 10))}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        setTargetDuration(val);
+                        if (val > 60 && strictUnder1Min) {
+                          setStrictUnder1Min(false);
+                        }
+                      }}
                       className="cf-select text-xs"
                     >
-                      <option value={15}>15s Ultra Short</option>
-                      <option value={30}>30s Viral Reel</option>
-                      <option value={45}>45s Story Arc</option>
-                      <option value={60}>60s Deep Dive</option>
+                      <optgroup label="Short &amp; Snappy (≤ 1 min)">
+                        <option value={15}>15s · Ultra Short</option>
+                        <option value={30}>30s · Viral Reel</option>
+                        <option value={45}>45s · Story Arc</option>
+                        <option value={60}>60s · 1 Minute</option>
+                      </optgroup>
+                      <optgroup label="Extended Clips (1 – 3 min Max)">
+                        <option value={75}>1m 15s · 1.25 min (75s)</option>
+                        <option value={90}>1m 30s · 1.5 min (90s)</option>
+                        <option value={105}>1m 45s · 1.75 min (105s)</option>
+                        <option value={120}>2 min · Deep Story (120s)</option>
+                        <option value={150}>2m 30s · 2.5 min (150s)</option>
+                        <option value={180}>3 min · Max Length (180s)</option>
+                      </optgroup>
                     </select>
                   </div>
                 </div>
@@ -1132,7 +1532,13 @@ export default function ProjectStudioPage() {
                     <input
                       type="checkbox"
                       checked={strictUnder1Min}
-                      onChange={(e) => setStrictUnder1Min(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setStrictUnder1Min(checked);
+                        if (checked && targetDuration > 60) {
+                          setTargetDuration(45);
+                        }
+                      }}
                       className="rounded border-cf-border bg-cf-panel text-cf-accent focus:ring-cf-accent/50"
                     />
                     <span>
@@ -1338,8 +1744,25 @@ export default function ProjectStudioPage() {
                   <option value="cinematic">Cinematic (Letterbox &amp; warm grade)</option>
                   <option value="chaotic">Chaotic (High-retention edits)</option>
                 </select>
+
+                <div className="mt-2">
+                  <label className="cf-label">Content Profile (AI Editing Brain)</label>
+                  <select
+                    value={profileId}
+                    onChange={(e) => setProfileId(e.target.value)}
+                    className="cf-select text-xs"
+                  >
+                    <option value="auto">Auto-Detect Content Type (Recommended)</option>
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {showFxDetails && fxPreview && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-cf-deep border border-cf-border text-[11px] space-y-1">
+                  <div className="mt-2 p-2.5 rounded-lg bg-cf-deep border border-cf-border text-[11px] space-y-1.5">
                     <div className="flex justify-between font-semibold text-cf-text">
                       <span>FX Schedule Preview ({fxPreview.style})</span>
                       <button
@@ -1353,8 +1776,96 @@ export default function ProjectStudioPage() {
                     <div className="font-mono text-cf-muted">
                       {fxPreview.clips.length} scenes · Seed {fxPreview.seed}
                     </div>
+                    <div className="max-h-28 overflow-y-auto space-y-1 pt-1 border-t border-cf-border/50">
+                      {fxPreview.clips.map((sc) => (
+                        <div key={sc.scene_id} className="text-[10px] font-mono text-cf-dim">
+                          <span className="text-cf-accent">{sc.clip_id}</span>: {sc.cues.length} cues ({(sc.cue_kinds || []).join(", ") || "clean"})
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
+              </div>
+
+              {/* Export Quality & HD Fidelity Controls */}
+              <div className="rounded-xl border border-cf-border bg-cf-deep/70 p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-cf-muted">
+                    Export Quality &amp; Resolution
+                  </span>
+                  <span className="text-[10px] font-mono text-cf-accent">
+                    BT.709 · Lanczos
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { id: "standard", label: "Standard" },
+                    { id: "high", label: "High (Rec)" },
+                    { id: "maximum", label: "Maximum" },
+                  ] as const).map((tier) => (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      onClick={() => setQualityLevel(tier.id)}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                        qualityLevel === tier.id
+                          ? "bg-cf-accent text-cf-accent-ink border-cf-accent"
+                          : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
+                      }`}
+                    >
+                      {tier.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-cf-dim leading-snug">
+                  {qualityLevel === "standard" && "Balanced speed & clean clarity (CRF 20, 192 kbps audio)."}
+                  {qualityLevel === "high" && "Sharp detail preservation with adaptive AQ (CRF 17, 256 kbps audio)."}
+                  {qualityLevel === "maximum" && "CPU Master CRF 15 slow encode (320 kbps) — noticeably slower & larger files."}
+                </p>
+
+                <div>
+                  <label className="cf-label">Output Resolution</label>
+                  <select
+                    value={resolutionProfile}
+                    onChange={(e) => setResolutionProfile(e.target.value as ExportResolutionProfile)}
+                    className="cf-select text-xs"
+                  >
+                    <option value="auto_source">Auto · Match Source (Prevent Upscaling)</option>
+                    <option value="source">Native Source (Keep Original Pixels)</option>
+                    <option value="720p">720p HD</option>
+                    <option value="1080p">1080p Full HD</option>
+                    <option value="1440p">1440p QHD</option>
+                    <option value="4k">4K UHD (Up to 2160p)</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="cf-label">Frame Rate</label>
+                    <select
+                      value={fpsMode}
+                      onChange={(e) => setFpsMode(e.target.value as ExportFpsMode)}
+                      className="cf-select text-xs"
+                    >
+                      <option value="source">Preserve Source FPS</option>
+                      <option value="24">24 fps Cinema</option>
+                      <option value="30">30 fps Standard</option>
+                      <option value="60">60 fps Smooth</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="cf-label">Video Codec</label>
+                    <select
+                      value={videoCodec}
+                      onChange={(e) => setVideoCodec(e.target.value as ExportVideoCodec)}
+                      className="cf-select text-xs"
+                    >
+                      <option value="h264">H.264 (Universal)</option>
+                      <option value="h265">H.265 / HEVC</option>
+                    </select>
+                  </div>
+                </div>
               </div>
 
               {/* Translation & Music Quick Selectors */}
@@ -1416,8 +1927,8 @@ export default function ProjectStudioPage() {
 
               {/* Pro Toggles */}
               <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2.5 text-xs">
-                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer">
-                  <span>Burn Opening Hook Text Overlay</span>
+                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer" title="Burns only custom hook headline text you enter per clip — never auto-copies captions">
+                  <span>Burn Custom Opening Hook Text</span>
                   <input
                     type="checkbox"
                     checked={burnHook}
@@ -1519,6 +2030,24 @@ export default function ProjectStudioPage() {
           </div>
       </div>
 
+      {/* TAB: EFFECTS & KEYFRAME MOTION STUDIO */}
+      {activeTab === "effects" && (
+        <EffectsMotionStudio
+          projectId={projectId}
+          clips={clips}
+          activeClipId={activeClipId}
+          onSelectClip={(cid) => setActiveClipId(cid)}
+          platform={platform}
+          captionStyle={captionStyle}
+          captionFontSize={captionFontSize}
+          onProfileApplied={(pid) => setProfileId(pid)}
+          onRenderClip={(cid) => {
+            setActiveTab("clips");
+            handleBatchRender([cid]);
+          }}
+        />
+      )}
+
       {/* TAB 2: TRANSCRIPT STUDIO (Kept mounted so search/selections/diarization persist) */}
       <div className={activeTab === "transcript" ? "block" : "hidden"}>
         <TranscriptStudio
@@ -1565,6 +2094,7 @@ export default function ProjectStudioPage() {
           clipEnd={cropModalClip.end}
           platform={platform}
           initialFramingMode={framingMode}
+          characterFocus={characterFocus}
           onFramingModeChange={(next) => {
             setFramingMode(next);
             if (next === "interview_split") setSplitTwoSpeakers(true);
@@ -1740,5 +2270,13 @@ export default function ProjectStudioPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function ProjectStudioPage() {
+  return (
+    <AuthGuard requireSubscription>
+      <ProjectStudioContent />
+    </AuthGuard>
   );
 }

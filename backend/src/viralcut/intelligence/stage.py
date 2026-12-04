@@ -156,9 +156,15 @@ class CandidateStage(PipelineStage):
             elif target <= 75:
                 min_dur, max_dur = 45.0, 80.0
             elif target <= 100:
-                min_dur, max_dur = 65.0, 110.0
+                min_dur, max_dur = 70.0, 105.0
+            elif target <= 115:
+                min_dur, max_dur = 82.0, 120.0
+            elif target <= 140:
+                min_dur, max_dur = 95.0, 140.0
             else:
-                min_dur, max_dur = max(10.0, target * 0.65), min(180.0, target * 1.35)
+                t_cap = min(180.0, float(target))
+                min_dur = min(145.0, max(10.0, round(t_cap * 0.72, 2)))
+                max_dur = min(180.0, max(t_cap, t_cap + 12.0))
             if strict_short:
                 min_dur = min(min_dur, 35.0)
                 max_dur = min(max_dur, 58.5)
@@ -252,7 +258,13 @@ class CandidateStage(PipelineStage):
                 scorer = self._rule_scorer
             elif cand_cfg.target_duration:
                 from viralcut.intelligence.scoring_rules import RuleWeights
-                scorer = RuleScorer(weights=RuleWeights(ideal_duration=cand_cfg.target_duration))
+                t_dur = float(cand_cfg.target_duration)
+                scorer = RuleScorer(
+                    weights=RuleWeights(
+                        ideal_duration=t_dur,
+                        duration_sigma=max(20.0, round(t_dur * 0.35, 2)),
+                    )
+                )
             else:
                 scorer = RuleScorer()
             scored = []
@@ -331,6 +343,21 @@ class RankStage(PipelineStage):
             if settings.llm_provider == "openrouter"
             else (settings.llm_model or "")
         )
+        database_url = ctx.database_url or settings.resolved_database_url()
+        analytics_sig: dict[str, Any] = {}
+        try:
+            from viralcut.projects.db import get_analytics_summary, session_scope
+
+            with session_scope(database_url) as session:
+                summary = get_analytics_summary(session)
+            total = int(summary.get("total_records", 0) or 0)
+            if total >= 2 and summary.get("preferred_duration"):
+                analytics_sig = {
+                    "total": total,
+                    "preferred_duration": summary.get("preferred_duration"),
+                }
+        except Exception as exc:
+            _logger.debug("Analytics cache key signature skipped for %s: %s", ctx.project_id, exc)
         return {
             "top_n": diversity.top_n,
             "max_overlap_ratio": diversity.max_overlap_ratio,
@@ -341,6 +368,7 @@ class RankStage(PipelineStage):
             "llm_weight": settings.llm_weight,
             "target_clip_duration": settings.target_clip_duration,
             "strict_under_1min": bool(getattr(settings, "strict_under_1min", False)),
+            "analytics_feedback": analytics_sig,
         }
 
     def _resolve_candidates(self, ctx: PipelineContext) -> CandidateResult:
@@ -365,9 +393,22 @@ class RankStage(PipelineStage):
             return self._scorer
         settings = self._resolve_settings(ctx)
         router = self._router or LLMRouter.from_settings(settings)
+        target = getattr(settings, "target_clip_duration", None)
+        if target:
+            from viralcut.intelligence.scoring_rules import RuleWeights
+
+            t_dur = min(180.0, float(target))
+            rule_scorer = RuleScorer(
+                weights=RuleWeights(
+                    ideal_duration=t_dur,
+                    duration_sigma=max(20.0, round(t_dur * 0.35, 2)),
+                )
+            )
+        else:
+            rule_scorer = RuleScorer()
         return CandidateScorer(
             router=router,
-            rule_scorer=RuleScorer(),
+            rule_scorer=rule_scorer,
             cache=self._cache_for(ctx),
             llm_weight=settings.llm_weight,
         )
@@ -417,8 +458,8 @@ class RankStage(PipelineStage):
                         new_scores["final"] = round(max(0.0, min(1.0, new_scores.get("final", 0.0) + boost)), 4)
                         tuned.append(cand.model_copy(update={"scores": new_scores}))
                     adjusted_candidates = tuned
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Analytics feedback boost failed/skipped for %s: %s", ctx.project_id, exc)
 
             diversity = self._diversity_config(ctx)
             selection = select_diverse(adjusted_candidates, diversity)

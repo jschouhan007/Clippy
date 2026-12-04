@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -15,15 +17,34 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from viralcut.api.deps import get_current_settings, get_db
+from viralcut.api.deps import (
+    get_current_settings,
+    get_current_user,
+    get_db,
+    require_owned_project,
+    require_subscribed_user,
+    resolve_user_entitlement,
+)
+from viralcut.core.cache import StageCache
 from viralcut.core.config import Settings
 from viralcut.core.hashing import hash_file
 from viralcut.core.logging import get_logger
 from viralcut.core.paths import sanitize_name
+from viralcut.core.schemas import (
+    CharacterFocusPlan,
+    CharacterProfile,
+    TimelineCharacterRule,
+)
 from viralcut.ingest.downloader import DownloaderError, download_video, validate_video_url
 from viralcut.ingest.probe import probe_media
 from viralcut.ingest.proxy import generate_proxy_video
 from viralcut.projects import db as db_ops
+from viralcut.vision.character_scanner import (
+    character_thumbnail_path,
+    detect_faces_at_timestamp,
+    pick_character_at_frame,
+    scan_video_characters,
+)
 
 _logger = get_logger("api.projects")
 
@@ -133,21 +154,43 @@ def _format_project(proj: db_ops.Project) -> dict[str, Any]:
     }
 
 
+def _enforce_project_quota(db: Session, user: db_ops.User) -> None:
+    if user.is_admin:
+        return
+    ent = resolve_user_entitlement(db, user)
+    limit = int(ent.get("projects_limit", 0))
+    if limit >= 0 and len(db_ops.list_projects(db, user_id=user.id)) >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail={
+                "code": "QUOTA_EXCEEDED",
+                "message": f"Project limit ({limit}) reached on your plan. Upgrade or delete an older project.",
+                "redirect": "/plans",
+            },
+        )
+
+
 @router.get("", response_model=list[ProjectResponse])
-def list_projects(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """List all projects ordered by creation date descending."""
-    projects = db_ops.list_projects(db)
+def list_projects(
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List projects owned by the authenticated user (or all for admin)."""
+    projects = db_ops.list_projects(db, user_id=None if user.is_admin else user.id)
     return [_format_project(p) for p in projects]
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project(
     payload: ProjectCreateRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Create a new project record."""
+    """Create a new project record (requires active subscription or admin)."""
+    _enforce_project_quota(db, user)
     project = db_ops.create_project(
         db,
+        user_id=user.id,
         name=payload.name,
         source_path=payload.source_path,
         settings=payload.settings,
@@ -160,6 +203,7 @@ def create_project(
 def create_project_from_url(
     payload: ProjectFromUrlRequest,
     background_tasks: BackgroundTasks,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -168,6 +212,7 @@ def create_project_from_url(
     Returns 201 immediately with status='downloading'.  The frontend polls
     ``GET /projects/{id}`` until ``status`` becomes ``ready`` or ``error``.
     """
+    _enforce_project_quota(db, user)
     if not validate_video_url(payload.url):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -177,6 +222,7 @@ def create_project_from_url(
     initial_name = payload.name.strip() if payload.name and payload.name.strip() else "Importing Video..."
     project = db_ops.create_project(
         db,
+        user_id=user.id,
         name=initial_name,
         source_path="",
         settings=payload.settings,
@@ -232,7 +278,7 @@ def create_project_from_url(
                     settings=settings,
                     progress_callback=_on_dl_progress,
                 )
-            except (DownloaderError, Exception) as exc:
+            except DownloaderError as exc:
                 _logger.error("BG download failed for %s: %s", project_id, exc)
                 proj.status = "error"
                 _set_import_status(
@@ -300,38 +346,46 @@ def create_project_from_url(
                     )
                     session.commit()
             except Exception:
-                pass
+                _logger.exception("Failed to persist import error status for project %s", project_id)
+                try:
+                    session.rollback()
+                except Exception:
+                    pass
         finally:
             session.close()
 
-    # Launch in a daemon thread so the endpoint returns immediately.
-    t = threading.Thread(target=_bg_download, daemon=True, name=f"dl-{project_id[:8]}")
-    t.start()
+    # Launch in a bounded background executor so the endpoint returns immediately.
+    from concurrent.futures import ThreadPoolExecutor
+
+    executor = globals().get("_DOWNLOAD_EXECUTOR")
+    if executor is None:
+        executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="clipcat-dl")
+        globals()["_DOWNLOAD_EXECUTOR"] = executor
+    executor.submit(_bg_download)
 
     return project_data
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
-def get_project(project_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Get project by ID."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project '{project_id}' not found.",
-        )
+def get_project(
+    project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Get project by ID (scoped to owner)."""
+    project = require_owned_project(db, project_id, user)
     return _format_project(project)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(project_id: str, db: Session = Depends(get_db)) -> None:
+def delete_project(
+    project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> None:
     """Delete project and associated cascade entities."""
-    success = db_ops.delete_project(db, project_id)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project '{project_id}' not found.",
-        )
+    require_owned_project(db, project_id, user)
+    db_ops.delete_project(db, project_id)
     db.commit()
 
 
@@ -339,16 +393,12 @@ def delete_project(project_id: str, db: Session = Depends(get_db)) -> None:
 async def upload_asset(
     project_id: str,
     file: UploadFile = File(...),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Upload a source video asset for the project, probe it, and update project metadata."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project '{project_id}' not found.",
-        )
+    project = require_owned_project(db, project_id, user)
 
     # Validate file extension
     filename = file.filename or "video.mp4"
@@ -360,38 +410,61 @@ async def upload_asset(
             detail=f"Unsupported file format '{extension}'. Allowed: {', '.join(allowed_extensions)}",
         )
 
-    # Store under projects directory
+    # Store under projects directory; stream into an isolated .part file first so
+    # an existing master video is never overwritten before validation succeeds.
     safe_name = sanitize_name(project_id, fallback="project")
     dest_dir = settings.resolved_projects_dir() / safe_name
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = dest_dir / f"source_{Path(filename).name}"
+    tmp_path = dest_dir / f".upload_{uuid.uuid4().hex}.part{extension}"
+    max_upload_bytes = int(getattr(settings, "max_upload_bytes", 4 * 1024 * 1024 * 1024) or (4 * 1024 * 1024 * 1024))
 
     # Stream to disk in 4 MiB chunks while computing SHA-256 inline (avoids 2nd disk pass).
     hasher = hashlib.sha256()
+    written_bytes = 0
     try:
-        with open(dest_path, "wb") as buffer:
-            while True:
-                chunk = await file.read(4 * 1024 * 1024)
-                if not chunk:
-                    break
-                buffer.write(chunk)
-                hasher.update(chunk)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to write file to disk: {exc}",
-        ) from exc
-    finally:
-        await file.close()
+        try:
+            with open(tmp_path, "wb") as buffer:
+                while True:
+                    chunk = await file.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    written_bytes += len(chunk)
+                    if written_bytes > max_upload_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail=f"Upload exceeds maximum allowed size ({max_upload_bytes} bytes).",
+                        )
+                    buffer.write(chunk)
+                    hasher.update(chunk)
+                buffer.flush()
+                os.fsync(buffer.fileno())
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to write file to disk: {exc}",
+            ) from exc
+        finally:
+            await file.close()
 
-    source_hash = hasher.hexdigest()
-    try:
-        media_info = probe_media(dest_path)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"ffprobe media analysis failed: {exc}",
-        ) from exc
+        source_hash = hasher.hexdigest()
+        try:
+            media_info = probe_media(tmp_path)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"ffprobe media analysis failed: {exc}",
+            ) from exc
+
+        os.replace(tmp_path, dest_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                _logger.warning("Could not remove temp upload file %s", tmp_path)
 
     project.source_path = str(dest_path.resolve())
     db_ops.update_project_media(
@@ -426,11 +499,12 @@ async def upload_asset(
 @router.post("/{project_id}/probe", response_model=ProjectResponse)
 def probe_project_asset(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Probe an existing source asset for a project."""
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
@@ -454,12 +528,13 @@ def probe_project_asset(
 @router.post("/{project_id}/proxy")
 def create_project_proxy(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Generate a lightweight 720p web proxy of the project's source video."""
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
@@ -494,16 +569,12 @@ def create_project_proxy(
 @router.get("/{project_id}/proxy")
 def get_project_proxy(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
     """Stream the generated lightweight web proxy for in-browser scrubbing."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project '{project_id}' not found.",
-        )
+    project = require_owned_project(db, project_id, user)
 
     safe_name = sanitize_name(project.id, fallback="project")
     dest_dir = settings.resolved_projects_dir() / safe_name
@@ -539,10 +610,11 @@ def get_project_proxy(
 def batch_create_projects_from_urls(
     payload: BatchUrlsRequest,
     background_tasks: BackgroundTasks,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> list[dict[str, Any]]:
-    """Create multiple projects from a list of URLs and download them concurrently."""
+    """Create projects from a list of URLs and queue their downloads on the bounded download pool."""
     created: list[dict[str, Any]] = []
     for raw_url in payload.urls:
         url = raw_url.strip()
@@ -551,6 +623,7 @@ def batch_create_projects_from_urls(
         res = create_project_from_url(
             ProjectFromUrlRequest(url=url),
             background_tasks=background_tasks,
+            user=user,
             db=db,
             settings=settings,
         )
@@ -566,14 +639,13 @@ def batch_create_projects_from_urls(
 @router.get("/{project_id}/scenes")
 def get_project_scenes(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Detect and cache visual scene/shot cuts for timeline chapter navigation."""
-    import json
-
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
@@ -656,12 +728,11 @@ def get_project_scenes(
 @router.get("/{project_id}/branding")
 def get_project_branding(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Return custom branding & audio defaults persisted for this project."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    project = require_owned_project(db, project_id, user)
     settings_json = dict(project.settings_json or {})
     branding = dict(settings_json.get("branding") or {})
     return {
@@ -682,12 +753,11 @@ def get_project_branding(
 def update_project_branding(
     project_id: str,
     payload: BrandingUpdateRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Update persistent custom branding & audio preferences on a project."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    project = require_owned_project(db, project_id, user)
     settings_json = dict(project.settings_json or {})
     branding = dict(settings_json.get("branding") or {})
     branding.update(
@@ -705,20 +775,19 @@ def update_project_branding(
     settings_json["branding"] = branding
     project.settings_json = settings_json
     db.commit()
-    return get_project_branding(project_id, db)
+    return get_project_branding(project_id, user=user, db=db)
 
 
 @router.post("/{project_id}/branding/logo")
 async def upload_project_logo(
     project_id: str,
     file: UploadFile = File(...),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Upload a custom PNG/JPG logo watermark for this project."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    project = require_owned_project(db, project_id, user)
 
     ext = Path(file.filename or "logo.png").suffix.lower()
     if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
@@ -738,18 +807,17 @@ async def upload_project_logo(
     settings_json["branding"] = branding
     project.settings_json = settings_json
     db.commit()
-    return get_project_branding(project_id, db)
+    return get_project_branding(project_id, user=user, db=db)
 
 
 @router.get("/{project_id}/branding/logo")
 def get_project_logo(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
     """Serve the project's uploaded watermark logo image."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    project = require_owned_project(db, project_id, user)
     branding = (project.settings_json or {}).get("branding") or {}
     raw = branding.get("watermark_path")
     if not raw or not Path(raw).is_file():
@@ -761,13 +829,12 @@ def get_project_logo(
 async def upload_project_music(
     project_id: str,
     file: UploadFile = File(...),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Upload a custom royalty-free background music audio file (MP3/WAV/OGG/M4A)."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    project = require_owned_project(db, project_id, user)
 
     ext = Path(file.filename or "music.wav").suffix.lower()
     if ext not in {".wav", ".mp3", ".ogg", ".m4a", ".aac"}:
@@ -787,4 +854,375 @@ async def upload_project_music(
     settings_json["branding"] = branding
     project.settings_json = settings_json
     db.commit()
-    return get_project_branding(project_id, db)
+    return get_project_branding(project_id, user=user, db=db)
+
+
+# ---------------------------------------------------------------------------
+# Character scanning & timeline-scoped framing focus rules
+# ---------------------------------------------------------------------------
+
+def _public_character_focus(plan: CharacterFocusPlan) -> dict[str, Any]:
+    """Serialize CharacterFocusPlan cleanly for API clients (omitting heavy descriptors)."""
+    data = plan.model_dump(mode="json")
+    for c in data.get("characters") or []:
+        c["descriptor"] = []
+    return data
+
+
+@router.get("/{project_id}/characters")
+def get_project_character_focus(
+    project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return discovered characters, selection state, and timeline focus rules."""
+    project = require_owned_project(db, project_id, user)
+    raw = (project.settings_json or {}).get("character_focus")
+    if isinstance(raw, dict):
+        try:
+            return _public_character_focus(CharacterFocusPlan.model_validate(raw))
+        except Exception:
+            pass
+    return _public_character_focus(CharacterFocusPlan())
+
+
+@router.post("/{project_id}/characters/scan")
+def scan_project_characters(
+    project_id: str,
+    max_samples: int = 45,
+    force: bool = False,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Offline-scan the source video to discover recurring characters and thumbnails."""
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path or not Path(project.source_path).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source video for project '{project_id}' not found on disk.",
+        )
+
+    cache = StageCache(settings.resolved_cache_dir())
+    source_path = Path(project.source_path)
+    rotation = 0
+    try:
+        info = probe_media(source_path)
+        rotation = int(info.rotation or 0)
+    except Exception:
+        rotation = 0
+
+    scanned = scan_video_characters(
+        source_path,
+        project_id=project_id,
+        cache_dir=settings.resolved_cache_dir(),
+        stage_cache=cache,
+        source_hash=project.source_hash or "",
+        rotation=rotation,
+        max_samples=max(8, min(120, int(max_samples))),
+        force=bool(force),
+    )
+
+    existing_raw = (project.settings_json or {}).get("character_focus")
+    existing_plan = CharacterFocusPlan()
+    if isinstance(existing_raw, dict):
+        try:
+            existing_plan = CharacterFocusPlan.model_validate(existing_raw)
+        except Exception:
+            existing_plan = CharacterFocusPlan()
+
+    existing_by_id = {c.id: c for c in existing_plan.characters}
+    merged_chars: list[CharacterProfile] = []
+    for prof in scanned:
+        prev = existing_by_id.get(prof.id)
+        if prev is not None and not force:
+            prof = prof.model_copy(
+                update={
+                    "name": prev.name or prof.name,
+                    "selected": prev.selected,
+                }
+            )
+        merged_chars.append(prof)
+
+    selected_ids = [c.id for c in merged_chars if c.selected]
+    valid_ids = {c.id for c in merged_chars}
+    kept_rules = [
+        r for r in existing_plan.timeline_rules
+        if not r.character_id or r.character_id in valid_ids
+    ]
+
+    plan = CharacterFocusPlan(
+        characters=merged_chars,
+        selected_character_ids=selected_ids,
+        timeline_rules=kept_rules,
+        filter_clips_by_selected=existing_plan.filter_clips_by_selected,
+        smoothness_preset=existing_plan.smoothness_preset,
+        scanned_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    )
+    settings_json = dict(project.settings_json or {})
+    settings_json["character_focus"] = plan.model_dump(mode="json")
+    project.settings_json = settings_json
+    db.commit()
+    db.refresh(project)
+    return _public_character_focus(plan)
+
+
+@router.put("/{project_id}/characters")
+def update_project_character_focus(
+    project_id: str,
+    payload: CharacterFocusPlan,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Save character names/selections, timeline focus rules, and smoothness preset."""
+    project = require_owned_project(db, project_id, user)
+    existing_raw = (project.settings_json or {}).get("character_focus")
+    existing_chars: dict[str, CharacterProfile] = {}
+    scanned_at = payload.scanned_at
+    if isinstance(existing_raw, dict):
+        try:
+            old_plan = CharacterFocusPlan.model_validate(existing_raw)
+            existing_chars = {c.id: c for c in old_plan.characters}
+            if not scanned_at:
+                scanned_at = old_plan.scanned_at
+        except Exception:
+            pass
+
+    selected_set = {str(cid) for cid in payload.selected_character_ids if cid}
+    rebuilt_chars: list[CharacterProfile] = []
+    seen_ids: set[str] = set()
+    for ch in payload.characters:
+        prev = existing_chars.get(ch.id)
+        is_sel = ch.id in selected_set if payload.selected_character_ids else ch.selected
+        rebuilt = ch.model_copy(
+            update={
+                "selected": is_sel,
+                "descriptor": ch.descriptor or (prev.descriptor if prev else []),
+                "thumbnail_url": ch.thumbnail_url or (prev.thumbnail_url if prev else None),
+                "appearances": ch.appearances or (prev.appearances if prev else []),
+                "sample_times": ch.sample_times or (prev.sample_times if prev else []),
+                "appearance_count": ch.appearance_count or (prev.appearance_count if prev else 0),
+                "avg_x_ratio": ch.avg_x_ratio if ch.avg_x_ratio != 0.5 or not prev else prev.avg_x_ratio,
+            }
+        )
+        rebuilt_chars.append(rebuilt)
+        seen_ids.add(rebuilt.id)
+
+    # Include any existing scanned characters omitted in a partial payload
+    for cid, prev in existing_chars.items():
+        if cid not in seen_ids:
+            rebuilt_chars.append(prev.model_copy(update={"selected": cid in selected_set}))
+
+    normalized_selected = [c.id for c in rebuilt_chars if c.selected]
+    clean_rules: list[TimelineCharacterRule] = []
+    for idx, rule in enumerate(payload.timeline_rules):
+        if rule.end <= rule.start:
+            continue
+        rid = rule.id or f"rule_{idx + 1}"
+        clean_rules.append(
+            TimelineCharacterRule(
+                id=rid,
+                start=round(float(rule.start), 3),
+                end=round(float(rule.end), 3),
+                character_id=rule.character_id if rule.mode == "focus_character" else rule.character_id,
+                mode=rule.mode,
+                stability_mode=rule.stability_mode,
+            )
+        )
+    clean_rules.sort(key=lambda r: (r.start, r.end))
+
+    updated_plan = CharacterFocusPlan(
+        characters=rebuilt_chars,
+        selected_character_ids=normalized_selected,
+        timeline_rules=clean_rules,
+        filter_clips_by_selected=bool(payload.filter_clips_by_selected),
+        smoothness_preset=payload.smoothness_preset,
+        scanned_at=scanned_at,
+    )
+    settings_json = dict(project.settings_json or {})
+    settings_json["character_focus"] = updated_plan.model_dump(mode="json")
+    project.settings_json = settings_json
+    db.commit()
+    db.refresh(project)
+    return _public_character_focus(updated_plan)
+
+
+@router.get("/{project_id}/characters/{character_id}/thumbnail")
+def get_project_character_thumbnail(
+    project_id: str,
+    character_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_current_settings),
+) -> FileResponse:
+    """Serve the cached JPEG face portrait for a scanned project character."""
+    require_owned_project(db, project_id, user)
+    thumb_path = character_thumbnail_path(settings.resolved_cache_dir(), project_id, character_id)
+    if not thumb_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Character thumbnail '{character_id}' not found.",
+        )
+    return FileResponse(str(thumb_path), media_type="image/jpeg")
+
+
+@router.delete("/{project_id}/characters/{character_id}")
+def delete_project_character(
+    project_id: str,
+    character_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Delete a scanned/picked character, its thumbnail, and any timeline rules targeting it."""
+    project = require_owned_project(db, project_id, user)
+    existing_raw = (project.settings_json or {}).get("character_focus")
+    existing_plan = CharacterFocusPlan()
+    if isinstance(existing_raw, dict):
+        try:
+            existing_plan = CharacterFocusPlan.model_validate(existing_raw)
+        except Exception:
+            existing_plan = CharacterFocusPlan()
+
+    remaining_chars = [c for c in existing_plan.characters if c.id != character_id]
+    if len(remaining_chars) == len(existing_plan.characters):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Character '{character_id}' not found.",
+        )
+
+    remaining_selected = [cid for cid in existing_plan.selected_character_ids if cid != character_id]
+    remaining_rules = [
+        r for r in existing_plan.timeline_rules
+        if r.character_id != character_id
+    ]
+
+    updated_plan = CharacterFocusPlan(
+        characters=remaining_chars,
+        selected_character_ids=remaining_selected,
+        timeline_rules=remaining_rules,
+        filter_clips_by_selected=existing_plan.filter_clips_by_selected,
+        smoothness_preset=existing_plan.smoothness_preset,
+        scanned_at=existing_plan.scanned_at,
+    )
+    settings_json = dict(project.settings_json or {})
+    settings_json["character_focus"] = updated_plan.model_dump(mode="json")
+    project.settings_json = settings_json
+    db.commit()
+    db.refresh(project)
+
+    thumb_path = character_thumbnail_path(settings.resolved_cache_dir(), project_id, character_id)
+    if thumb_path.is_file():
+        try:
+            thumb_path.unlink()
+        except OSError:
+            pass
+
+    return _public_character_focus(updated_plan)
+
+
+class FrameFacesRequest(BaseModel):
+    t: float = Field(..., ge=0.0)
+
+
+class PickFaceRequest(BaseModel):
+    t: float = Field(..., ge=0.0)
+    x_ratio: float = Field(..., ge=0.0, le=1.0)
+    y_ratio: float = Field(..., ge=0.0, le=1.0)
+    name: str | None = Field(default=None, max_length=80)
+
+
+@router.post("/{project_id}/characters/frame-faces")
+def detect_project_frame_faces(
+    project_id: str,
+    payload: FrameFacesRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Detect clickable faces on a single video frame timestamp."""
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path or not Path(project.source_path).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source video for project '{project_id}' not found on disk.",
+        )
+    rotation = 0
+    try:
+        rotation = int(probe_media(Path(project.source_path)).rotation or 0)
+    except Exception:
+        rotation = 0
+    return detect_faces_at_timestamp(
+        Path(project.source_path),
+        t_sec=payload.t,
+        rotation=rotation,
+    )
+
+
+@router.post("/{project_id}/characters/pick-face")
+def pick_project_character_at_frame(
+    project_id: str,
+    payload: PickFaceRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Pick/create a character directly from a user click on the main video frame."""
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path or not Path(project.source_path).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source video for project '{project_id}' not found on disk.",
+        )
+
+    existing_raw = (project.settings_json or {}).get("character_focus")
+    existing_plan = CharacterFocusPlan()
+    if isinstance(existing_raw, dict):
+        try:
+            existing_plan = CharacterFocusPlan.model_validate(existing_raw)
+        except Exception:
+            existing_plan = CharacterFocusPlan()
+
+    rotation = 0
+    try:
+        rotation = int(probe_media(Path(project.source_path)).rotation or 0)
+    except Exception:
+        rotation = 0
+
+    picked, updated_chars, matched_existing = pick_character_at_frame(
+        Path(project.source_path),
+        project_id=project_id,
+        cache_dir=settings.resolved_cache_dir(),
+        t_sec=payload.t,
+        x_ratio=payload.x_ratio,
+        y_ratio=payload.y_ratio,
+        existing_characters=existing_plan.characters,
+        name_override=payload.name,
+        rotation=rotation,
+    )
+    if picked is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Could not decode video frame at the requested timestamp.",
+        )
+
+    selected_ids = [c.id for c in updated_chars if c.selected]
+    updated_plan = CharacterFocusPlan(
+        characters=updated_chars,
+        selected_character_ids=selected_ids,
+        timeline_rules=existing_plan.timeline_rules,
+        filter_clips_by_selected=existing_plan.filter_clips_by_selected,
+        smoothness_preset=existing_plan.smoothness_preset,
+        scanned_at=existing_plan.scanned_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    )
+    settings_json = dict(project.settings_json or {})
+    settings_json["character_focus"] = updated_plan.model_dump(mode="json")
+    project.settings_json = settings_json
+    db.commit()
+    db.refresh(project)
+
+    pub_picked = picked.model_copy(update={"descriptor": []}).model_dump(mode="json")
+    return {
+        "picked_character": pub_picked,
+        "matched_existing": matched_existing,
+        "plan": _public_character_focus(updated_plan),
+    }

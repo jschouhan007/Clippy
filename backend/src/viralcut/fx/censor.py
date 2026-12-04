@@ -154,7 +154,11 @@ def mask_text(
 
 def detect_censor_word_indices(words: Sequence[str], banned: Iterable[str]) -> list[int]:
     """Return the indices of ``words`` that match any banned entry."""
-    banned_folded = [key for key in (fold_token(item) for item in banned) if key]
+    banned_folded = [
+        key
+        for key in (fold_token(item) for item in banned)
+        if key and len(key) >= _MIN_MATCH_LEN
+    ]
     if not banned_folded:
         return []
     hits: list[int] = []

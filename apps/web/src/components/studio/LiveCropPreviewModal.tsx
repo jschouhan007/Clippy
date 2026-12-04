@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { X, Loader2, Lock, Users, User, Sparkles, AlertTriangle, Save, RotateCcw, Eye, Download, Play, Pause } from "lucide-react";
 import { api } from "@/lib/api";
-import { CropKeyframe, CropOverride, CropPreviewResponse } from "@/types";
+import { CharacterFocusPlan, CropKeyframe, CropOverride, CropPreviewResponse } from "@/types";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/providers/StudioProvider";
 
@@ -14,6 +14,7 @@ interface LiveCropPreviewModalProps {
   clipEnd: number;
   platform: string;
   initialFramingMode?: string;
+  characterFocus?: CharacterFocusPlan;
   onFramingModeChange?: (mode: string) => void;
   onClose: () => void;
 }
@@ -84,6 +85,7 @@ export const LiveCropPreviewModal: React.FC<LiveCropPreviewModalProps> = ({
   clipEnd,
   platform,
   initialFramingMode,
+  characterFocus,
   onFramingModeChange,
   onClose,
 }) => {
@@ -136,7 +138,7 @@ export const LiveCropPreviewModal: React.FC<LiveCropPreviewModalProps> = ({
     loadPreview();
   }, [projectId, clipId, platform]);
 
-  const obsList = preview?.observations || [];
+  const obsList = useMemo(() => preview?.observations ?? [], [preview?.observations]);
   const currentObs = obsList[sampleIdx];
 
   useEffect(() => {
@@ -261,6 +263,32 @@ export const LiveCropPreviewModal: React.FC<LiveCropPreviewModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="bg-cf-panel border border-cf-border rounded-xl w-full max-w-4xl max-h-[92vh] overflow-y-auto shadow-2xl p-6 space-y-5">
+        {(() => {
+          const clipRules = (characterFocus?.timeline_rules || []).filter(
+            (r) => Math.min(clipEnd, r.end) - Math.max(clipStart, r.start) > 0.05
+          );
+          if (clipRules.length === 0) return null;
+          const nameMap = Object.fromEntries(
+            (characterFocus?.characters || []).map((c) => [c.id, c.name])
+          );
+          const fmt = (sec: number) => {
+            const s = Math.max(0, Math.floor(sec));
+            return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, "0")}`;
+          };
+          return (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg bg-cf-moss/55 border border-cf-accent/35 px-3 py-2 text-[11px]">
+              <span className="font-semibold text-cf-accent">Timeline Character Rules:</span>
+              {clipRules.map((r) => (
+                <span key={r.id} className="font-mono px-1.5 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-text">
+                  {fmt(r.start)}–{fmt(r.end)} →{" "}
+                  {r.mode === "focus_character"
+                    ? nameMap[r.character_id || ""] || r.character_id || "Person"
+                    : r.mode}
+                </span>
+              ))}
+            </div>
+          );
+        })()}
         <div className="flex items-center justify-between border-b border-cf-border pb-3.5">
           <div>
             <h3 className="text-lg font-bold tracking-tight text-cf-text flex items-center gap-2">
@@ -466,11 +494,15 @@ export const LiveCropPreviewModal: React.FC<LiveCropPreviewModalProps> = ({
                               : "bg-cf-bg/90 text-cf-text border border-cf-border"
                           }`}
                         >
-                          {box.track_id ? `T${box.track_id}` : `#${bIdx + 1}`}{" "}
+                          {box.character_name
+                            ? box.character_name
+                            : box.track_id
+                            ? `T${box.track_id}`
+                            : `#${bIdx + 1}`}{" "}
                           {box.is_speaking
                             ? "🗣️ Speaking"
                             : isActive
-                            ? "Protected"
+                            ? "Focused"
                             : box.kind}
                           {box.interpolated ? " · interp" : ""}
                           {box.partially_clipped ? " · clipped" : ""}
@@ -499,6 +531,9 @@ export const LiveCropPreviewModal: React.FC<LiveCropPreviewModalProps> = ({
                   <span className="font-mono tabular-nums text-cf-accent">
                     Sample {sampleIdx + 1}/{obsList.length} · Speech Energy:{" "}
                     {Math.round((currentObs?.speech_energy || 0) * 100)}%
+                    {preview?.character_focus_used && preview.character_focus_used.length > 0
+                      ? ` · Focus: ${preview.character_focus_used.join(", ")}`
+                      : ""}
                   </span>
                 </div>
                 <input

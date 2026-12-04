@@ -10,6 +10,8 @@ The pipeline must be fully functional offline, hence ``local_only`` defaults to
 
 from __future__ import annotations
 
+import os
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -24,6 +26,9 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 LLMProvider = Literal["none", "ollama", "openai-compatible", "openrouter", "gemini"]
 
 
+_REPO_ROOT_ENV = Path(__file__).resolve().parents[4] / ".env"
+
+
 class Settings(BaseSettings):
     """Strongly-typed runtime settings.
 
@@ -34,7 +39,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="VIRALCUT_",
-        env_file=".env",
+        env_file=(str(_REPO_ROOT_ENV), ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -158,6 +163,28 @@ class Settings(BaseSettings):
     worker_enabled: bool = False
     #: Poll interval (seconds) for the in-process worker loop.
     worker_poll_interval_seconds: float = 1.0
+    #: Age threshold (seconds) before an un-heartbeated running job lock is reclaimed.
+    job_stale_lock_seconds: float = 3600.0
+    #: Maximum allowed size for an uploaded source video asset (4 GiB default).
+    max_upload_bytes: int = 4 * 1024 * 1024 * 1024
+
+    # --- SaaS Auth, Admin, Google OAuth & Optional Billing -----------------
+    admin_email: str = "admin@clipcat.ai"
+    admin_password: str | None = None
+    admin_password_reset: bool = False
+    admin_name: str = "ClipCat Admin"
+    trusted_proxies: str = "127.0.0.1,::1"
+    admin_google_emails: str = "casuallyjsc@gmail.com,jscofficially@gmail.com"
+    session_secret: str | None = None
+    session_ttl_hours: int = 168
+    cookie_secure: bool = False
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    public_app_url: str = "http://localhost:3000"
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    google_redirect_uri: str | None = None
+    stripe_secret_key: str | None = None
+    stripe_webhook_secret: str | None = None
 
     # ------------------------------------------------------------------
     # Validation
@@ -243,6 +270,37 @@ class Settings(BaseSettings):
             return self.database_url
         db_path = self.resolved_app_data_dir() / "viralcut.db"
         return f"sqlite:///{db_path.as_posix()}"
+
+    def resolved_session_secret(self) -> str:
+        """Return persistent high-entropy session signing secret."""
+        if self.session_secret and len(self.session_secret.strip()) >= 16:
+            return self.session_secret.strip()
+        if self.environment == "production":
+            raise RuntimeError(
+                "VIRALCUT_SESSION_SECRET (at least 16 characters) must be explicitly set when environment='production'."
+            )
+        secret_file = self.resolved_app_data_dir() / ".session_secret"
+        try:
+            if secret_file.is_file():
+                existing = secret_file.read_text(encoding="utf-8").strip()
+                if len(existing) >= 32:
+                    return existing
+            secret_file.parent.mkdir(parents=True, exist_ok=True)
+            generated = secrets.token_urlsafe(48)
+            secret_file.write_text(generated, encoding="utf-8")
+            try:
+                os.chmod(secret_file, 0o600)
+            except Exception:
+                pass
+            return generated
+        except Exception:
+            global _FALLBACK_SESSION_SECRET
+            if _FALLBACK_SESSION_SECRET is None:
+                _FALLBACK_SESSION_SECRET = secrets.token_urlsafe(48)
+            return _FALLBACK_SESSION_SECRET
+
+
+_FALLBACK_SESSION_SECRET: str | None = None
 
 
 @lru_cache(maxsize=1)

@@ -160,13 +160,30 @@ def generate_social_metadata(
             if start_bracket != -1 and end_bracket != -1:
                 stripped = stripped[start_bracket : end_bracket + 1]
         parsed = json.loads(stripped)
+        if not isinstance(parsed, dict):
+            raise ValueError("LLM response JSON must be an object.")
+        raw_titles = parsed.get("titles")
+        if not isinstance(raw_titles, list) or not all(isinstance(t, str) and t.strip() for t in raw_titles):
+            raise ValueError("LLM response missing non-empty string list 'titles'.")
+        raw_desc = parsed.get("description")
+        if not isinstance(raw_desc, str) or not raw_desc.strip():
+            raise ValueError("LLM response missing non-empty 'description'.")
+        raw_tags = parsed.get("hashtags", [])
+        if not isinstance(raw_tags, list):
+            raise ValueError("LLM response 'hashtags' must be a list.")
 
-        return SocialMetadata(
-            titles=list(parsed.get("titles", []))[:5],
-            hook_overlay=str(parsed.get("hook_overlay", "")),
-            description=str(parsed.get("description", "")),
-            hashtags=[tag if tag.startswith("#") else f"#{tag}" for tag in parsed.get("hashtags", [])],
-            model=target_model,
+        return SocialMetadata.model_validate(
+            {
+                "titles": [t.strip() for t in raw_titles][:5],
+                "hook_overlay": str(parsed.get("hook_overlay", "")).strip(),
+                "description": raw_desc.strip(),
+                "hashtags": [
+                    tag.strip() if str(tag).strip().startswith("#") else f"#{str(tag).strip()}"
+                    for tag in raw_tags
+                    if str(tag).strip()
+                ],
+                "model": target_model,
+            }
         )
     except Exception as exc:
         # If primary failed and openrouter was not tried, try openrouter before heuristic

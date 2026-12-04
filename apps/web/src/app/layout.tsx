@@ -15,7 +15,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" className="dark" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "(function(){try{var m=document.cookie.match(/(?:^|; )clipcat-theme=([^;]+)/);var t=(m&&decodeURIComponent(m[1]))||localStorage.getItem('clipcat-theme')||localStorage.getItem('clipforge-theme');if(t==='light'||t==='dark'){document.documentElement.classList.toggle('dark',t==='dark');}}catch(e){}})();",
+          }}
+        />
+      </head>
       <body className="bg-cf-bg text-cf-text min-h-screen flex flex-col antialiased selection:bg-cf-accent/30 selection:text-cf-text transition-colors duration-150">
         <StudioProvider>
           <Header />

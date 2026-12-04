@@ -135,6 +135,21 @@ class TranscriptionStage(PipelineStage):
     def cache_params(self, ctx: PipelineContext) -> dict[str, Any]:
         config = self._config(ctx)
         settings = self._resolve_settings(ctx)
+        resolved_provider = (
+            "groq"
+            if (
+                not settings.local_only
+                and bool(settings.llm_api_key)
+                and (
+                    settings.whisper_provider == "groq"
+                    or (
+                        settings.whisper_provider == "auto"
+                        and "groq.com" in (settings.llm_base_url or "")
+                    )
+                )
+            )
+            else "faster-whisper"
+        )
         params: dict[str, Any] = {
             "model": config.model_source,
             "language": config.language or "auto",
@@ -144,10 +159,11 @@ class TranscriptionStage(PipelineStage):
             "compute_type": config.compute_type,
             "beam_size": config.beam_size,
             "local_files_only": config.local_files_only,
+            "whisper_provider": settings.whisper_provider,
+            "resolved_whisper_provider": resolved_provider,
+            "llm_base_url": settings.llm_base_url or "",
         }
-        if settings.whisper_provider != "auto":
-            params["whisper_provider"] = settings.whisper_provider
-        if settings.whisper_provider == "groq" or settings.groq_whisper_model != "whisper-large-v3-turbo":
+        if resolved_provider == "groq" or settings.groq_whisper_model != "whisper-large-v3-turbo":
             params["groq_whisper_model"] = settings.groq_whisper_model
         return params
 

@@ -28,8 +28,20 @@ __all__ = [
     "look_for",
 ]
 
-#: Supported caption animations (mirror of the contract literal).
-ANIMATIONS = ("none", "karaoke", "pop", "fade", "bounce")
+#: Supported caption animations (classic + expanded entrance/emphasis behaviors).
+ANIMATIONS = (
+    "none",
+    "karaoke",
+    "pop",
+    "fade",
+    "bounce",
+    "slide_up",
+    "blur_reveal",
+    "glitch_reveal",
+    "typewriter",
+    "pulse",
+    "wiggle",
+)
 
 #: Supported hook-title styles (mirror of the contract literal).
 HOOK_STYLES = ("stack", "outline", "slam", "neon")
@@ -137,11 +149,7 @@ def look_for(style: FxCaptionStyle) -> CaptionLook:
 
 
 def animation_tags(animation: str, intensity: float = 0.5) -> str:
-    """Return the ASS override-tag prefix that animates a caption event.
-
-    Returns ``""`` for ``none``/``karaoke`` (karaoke is handled by the word-sync
-    renderer). ``pop``/``bounce`` scale the text in; ``fade`` cross-fades it.
-    """
+    """Return the ASS override-tag prefix that animates a caption event."""
     name = (animation or "none").lower()
     strength = max(_MIN_INTENSITY, min(_MAX_INTENSITY, float(intensity)))
     if name == "pop":
@@ -158,6 +166,19 @@ def animation_tags(animation: str, intensity: float = 0.5) -> str:
         )
     if name == "fade":
         return "{\\fad(120,120)}"
+    if name == "slide_up":
+        return "{\\fad(90,60)\\fscy85\\t(0,140,\\fscy100)}"
+    if name == "blur_reveal":
+        blur_px = max(2, round(6 * strength))
+        return f"{{\\be{blur_px}\\fad(120,90)\\t(0,180,\\be0)}}"
+    if name == "glitch_reveal":
+        return "{\\fscx108\\frz2\\t(0,70,\\fscx96\\frz-2)\\t(70,140,\\fscx100\\frz0)}"
+    if name == "pulse":
+        peak = round(105 + 10 * strength)
+        return f"{{\\t(0,160,\\fscx{peak}\\fscy{peak})\\t(160,340,\\fscx100\\fscy100)}}"
+    if name == "wiggle":
+        ang = max(1, round(3 * strength))
+        return f"{{\\frz{ang}\\t(0,90,\\frz-{ang})\\t(90,180,\\frz0)}}"
     return ""
 
 

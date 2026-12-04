@@ -62,10 +62,12 @@ def _run(cmd: list[str], timeout: float = 10.0) -> str | None:
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
     output = completed.stdout or completed.stderr
     line = _first_line(output)

@@ -619,7 +619,8 @@ def resolve_fx_scene(
         warp=warp,
         cues=cast("list[FxCueUnion]", cues),
         caption=_caption_for(resolved_style),
-        hook=_hook_for(beats, texts, duration_e),
+        # Do not auto-copy the opening transcript line into a yellow top hook banner.
+        hook=None,
     )
 
 

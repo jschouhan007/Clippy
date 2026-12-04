@@ -87,6 +87,9 @@ class PlanConfig:
     #: Global default framing mode: ``auto`` (crop with padded blurred fallback),
     #: ``cropped`` (always vertical full-bleed crop), ``blurred_fit``, ``interview_split``, or ``center``.
     default_framing_mode: str = "auto"
+    #: Optional CharacterFocusPlan serialized dict controlling selected characters,
+    #: timeline focus rules, and smoothness preset.
+    character_focus: dict[str, Any] | None = None
 
     def resolved_bounds(self) -> tuple[float, float]:
         return (max(0.0, self.min_duration), max(self.min_duration, self.max_duration))
@@ -267,6 +270,7 @@ def build_edit_plan(
         clip_framing_mode = "single_speaker"
         clip_safe_margin_v: int | None = None
         clip_shot_plans: list[ShotFramingPlan] | None = None
+        clip_character_focus_used: list[str] | None = None
 
         in_pt = max(0.0, float(candidate.start))
         out_pt = float(candidate.end)
@@ -339,6 +343,17 @@ def build_edit_plan(
                     }
                     if req_mode != "auto":
                         cache_params["framing_mode"] = req_mode
+                    if resolved.character_focus:
+                        cache_params["character_focus"] = {
+                            "selected": list(resolved.character_focus.get("selected_character_ids") or []),
+                            "rules": list(resolved.character_focus.get("timeline_rules") or []),
+                            "preset": resolved.character_focus.get("smoothness_preset", "ultra_steady"),
+                            "chars": [
+                                (c.get("id"), round(float(c.get("avg_x_ratio", 0.5)), 3))
+                                for c in (resolved.character_focus.get("characters") or [])
+                                if isinstance(c, dict)
+                            ],
+                        }
                     cache_key = CacheKey.from_params(
                         source_hash=source_hash,
                         stage_name="face_track",
@@ -362,12 +377,14 @@ def build_edit_plan(
                         smoothing=0.80,
                         override=override_obj,
                         rotation=media_rot,
+                        character_focus=resolved.character_focus,
                     )
                     insp_data = {
                         "tracking_mode": inspection.tracking_mode,
                         "fallback_reason": inspection.fallback_reason,
                         "is_two_person": inspection.is_two_person,
                         "faces_in_caption_zone": inspection.faces_in_caption_zone,
+                        "character_focus_used": inspection.character_focus_used,
                         "crop_box": inspection.crop_box.model_dump(mode="json"),
                         "keyframes": [kf.model_dump(mode="json") for kf in inspection.keyframes],
                         "shots": [
@@ -397,6 +414,9 @@ def build_edit_plan(
                 raw_shots = insp_data.get("shots") or []
                 if raw_shots:
                     clip_shot_plans = [ShotFramingPlan.model_validate(s) for s in raw_shots]
+                raw_focus_used = insp_data.get("character_focus_used")
+                if raw_focus_used:
+                    clip_character_focus_used = list(raw_focus_used)
 
                 all_padded = bool(clip_shot_plans) and all(s.layout == "padded" for s in clip_shot_plans)
                 any_padded = bool(clip_shot_plans) and any(s.layout == "padded" for s in clip_shot_plans)
@@ -495,7 +515,8 @@ def build_edit_plan(
                 _cw = max(1, min(round(disp_h * target_aspect), disp_w))
                 samples = _fx_face_samples(tracking, disp_w, disp_h, _cw)
                 policy = choose_framing(None, samples, target_aspect)
-                clip_visual_effect = policy.value
+                if not clip_visual_effect:
+                    clip_visual_effect = policy.value
 
                 policy_keyframes = keyframes_for_framing(
                     source_path=source_path,
@@ -540,6 +561,7 @@ def build_edit_plan(
                 framing_mode=clip_framing_mode,
                 caption_safe_margin_v=clip_safe_margin_v,
                 shot_plans=clip_shot_plans,
+                character_focus_used=clip_character_focus_used,
             )
         )
 

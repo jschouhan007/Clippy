@@ -9,13 +9,20 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from viralcut.api.deps import get_db
+from viralcut.api.deps import (
+    get_current_user,
+    get_db,
+    require_owned_project,
+    require_subscribed_user,
+)
 from viralcut.projects import db as db_ops
 from viralcut.publishing.social import SOCIAL_PLATFORMS, upload_to_social_platform
 
 router = APIRouter(prefix="/publishing", tags=["publishing"])
 
-_ACCOUNTS_PREF_KEY = "social_publish_accounts"
+
+def _accounts_key(user_id: str) -> str:
+    return f"social_publish_accounts:{user_id}"
 
 
 class SocialAccountSaveRequest(BaseModel):
@@ -58,15 +65,18 @@ def _format_publish(rec: db_ops.PublishRecord) -> dict[str, Any]:
 
 
 @router.get("/platforms")
-def list_supported_platforms() -> dict[str, Any]:
+def list_supported_platforms(user: db_ops.User = Depends(require_subscribed_user)) -> dict[str, Any]:
     """Return supported social upload platforms and API credential hints."""
     return SOCIAL_PLATFORMS
 
 
 @router.get("/accounts")
-def list_connected_accounts(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Return masked connection status for local OAuth social credentials."""
-    saved = db_ops.get_user_preference(db, _ACCOUNTS_PREF_KEY) or {}
+def list_connected_accounts(
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return masked connection status for user's own OAuth social credentials."""
+    saved = db_ops.get_user_preference(db, _accounts_key(user.id)) or {}
     masked: dict[str, Any] = {}
     for plat in SOCIAL_PLATFORMS:
         creds = saved.get(plat) or {}
@@ -83,52 +93,69 @@ def list_connected_accounts(db: Session = Depends(get_db)) -> dict[str, Any]:
 @router.post("/accounts")
 def save_connected_account(
     payload: SocialAccountSaveRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Save optional OAuth credentials locally for direct social uploads."""
+    """Save optional OAuth credentials locally scoped to current user."""
     plat = payload.platform.lower()
     if plat not in SOCIAL_PLATFORMS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported platform '{payload.platform}'.",
         )
-    saved = db_ops.get_user_preference(db, _ACCOUNTS_PREF_KEY) or {}
+    key = _accounts_key(user.id)
+    saved = db_ops.get_user_preference(db, key) or {}
     saved[plat] = {
         "account_label": payload.account_label.strip(),
         "access_token": payload.access_token.strip(),
         "ig_user_id": (payload.ig_user_id or "").strip(),
     }
-    db_ops.save_user_preference(db, _ACCOUNTS_PREF_KEY, saved)
+    db_ops.save_user_preference(db, key, saved)
     db.commit()
     return {"platform": plat, "connected": True, "account_label": payload.account_label.strip()}
 
 
 @router.delete("/accounts/{platform}", status_code=status.HTTP_204_NO_CONTENT)
-def disconnect_account(platform: str, db: Session = Depends(get_db)) -> None:
+def disconnect_account(
+    platform: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> None:
     """Remove saved credentials for a platform."""
-    saved = db_ops.get_user_preference(db, _ACCOUNTS_PREF_KEY) or {}
+    key = _accounts_key(user.id)
+    saved = db_ops.get_user_preference(db, key) or {}
     saved.pop(platform.lower(), None)
-    db_ops.save_user_preference(db, _ACCOUNTS_PREF_KEY, saved)
+    db_ops.save_user_preference(db, key, saved)
     db.commit()
 
 
 @router.get("/history")
 def get_publish_history(
     project_id: str | None = None,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    """List direct social upload attempts newest first."""
-    return [_format_publish(r) for r in db_ops.list_publish_records(db, project_id=project_id)]
+    """List direct social upload attempts newest first scoped to owner."""
+    if project_id:
+        require_owned_project(db, project_id, user)
+    return [
+        _format_publish(r)
+        for r in db_ops.list_publish_records(
+            db, project_id=project_id, user_id=None if user.is_admin else user.id
+        )
+    ]
 
 
 @router.post("/upload")
 def publish_rendered_clip(
     payload: SocialUploadRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Directly publish a rendered clip MP4 to YouTube Shorts, TikTok, or Instagram Reels."""
+    require_owned_project(db, payload.project_id, user)
     job = db_ops.get_render_job(db, payload.job_id)
-    if not job or job.status != "done":
+    if not job or job.status != "done" or job.project_id != payload.project_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Completed render job not found.",
@@ -140,7 +167,7 @@ def publish_rendered_clip(
             detail=f"Clip index {payload.clip_index} out of range.",
         )
     video_path = Path(outputs[payload.clip_index])
-    saved = db_ops.get_user_preference(db, _ACCOUNTS_PREF_KEY) or {}
+    saved = db_ops.get_user_preference(db, _accounts_key(user.id)) or {}
     plat = payload.platform.lower()
     creds = saved.get(plat) or {}
 

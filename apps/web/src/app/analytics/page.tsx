@@ -18,8 +18,9 @@ import { AnalyticsSummary, ClipAnalyticsItem, Project } from "@/types";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { AuthGuard } from "@/components/auth/AuthGuard";
 
-export default function AnalyticsPage() {
+function AnalyticsContent() {
   const { toast } = useStudio();
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [records, setRecords] = useState<ClipAnalyticsItem[]>([]);
@@ -447,5 +448,13 @@ export default function AnalyticsPage() {
         </>
       )}
     </div>
+  );
+}
+
+export default function AnalyticsPage() {
+  return (
+    <AuthGuard requireSubscription>
+      <AnalyticsContent />
+    </AuthGuard>
   );
 }

@@ -12,13 +12,14 @@ import {
   Sparkles,
 } from "lucide-react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { AuthGuard } from "@/components/auth/AuthGuard";
 
-export default function NewProjectPage() {
+function NewProjectContent() {
   const router = useRouter();
   const { toast } = useStudio();
   const [mode, setMode] = useState<"url" | "batch" | "upload">("url");
@@ -63,7 +64,7 @@ export default function NewProjectPage() {
         const created = await api.batchCreateProjectsFromUrls(urls);
         setUploadProgress(100);
         toast.success(`Queued ${created.length} video downloads!`);
-        router.push("/");
+        router.push("/studio");
       } else {
         if (!file) {
           toast.error("Choose a video file first");
@@ -96,6 +97,11 @@ export default function NewProjectPage() {
         router.push(`/projects/${proj.id}`);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 402) {
+        toast.info(err.message);
+        router.push("/plans");
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "Failed to create project");
       setSubmitting(false);
       setUploadProgress(null);
@@ -106,10 +112,10 @@ export default function NewProjectPage() {
   return (
     <div className="max-w-2xl mx-auto py-3 space-y-6">
       <Link
-        href="/"
+        href="/studio"
         className="inline-flex items-center gap-1.5 text-xs font-medium text-cf-muted hover:text-cf-text transition-colors"
       >
-        <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
+        <ArrowLeft className="w-3.5 h-3.5" /> Back to Studio
       </Link>
 
       <div className="space-y-1.5">
@@ -280,5 +286,13 @@ export default function NewProjectPage() {
         </form>
       </Card>
     </div>
+  );
+}
+
+export default function NewProjectPage() {
+  return (
+    <AuthGuard requireSubscription>
+      <NewProjectContent />
+    </AuthGuard>
   );
 }

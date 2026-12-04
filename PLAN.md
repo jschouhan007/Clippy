@@ -36,42 +36,41 @@ No source code, no manifests, no VCS metadata, no directories. Everything below 
 ## 3. Target platform & tech stack
 
 ### 3.1 Target platform
-- **Primary: Windows 11 desktop** (blueprint explicitly selects Tauri for Windows packaging).
-- Cross-platform-capable by design (Tauri + Python + FFmpeg are portable), but Windows is the target for Phase 5 packaging.
+- **Primary: Windows 11 desktop & local web studio** (implemented via **Electron 33** desktop shell + Next.js App Router web app + FastAPI Python backend).
+- Cross-platform-capable by design (Electron + Next.js + Python + FFmpeg are portable), with Windows 11 NSIS/portable packaging configured in `apps/desktop`.
 
-### 3.2 Chosen stack (as specified/implied by the blueprint)
+### 3.2 Chosen stack (implemented)
 
 | Layer | Technology | Responsibility |
 |---|---|---|
-| Desktop shell | **Tauri (Rust)** | Windows packaging, native window, sidecar process supervision |
-| Frontend | **React + TypeScript** | Import, progress, preview/review, settings |
+| Desktop shell | **Electron 33 (`apps/desktop`)** | Windows packaging, native tray/window, backend + Next.js process supervision |
+| Frontend | **Next.js (App Router) + React + TypeScript** | Import, progress, preview/review, studio editor, auth/admin/billing/publish UI |
 | Styling | **Tailwind CSS** | UI styling |
-| Local backend | **Python 3.11/3.12 + FastAPI** | Analysis, orchestration, project/render APIs |
-| Schema validation | **Pydantic v2** | Validate every AI-generated edit plan |
-| Database | **SQLite** | Projects, transcripts, candidates, jobs, preferences |
+| Local backend | **Python 3.11 + FastAPI (`viralcut`)** | Analysis, orchestration, project/render/auth/billing/publishing APIs |
+| Schema validation | **Pydantic v2** | Validate every AI-generated `EditPlan`, `FxScene`, & `ClipTimelinePlan` |
+| Database | **SQLite (SQLAlchemy 2.0)** | Projects, transcripts, candidates, jobs, users, sessions, subscriptions, analytics |
 | Media engine | **FFmpeg / ffprobe** | Metadata, decode, filters, encode, audio, rendering |
-| Speech recognition | **faster-whisper** | Local transcription + word timestamps |
-| Alignment/diarization | **WhisperX / pyannote** (optional) | Better timestamps, speaker labels |
+| Speech recognition | **faster-whisper** (+ optional Groq Whisper) | Local transcription + word timestamps |
+| Alignment/diarization | **pyannote / energy diarization** (optional) | Speaker segmentation & timing |
 | Scene detection | **PySceneDetect** | Shot/scene boundaries |
-| Face/framing | **OpenCV** + detector/tracker | Face detection, tracking, crop placement |
-| LLM abstraction | **Provider adapters** | Hosted APIs, OpenAI-compatible, Ollama, deterministic fallback |
+| Face/framing | **OpenCV (optional) + Multi-Target Tracker** | Face detection, tracking, crop placement, safe fallbacks |
+| LLM abstraction | **Provider adapters + Heuristic fallback** | OpenRouter (Nemotron), Groq, OpenAI-compatible, Ollama, deterministic offline fallback |
 | Timeline interchange | **OpenTimelineIO** (optional) | NLE handoff |
 
-### 3.3 Explicit assumptions (blueprint is partially ambiguous)
-1. **Python 3.11** is the backend baseline (best wheel availability for faster-whisper/PySceneDetect/OpenCV/MediaPipe).
-2. Python backend runs as a **Tauri sidecar** (local HTTP on loopback), not as a cloud service. In Phase 1 it runs standalone via CLI/uvicorn.
-3. **MediaPipe is treated as optional** — evaluated and version-pinned, not a hard MVP dependency (blueprint warns about platform support).
-4. **Diarization is out of MVP scope**; designed as an optional, pluggable stage.
-5. Package managers: **pnpm** (frontend), **uv or venv + pip** (backend). FFmpeg/ffprobe bundled or resolved at runtime.
-6. MVP has **no authentication, no cloud upload, no social auto-posting** (blueprint explicitly defers platform automation).
-7. LLM = **judgement only**; it never emits timestamps, shell commands, or executable code.
+### 3.3 Implementation scope notes
+1. **Python 3.11** is the backend baseline (`backend/.venv`).
+2. Desktop packaging uses **Electron 33** supervising the FastAPI backend (`uvicorn`) and Next.js server over dynamically allocated loopback ports (superseding the early Tauri note in the initial blueprint).
+3. **MediaPipe / OpenCV vision extras are optional** so core CLI/API & FX compilation still run cleanly without them when absent.
+4. **Package managers**: **npm** (`apps/web`, `apps/desktop`), **venv + pip** (`backend/.venv`).
+5. **Auth, Billing & Social Publishing**: Local DB-backed email/password + optional Google OAuth2 (PKCE), promo codes / optional Stripe Checkout webhook, and direct YouTube Shorts / TikTok / Instagram Reels publishing + offline `.zip` export bundles are all implemented while preserving 100% offline local-only pipeline capability.
+6. LLM = **judgement only**; it never emits raw shell commands.
 
 ---
 
 ## 4. High-level architecture
 
 ```text
-Desktop UI (Tauri + React + TypeScript)
+Desktop / Web UI (Electron 33 + Next.js / React + TypeScript)
                  |
                  v
           Local API (FastAPI)

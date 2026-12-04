@@ -10,7 +10,13 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from viralcut.api.deps import get_current_settings, get_db
+from viralcut.api.deps import (
+    get_current_settings,
+    get_current_user,
+    get_db,
+    require_owned_project,
+    require_subscribed_user,
+)
 from viralcut.core.cache import StageCache
 from viralcut.core.config import Settings
 from viralcut.core.ffmpeg import run_ffmpeg
@@ -22,6 +28,7 @@ from viralcut.intelligence.metadata import SocialMetadata, generate_social_metad
 from viralcut.intelligence.stage import CandidateStage, RankStage
 from viralcut.projects import db as db_ops
 from viralcut.transcription.stage import TranscriptionStage
+from viralcut.vision.character_scanner import filter_candidates_by_characters
 from viralcut.workers.stage import PipelineContext
 
 _logger = get_logger("api.clips")
@@ -54,15 +61,11 @@ def _format_candidate(c: db_ops.CandidateClip) -> dict[str, Any]:
 @router.get("/{project_id}/clips", response_model=list[CandidateClipResponse])
 def get_project_clips(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """Return all discovered candidate clips for a project."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project '{project_id}' not found.",
-        )
+    require_owned_project(db, project_id, user)
     candidates = db_ops.get_candidates(db, project_id)
     return [_format_candidate(c) for c in candidates]
 
@@ -73,12 +76,14 @@ def suggest_clips(
     count: int = Query(default=5, ge=1, le=20),
     target_duration: float | None = Query(default=None, ge=10.0, le=180.0),
     strict_under_1min: bool = Query(default=False),
+    filter_by_characters: bool | None = Query(default=None),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> list[dict[str, Any]]:
     """Run transcription, candidate generation, and ranking stages for the project."""
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
@@ -130,8 +135,18 @@ def suggest_clips(
         rank_stage = RankStage()
         rank_result = rank_stage.run(ctx)
 
+        char_focus = (project.settings_json or {}).get("character_focus")
+        should_filter = (
+            filter_by_characters
+            if filter_by_characters is not None
+            else bool(isinstance(char_focus, dict) and char_focus.get("filter_clips_by_selected"))
+        )
+        candidates_to_save = rank_result.candidates
+        if should_filter and isinstance(char_focus, dict):
+            candidates_to_save = filter_candidates_by_characters(candidates_to_save, char_focus)
+
         # Persist ranked candidates into DB
-        db_ops.save_candidates(db, project_id, rank_result.candidates)
+        db_ops.save_candidates(db, project_id, candidates_to_save)
         db.commit()
 
         candidates = db_ops.get_candidates(db, project_id)
@@ -151,16 +166,12 @@ def generate_clip_metadata(
     clip_id: str,
     provider: str | None = Query(default=None),
     model: str | None = Query(default=None),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> SocialMetadata:
     """Generate viral titles, hook overlays, descriptions, and hashtags for a candidate clip."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project '{project_id}' not found.",
-        )
+    require_owned_project(db, project_id, user)
     candidates = db_ops.get_candidates(db, project_id)
     target_clip = next((c for c in candidates if c.id == clip_id), None)
     if not target_clip:
@@ -177,6 +188,7 @@ def generate_clip_metadata(
 def get_clip_thumbnail(
     project_id: str,
     clip_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
@@ -186,8 +198,8 @@ def get_clip_thumbnail(
     are instant. The frame is extracted at 30% into the clip duration for a
     representative preview.
     """
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
@@ -256,6 +268,7 @@ def get_clip_thumbnail(
 @router.get("/{project_id}/transcript")
 def get_project_transcript(
     project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -265,8 +278,8 @@ def get_project_transcript(
     re-run is performed; the endpoint reads the cached result from a
     prior ``Discover Moments`` or ``Autopilot`` invocation.
     """
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
@@ -358,6 +371,7 @@ class TranscriptUpdateRequest(BaseModel):
 def update_project_transcript(
     project_id: str,
     payload: TranscriptUpdateRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -365,8 +379,8 @@ def update_project_transcript(
     from viralcut.core.schemas import TranscriptSegment as _Seg, TranscriptWord as _Word
     from viralcut.transcription.stage import TranscriptResult
 
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
     cache = StageCache(settings.resolved_cache_dir())
@@ -443,8 +457,12 @@ def update_project_transcript(
         q.reset("candidates")
         q.reset("rank")
         q.reset("render")
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.exception("Failed to invalidate downstream stages after transcript edit for %s: %s", project_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Transcript updated, but failed to reset downstream candidate/render stages.",
+        ) from exc
     return {"status": "updated", "segments_count": len(new_segments)}
 
 
@@ -459,12 +477,11 @@ class CustomClipRequest(BaseModel):
 def create_custom_clip(
     project_id: str,
     payload: CustomClipRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Create a custom clip candidate from user transcript selection."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    require_owned_project(db, project_id, user)
     if payload.end <= payload.start:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="End must be greater than start.")
 
@@ -493,6 +510,7 @@ def create_custom_clip(
 def run_project_diarization(
     project_id: str,
     max_speakers: int = Query(default=2, ge=1, le=6),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -500,8 +518,8 @@ def run_project_diarization(
     from viralcut.transcription.diarize import diarize_transcript
     from viralcut.transcription.stage import TranscriptResult
 
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
     cache = StageCache(settings.resolved_cache_dir())
@@ -556,6 +574,7 @@ def get_clip_crop_preview(
     clip_id: str,
     platform: str = Query(default="tiktok"),
     framing_mode: str | None = Query(default=None),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -564,8 +583,8 @@ def get_clip_crop_preview(
     from viralcut.editing.render import resolve_platform_dimensions
     from viralcut.vision.face_tracker import CropOverride, inspect_clip_framing
 
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
     source = Path(project.source_path)
     if not source.is_file():
@@ -607,23 +626,33 @@ def get_clip_crop_preview(
         focal_bias_x=float(raw_override.get("focal_bias_x", 0.0) or 0.0),
     ) if (raw_override or framing_mode is not None) else None
 
+    raw_char_focus = (project.settings_json or {}).get("character_focus")
+    char_focus = dict(raw_char_focus) if isinstance(raw_char_focus, dict) else None
+
     cache = StageCache(settings.resolved_cache_dir())
+    cache_params_preview: dict[str, Any] = {
+        "in": round(float(target_clip.start), 3),
+        "out": round(float(target_clip.end), 3),
+        "tw": tw,
+        "th": th,
+        "rot": rotation,
+        "mode": effective_mode,
+        "lock_x": override_obj.lock_x if override_obj else None,
+        "lock_y": override_obj.lock_y if override_obj else None,
+        "target_idx": override_obj.target_face_index if override_obj else None,
+        "bias_x": override_obj.focal_bias_x if override_obj else 0.0,
+    }
+    if char_focus:
+        cache_params_preview["character_focus"] = {
+            "selected": list(char_focus.get("selected_character_ids") or []),
+            "rules": list(char_focus.get("timeline_rules") or []),
+            "preset": char_focus.get("smoothness_preset", "ultra_steady"),
+        }
     cache_key = CacheKey.from_params(
         source_hash=project.source_hash or project_id,
         stage_name="crop_preview",
         stage_version="4.2.0",
-        params={
-            "in": round(float(target_clip.start), 3),
-            "out": round(float(target_clip.end), 3),
-            "tw": tw,
-            "th": th,
-            "rot": rotation,
-            "mode": effective_mode,
-            "lock_x": override_obj.lock_x if override_obj else None,
-            "lock_y": override_obj.lock_y if override_obj else None,
-            "target_idx": override_obj.target_face_index if override_obj else None,
-            "bias_x": override_obj.focal_bias_x if override_obj else 0.0,
-        },
+        params=cache_params_preview,
     )
     cached_res = cache.get(cache_key)
     if isinstance(cached_res, dict) and "observations" in cached_res:
@@ -644,6 +673,7 @@ def get_clip_crop_preview(
         sample_rate_fps=6.0,
         override=override_obj,
         rotation=rotation,
+        character_focus=char_focus,
     )
     res = inspection.as_dict()
     cache.set(cache_key, res)
@@ -659,6 +689,7 @@ def get_clip_crop_debug_video(
     project_id: str,
     clip_id: str,
     platform: str = Query(default="tiktok"),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
@@ -668,8 +699,8 @@ def get_clip_crop_debug_video(
     from viralcut.vision.debug_overlay import render_debug_overlay_video
     from viralcut.vision.face_tracker import CropOverride, inspect_clip_framing
 
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
     source = Path(project.source_path)
     if not source.is_file():
@@ -739,12 +770,11 @@ def save_clip_crop_override(
     project_id: str,
     clip_id: str,
     payload: CropOverrideRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Persist user crop override / speaker lock / framing mode for a clip."""
-    project = db_ops.get_project(db, project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+    project = require_owned_project(db, project_id, user)
 
     settings_json = dict(project.settings_json or {})
     overrides = dict(settings_json.get("crop_overrides") or {})
@@ -765,6 +795,7 @@ def translate_clip_subtitles(
     project_id: str,
     clip_id: str,
     payload: TranslateClipRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -774,8 +805,8 @@ def translate_clip_subtitles(
     from viralcut.intelligence.segmenter import flatten_words
     from viralcut.transcription.stage import TranscriptResult
 
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
     target_clip = next((c for c in db_ops.get_candidates(db, project_id) if c.id == clip_id), None)
     if not target_clip:
@@ -832,9 +863,11 @@ def mark_clip_winner(
     project_id: str,
     clip_id: str,
     payload: WinnerRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Mark an A/B variant or clip as winning style to feed into analytics/ranking."""
+    require_owned_project(db, project_id, user)
     target_clip = next((c for c in db_ops.get_candidates(db, project_id) if c.id == clip_id), None)
     duration = (target_clip.end - target_clip.start) if target_clip else None
     row = db_ops.record_clip_analytics(

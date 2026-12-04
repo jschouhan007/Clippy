@@ -410,3 +410,67 @@ def test_describe_scene_summary() -> None:
     assert summary["sfx"] == 1
     assert summary["has_hook"] is False
     assert summary["has_warp"] is False
+
+
+def test_fx_aud_01_02_03_04_regressions(tmp_path: Path, monkeypatch: object) -> None:
+    """FX-AUD-01..04: music asplit, tmix 5-weight, xfade hard-cut + audio mismatch, lazy cv2."""
+    import importlib
+    import sys
+    import pytest
+
+    from viralcut.core.ffmpeg import run_ffmpeg
+    from viralcut.fx.audio_bus import build_music_chain
+    from viralcut.fx.transitions import build_xfade_concat_chains
+    from viralcut.fx.visual_fx import build_visual_fx_chain
+
+    # FX-AUD-01: duck=True splits main_label before sidechaincompress + amix
+    mchains = build_music_chain(music_label="1:a", main_label="asafe", out_label="aout", duration_f=1.0, duck=True)
+    joined_m = ";".join(mchains)
+    assert "[asafe]asplit=2[asafe_mk][asafe_mix]" in joined_m
+    assert "[mbed][asafe_mk]sidechaincompress=" in joined_m
+    assert "[asafe_mix][mduck]amix=" in joined_m
+
+    # FX-AUD-02: high intensity motion_blur matches 5 frames with 5 weights
+    blur_hi = build_visual_fx_chain("motion_blur", intensity=0.9)
+    assert blur_hi == ["tmix=frames=5:weights='1 2 3 2 1'"]
+
+    # FX-AUD-03: preserve hard cut in mixed transitions & reject mismatched audio_labels
+    xf_chains, xv, xa, tot = build_xfade_concat_chains(
+        ["v0", "v1", "v2"],
+        [2.0, 2.0, 2.0],
+        transitions=["cut", "cross_dissolve"],
+        audio_labels=["a0", "a1", "a2"],
+    )
+    assert any("concat=n=2:v=1:a=1" in c for c in xf_chains)
+    assert any("xfade=transition=dissolve" in c for c in xf_chains)
+    with pytest.raises(ValueError, match="audio_labels"):
+        build_xfade_concat_chains(["v0", "v1"], [1.0, 1.0], audio_labels=["a0"])
+
+    # FX-AUD-04: fx.overlays and fx.timeline_compiler import cleanly without cv2
+    monkeypatch.setitem(sys.modules, "cv2", None)
+    sys.modules.pop("viralcut.fx.overlays", None)
+    sys.modules.pop("viralcut.fx.timeline_compiler", None)
+    tl_mod = importlib.import_module("viralcut.fx.timeline_compiler")
+    assert hasattr(tl_mod, "compile_timeline_plan")
+
+    # Execute music duck + high-intensity motion_blur graph through real FFmpeg when available
+    try:
+        out = tmp_path / "fx_aud.mp4"
+        run_ffmpeg([
+            "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15:duration=0.6",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.6",
+            "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=0.6",
+            "-filter_complex",
+            f"[0:v]{blur_hi[0]}[vout];[1:a]anull[asafe];" + ";".join(
+                build_music_chain(music_label="2:a", main_label="asafe", out_label="aout", duration_f=0.6, duck=True)
+            ),
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+            str(out),
+        ])
+        assert out.is_file() and out.stat().st_size > 0
+    except Exception as exc:
+        if "not found" in str(exc).lower() or "unavailable" in str(exc).lower():
+            pytest.skip("ffmpeg unavailable")
+        raise

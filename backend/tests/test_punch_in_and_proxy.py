@@ -78,9 +78,21 @@ def test_generate_proxy_video_success_mocked(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # API Route Tests (Proxy & Batch Render)
 # ---------------------------------------------------------------------------
-def test_api_create_proxy_and_batch_render(tmp_path: Path) -> None:
+def test_api_create_proxy_and_batch_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from viralcut.core.config import reset_settings_cache
+    from viralcut.core.security import auth_rate_limiter
+
     db_path = tmp_path / "test.db"
     db_url = f"sqlite:///{db_path.as_posix()}"
+    monkeypatch.setenv("VIRALCUT_DATABASE_URL", db_url)
+    monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("VIRALCUT_PROJECTS_DIR", str(tmp_path / "projects"))
+    monkeypatch.setenv("VIRALCUT_ADMIN_EMAIL", "admin@clipcat.ai")
+    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD", "AdminTestPass123!")
+    reset_settings_cache()
+    auth_rate_limiter.reset()
     init_db(db_url)
     session_factory = get_session_factory(db_url)
 
@@ -88,6 +100,8 @@ def test_api_create_proxy_and_batch_render(tmp_path: Path) -> None:
         app_data_dir=tmp_path / "data",
         projects_dir=tmp_path / "projects",
         database_url=db_url,
+        admin_email="admin@clipcat.ai",
+        admin_password="AdminTestPass123!",
     )
 
     def _override_get_db():
@@ -111,6 +125,11 @@ def test_api_create_proxy_and_batch_render(tmp_path: Path) -> None:
 
     try:
         client = TestClient(app)
+        login_res = client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
+        )
+        assert login_res.status_code == 200
 
         with patch("viralcut.api.routes.projects.generate_proxy_video") as mock_proxy:
             def _fake_proxy(src, dst):

@@ -754,8 +754,11 @@ class ByteStyleTracker:
 
         # Separate primary (face/head >= 0.45 so real off-angle YuNet detections still track/spawn)
         # vs secondary (upper_body/person/low-conf only used to recover lost existing tracks)
+        # Deduplicate by object identity (not Detection value equality) so distinct
+        # identically-valued detections are never dropped.
         primary = [d for d in detections if d.kind in ("face", "head") and d.confidence >= 0.45]
-        secondary = [d for d in detections if d not in primary]
+        primary_ids = {id(d) for d in primary}
+        secondary = [d for d in detections if id(d) not in primary_ids]
 
         matched_tracks: dict[int, Detection] = {}
         unmatched_track_ids = set(self._tracks.keys())

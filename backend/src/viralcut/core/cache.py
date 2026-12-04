@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from .hashing import hash_dict, hash_text
+from .logging import get_logger
 from .paths import sanitize_name
+
+_logger = get_logger("core.cache")
 
 
 @dataclass(frozen=True)
@@ -85,12 +88,16 @@ class StageCache:
         return self._path_for(key).is_file()
 
     def get(self, key: CacheKey) -> Any | None:
-        """Return the cached artifact for ``key``, or ``None`` if absent."""
+        """Return the cached artifact for ``key``, or ``None`` if absent/corrupt."""
         path = self._path_for(key)
         if not path.is_file():
             return None
-        with open(path, encoding="utf-8") as handle:
-            return json.load(handle)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return json.load(handle)
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+            _logger.warning("Ignoring corrupt/unreadable stage cache %s: %s", path.name, exc)
+            return None
 
     def set(self, key: CacheKey, value: Any) -> Path:
         """Persist ``value`` for ``key`` and return the artifact path."""

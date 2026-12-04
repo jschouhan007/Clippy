@@ -106,13 +106,23 @@ def _write_stereo_wav(path: Path, left: np.ndarray, right: np.ndarray, sample_ra
     interleaved[0::2] = np.clip(left * 32767.0, -32768, 32767).astype(np.int16)
     interleaved[1::2] = np.clip(right * 32767.0, -32768, 32767).astype(np.int16)
 
-    tmp = path.with_suffix(".wav.tmp")
-    with wave.open(str(tmp), "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(interleaved.tobytes())
-    tmp.replace(path)
+    import os
+    import tempfile
+
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.stem}_", suffix=".wav.tmp"
+    )
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with wave.open(str(tmp), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(interleaved.tobytes())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return path
 
 

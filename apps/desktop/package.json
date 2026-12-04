@@ -21,7 +21,37 @@
     "files": [
       "main.js",
       "preload.js",
+      "assets/**/*",
       "README.md"
+    ],
+    "extraResources": [
+      {
+        "from": "../../backend/src",
+        "to": "backend/src"
+      },
+      {
+        "from": "../../backend/.venv",
+        "to": "backend/.venv"
+      },
+      {
+        "from": "../../apps/web/.next",
+        "to": "web/.next"
+      },
+      {
+        "from": "../../apps/web/package.json",
+        "to": "web/package.json"
+      },
+      {
+        "from": "../../apps/web/next.config.mjs",
+        "to": "web/next.config.mjs"
+      },
+      {
+        "from": "../../apps/web/node_modules",
+        "to": "web/node_modules"
+      }
+    ],
+    "asarUnpack": [
+      "assets/**/*"
     ],
     "win": {
       "target": [

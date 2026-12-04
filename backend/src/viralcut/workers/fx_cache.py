@@ -97,6 +97,8 @@ def fx_scene_cache_key(
         "style": resolved_style.value,
         "seed": int(seed),
         "clip_id": clip_id,
+        "width": int(plan_dump.get("width", 1080)),
+        "height": int(plan_dump.get("height", 1920)),
         "plan_hash": _plan_hash(str(plan_dump.get("source_hash", "")), clip_ids),
         "transcript_hash": _transcript_hash(transcript_dump),
     }

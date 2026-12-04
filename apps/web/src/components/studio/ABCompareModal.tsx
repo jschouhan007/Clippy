@@ -75,11 +75,14 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
   const [syncPlaying, setSyncPlaying] = useState(false);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
 
+  const jobId = job?.id;
+  const jobStatus = job?.status;
+
   useEffect(() => {
-    if (!job || (job.status !== "pending" && job.status !== "running")) return;
+    if (!jobId || (jobStatus !== "pending" && jobStatus !== "running")) return;
     const timer = setInterval(async () => {
       try {
-        const updated = await api.getJobStatus(job.id);
+        const updated = await api.getJobStatus(jobId);
         setJob(updated);
         if (updated.status === "done") {
           toast.success("A/B variants rendered and ready to compare!");
@@ -91,7 +94,7 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
       }
     }, 1500);
     return () => clearInterval(timer);
-  }, [job, toast]);
+  }, [jobId, jobStatus, toast]);
 
   const handleLaunch = async () => {
     setLaunching(true);

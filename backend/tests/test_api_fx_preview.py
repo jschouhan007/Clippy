@@ -32,14 +32,28 @@ from viralcut.workers.stage import PipelineContext
 def client(
     tmp_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> TestClient:
-    """A TestClient whose cache/database point at isolated temp dirs."""
+    """An authenticated Admin TestClient whose cache/database point at isolated temp dirs."""
+    from viralcut.core.config import reset_settings_cache
+    from viralcut.core.security import auth_rate_limiter
+
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("VIRALCUT_DATABASE_URL", tmp_db_url)
     monkeypatch.setenv("VIRALCUT_CACHE_DIR", str(cache_dir))
+    monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path / "app"))
+    monkeypatch.setenv("VIRALCUT_ADMIN_EMAIL", "admin@clipcat.ai")
+    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD", "AdminTestPass123!")
+    reset_settings_cache()
+    auth_rate_limiter.reset()
     init_db(tmp_db_url)
     app = create_app()
-    return TestClient(app)
+    tc = TestClient(app)
+    res = tc.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
+    )
+    assert res.status_code == 200
+    return tc
 
 
 def _seed_project(

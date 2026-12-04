@@ -183,6 +183,10 @@ def _resolve_system_fontfile() -> Path | None:
     """Return a system TTF font if available so FFmpeg drawtext avoids fontconfig lookup."""
     for candidate in (
         Path("C:/Windows/Fonts/arialbd.ttf"),
+        Path("C:/Windows/Fonts/segoeuib.ttf"),
+        Path("C:/Windows/Fonts/calibrib.ttf"),
+        Path("C:/Windows/Fonts/impact.ttf"),
+        Path("C:/Windows/Fonts/verdanab.ttf"),
         Path("C:/Windows/Fonts/arial.ttf"),
         Path("C:/Windows/Fonts/segoeui.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -258,10 +262,15 @@ class RenderConfig:
     width: int = DEFAULT_WIDTH
     height: int = DEFAULT_HEIGHT
     fps: float = _DEFAULT_FPS
-    crf: int = 20
-    preset: str = "veryfast"
-    audio_bitrate: str = "128k"
+    crf: int = 17
+    preset: str = "medium"
+    audio_bitrate: str = "192k"
     audio_channels: int = 2
+    video_codec: str = "h264"
+    quality_level: str = "high"
+    prefer_cpu_quality: bool = False
+    preserve_source_fps: bool = True
+    source_is_hdr: bool = False
     thumbnail: bool = True
     thumbnail_offset: float = 1.0
     burn_captions: bool = True
@@ -366,6 +375,12 @@ class ClipRenderRequest:
     framing_mode: str = "single_speaker"
     #: Per-shot layout/crop plans inside this clip (used when shots mix crop & padded layouts).
     shot_plans: list[ShotFramingPlan] | None = None
+    #: Unified manual/AI timeline effects, keyframes, profiles & beat markers.
+    timeline_plan: Any | None = None
+    #: Cache directory for cached procedural overlay assets.
+    cache_dir: Path | None = None
+    #: Stream-copy fast path when source matches target geometry/codec and zero FX/captions are active.
+    lossless_stream_copy: bool = False
 
     @property
     def duration(self) -> float:
@@ -612,7 +627,10 @@ def build_dynamic_crop_filter(
     if not keyframes or len(keyframes) < 2:
         x = keyframes[0].crop_x if keyframes else (crop_width // 2)
         y = keyframes[0].crop_y if keyframes else 0
-        return f"crop={crop_width}:{crop_height}:{x}:{y},scale={target_width}:{target_height},setsar=1"
+        return (
+            f"crop={crop_width}:{crop_height}:{x}:{y},"
+            f"scale={target_width}:{target_height}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1"
+        )
 
     kfs = sorted(keyframes, key=lambda k: k.t)
     kfs = _simplify_keyframes(kfs, max_kfs=max_keyframes)
@@ -630,7 +648,7 @@ def build_dynamic_crop_filter(
 
     return (
         f"crop={crop_width}:{crop_height}:'{safe_x}':{y_arg},"
-        f"scale={target_width}:{target_height},setsar=1"
+        f"scale={target_width}:{target_height}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1"
     )
 
 
@@ -667,8 +685,8 @@ def build_video_filter(
     height = config.height
     if strategy == CropStrategy.PAD:
         base = (
-            f"setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            "setpts=PTS-STARTPTS,"
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={config.pad_colour},"
             "setsar=1"
         )
@@ -686,19 +704,32 @@ def build_video_filter(
             target_width=width,
             target_height=height,
         )
-    elif crop_box is not None and (strategy == CropStrategy.SMART_FACE or crop_box.x > 0):
+    elif crop_box is not None and (
+        strategy in (CropStrategy.SMART_FACE, CropStrategy.CENTER)
+        or crop_box.x > 0
+        or crop_box.y > 0
+    ):
         base = (
             "setpts=PTS-STARTPTS,"
             f"crop={crop_box.width}:{crop_box.height}:{crop_box.x}:{crop_box.y},"
-            f"scale={width}:{height},"
+            f"scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int,"
             "setsar=1"
         )
     else:
         base = (
             "setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,"
             f"crop={width}:{height},"
             "setsar=1"
+        )
+
+    # HDR-to-SDR perceptual tone-mapping when source uses PQ/HLG/BT.2020
+    if getattr(config, "source_is_hdr", False):
+        base = (
+            "zscale=t=linear:npl=100,format=gbrpf32le,"
+            "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p,"
+            + base
         )
 
     for frag in _post_framing_filters(
@@ -758,12 +789,57 @@ def _build_command(
     )
     needs_complex = (
         scene is not None
+        or request.timeline_plan is not None
         or request.tightened
         or wm is not None
         or request.framing_mode in ("blurred_fit", "interview_split", "shot_mixed")
         or has_mixed_shots
         or config.speech_cleanup
     )
+    if (
+        request.lossless_stream_copy
+        and not needs_complex
+        and caption is None
+        and request.hook_overlay is None
+        and not config.punch_in
+        and request.punch_in_config is None
+        and (request.visual_effect in (None, "none"))
+        and (config.visual_effect in (None, "none"))
+    ):
+        copy_dur = (
+            min(request.duration, float(config.max_duration))
+            if config.max_duration is not None
+            else request.duration
+        )
+        return [
+            ffmpeg_path,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            f"{request.in_point:.3f}",
+            "-t",
+            f"{copy_dur:.3f}",
+            "-i",
+            str(request.source_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            "-avoid_negative_ts",
+            "make_zero",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            str(output_path),
+        ]
+
     if not needs_complex:
         video_filter = build_video_filter(
             config,
@@ -800,7 +876,7 @@ def _build_command(
             "0:a:0?",
             "-vf",
             video_filter,
-            *_encode_args(config, with_audio=True),
+            *_encode_args(config, with_audio=request.has_audio),
             "-f",
             "mp4",
             str(output_path),
@@ -835,10 +911,22 @@ def _encode_args(
     on the same stream).
     """
     encoder = detect_hw_encoder()
-    args = [
-        "-r",
-        f"{config.fps:g}",
-        *get_hw_encoder_args(encoder, config.crf, config.preset),
+    args: list[str] = []
+    if config.fps and config.fps > 0 and not getattr(config, "preserve_source_fps", False):
+        args += ["-r", f"{config.fps:g}"]
+    args += get_hw_encoder_args(
+        encoder,
+        config.crf,
+        config.preset,
+        video_codec=getattr(config, "video_codec", "h264"),
+        prefer_cpu_quality=bool(getattr(config, "prefer_cpu_quality", False)),
+    )
+    args += [
+        "-colorspace", "bt709",
+        "-color_trc", "bt709",
+        "-color_primaries", "bt709",
+        "-color_range", "tv",
+        "-metadata:s:v:0", "rotate=0",
     ]
     if with_audio:
         args += [
@@ -872,21 +960,26 @@ def _build_fx_command(
     ffmpeg_path: str,
 ) -> list[str]:
     """Build the ``-filter_complex`` command used by the Phase 3 FX / Watermark / Split path."""
-    resolved_scene: FxScene = scene or FxScene(
+    base_scene = scene or FxScene(
         scene_id=f"{request.clip_id}.fx",
         width=config.width,
         height=config.height,
         duration_e=request.duration,
         duration_f=request.duration,
     )
+    resolved_scene = base_scene.model_copy(
+        update={"width": config.width, "height": config.height}
+    )
+    # Do not apply punch_in/visual_effect inside base_filter because post_filters
+    # already appends _post_framing_filters once in build_ffmpeg_complex.
     base_filter = build_video_filter(
         config,
         request.crop_strategy,
         crop_box=request.crop_box,
         crop_keyframes=request.crop_keyframes,
         caption_path=None,
-        punch_in_config=request.punch_in_config,
-        visual_effect=request.visual_effect,
+        punch_in_config=None,
+        visual_effect=None,
         hook_overlay=None,
     )
     hook_filter = (
@@ -918,19 +1011,22 @@ def _build_fx_command(
         hook_overlay_filter=hook_filter or None,
         framing_mode=request.framing_mode,
         shot_plans=request.shot_plans,
+        timeline_plan=request.timeline_plan,
+        cache_dir=request.cache_dir,
     )
 
-    has_warp = resolved_scene.warp is not None and not resolved_scene.warp.is_identity()
+    has_warp = bool(graph.has_warp) or (resolved_scene.warp is not None and not resolved_scene.warp.is_identity())
     has_tighten = bool(request.keep_ranges or (request.select_expression and request.select_expression.strip() not in {"", "1"}))
+    eff_f_dur = graph.duration_f if graph.duration_f > 0 else resolved_scene.duration_f
     if has_warp:
-        # Warped scenes (e.g. freezes/ramps) can exceed request.duration; give headroom above duration_f
+        # Warped scenes (slow-mo/freezes/ramps/boomerang) can exceed request.duration; cap cleanly above effective F duration
         freeze_pad = 0.06 * len(getattr(resolved_scene.warp, "freezes", []) or ())
-        out_cap = max(request.duration, resolved_scene.duration_f) + freeze_pad + 0.25
+        out_cap = max(request.duration, eff_f_dur) + freeze_pad + 0.35
     elif has_tighten:
         # Tightener concat already ends at kept sum; cap cleanly above trimmed duration
-        out_cap = max(0.25, resolved_scene.duration_f + 0.10)
+        out_cap = max(0.25, eff_f_dur + 0.10)
     else:
-        # Unwarped/untightened complex renders (watermark, split, blurred_fit) end at exact clip duration
+        # Unwarped/untightened complex renders end at exact clip duration
         out_cap = request.duration
     if config.max_duration is not None:
         out_cap = min(out_cap, float(config.max_duration))
@@ -943,11 +1039,11 @@ def _build_fx_command(
         "-ss",
         f"{request.in_point:.3f}",
         "-accurate_seek",
+        "-t",
+        f"{request.duration:.3f}",
         "-i",
         str(request.source_path),
         *graph.extra_inputs,
-        "-t",
-        f"{out_cap:.3f}",
         "-filter_complex",
         graph.filter_complex,
         "-map",
@@ -955,6 +1051,8 @@ def _build_fx_command(
     ]
     if graph.audio_label is not None:
         args += ["-map", f"[{graph.audio_label}]"]
+    if abs(out_cap - request.duration) >= 0.002:
+        args += ["-t", f"{out_cap:.3f}"]
     args += _encode_args(
         config,
         with_audio=graph.audio_label is not None,

@@ -13,11 +13,25 @@ from viralcut.projects.db import get_session_factory, init_db
 
 
 @pytest.fixture()
-def client(tmp_db_url: str, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def client(tmp_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    from viralcut.core.config import reset_settings_cache
+    from viralcut.core.security import auth_rate_limiter
+
     monkeypatch.setenv("VIRALCUT_DATABASE_URL", tmp_db_url)
+    monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path / "app"))
+    monkeypatch.setenv("VIRALCUT_ADMIN_EMAIL", "admin@clipcat.ai")
+    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD", "AdminTestPass123!")
+    reset_settings_cache()
+    auth_rate_limiter.reset()
     init_db(tmp_db_url)
     app = create_app()
-    return TestClient(app)
+    tc = TestClient(app)
+    res = tc.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
+    )
+    assert res.status_code == 200
+    return tc
 
 
 def test_health_check(client: TestClient) -> None:
@@ -119,7 +133,8 @@ def test_batch_render_forwards_options(
     assert response.status_code == 202
     assert response.json()["status"] == "pending"
 
-    # BackgroundTasks run synchronously under TestClient.
+    from viralcut.api.routes.renders import wait_for_render_executor
+    wait_for_render_executor()
     assert captured["punch_in"] is True
     assert captured["tighten_silence"] is True
     assert captured["platform"] == "youtube"
@@ -159,6 +174,8 @@ def test_batch_render_defaults_forwarded(
         json={"clip_ids": ["c1"]},
     )
     assert response.status_code == 202
+    from viralcut.api.routes.renders import wait_for_render_executor
+    wait_for_render_executor()
     assert captured["punch_in"] is False
     assert captured["tighten_silence"] is False
     assert captured["platform"] == "tiktok"

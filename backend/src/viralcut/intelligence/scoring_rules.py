@@ -419,8 +419,8 @@ class RuleScorer:
         elif early_pronouns == 1:
             score -= 0.1
 
-        # Bonus if starts with a proper noun or specific topic introduction
-        if features.starts_sentence and features.hook_hits >= 0:
+        # Bonus if starts with a proper noun/sentence start AND carries at least one hook cue
+        if features.starts_sentence and features.hook_hits >= 1:
             score += 0.1
 
         # Bonus if few overall context pronouns relative to word count
@@ -471,7 +471,7 @@ class RuleScorer:
         sub_scores["combined"] = combined
 
         flags: list[str] = []
-        if not features.starts_sentence or features.hook_hits < 0:
+        if not features.starts_sentence:
             flags.append("weak_opening")
         if not features.ends_sentence:
             flags.append("incomplete_ending")

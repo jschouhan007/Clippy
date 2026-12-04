@@ -14,10 +14,12 @@ Public entry points:
 
 from __future__ import annotations
 
+import secrets
+import threading
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,7 +34,9 @@ from sqlalchemy import (
     Text,
     create_engine,
     delete,
+    func,
     select,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import (
@@ -50,6 +54,13 @@ from viralcut.core.config import get_settings
 def _utcnow() -> datetime:
     """Timezone-aware UTC timestamp for ``created_at`` / ``updated_at``."""
     return datetime.now(UTC)
+
+
+def ensure_utc(dt: datetime | None) -> datetime | None:
+    """Normalize SQLite naive timestamps to UTC-aware datetimes."""
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 class Base(DeclarativeBase):
@@ -74,6 +85,9 @@ class Project(TimestampMixin, Base):
     __tablename__ = "projects"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
     name: Mapped[str] = mapped_column(String(255))
     source_path: Mapped[str] = mapped_column(Text)
     source_hash: Mapped[str | None] = mapped_column(String(128), index=True)
@@ -360,56 +374,385 @@ class PublishRecord(TimestampMixin, Base):
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
+class User(TimestampMixin, Base):
+    """Registered SaaS account (regular subscriber or platform admin)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(255), default="")
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth_provider: Mapped[str] = mapped_column(String(32), default="local")
+    google_sub: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    sessions: Mapped[list[UserSession]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    subscriptions: Mapped[list[UserSubscription]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class UserSession(TimestampMixin, Base):
+    """Server-side revocable login session storing only a SHA-256 token hash."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="sessions")
+
+
+class SubscriptionPlan(TimestampMixin, Base):
+    """Subscription tier configuration editable by Admin."""
+
+    __tablename__ = "subscription_plans"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    tagline: Mapped[str] = mapped_column(String(255), default="")
+    price_monthly_cents: Mapped[int] = mapped_column(Integer, default=1900)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    max_clips_per_month: Mapped[int] = mapped_column(Integer, default=30)
+    max_projects: Mapped[int] = mapped_column(Integer, default=15)
+    max_video_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    features_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class UserSubscription(TimestampMixin, Base):
+    """User subscription ledger enforced server-side before clipping."""
+
+    __tablename__ = "user_subscriptions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    plan_id: Mapped[str] = mapped_column(ForeignKey("subscription_plans.id"), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending_payment", index=True)
+    current_period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    clips_used_this_period: Mapped[int] = mapped_column(Integer, default=0)
+    payment_provider: Mapped[str] = mapped_column(String(32), default="manual")
+    external_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="subscriptions")
+    plan: Mapped[SubscriptionPlan] = relationship()
+
+
+class PromoCode(TimestampMixin, Base):
+    """Admin-issued activation / promo codes granting instant plan access."""
+
+    __tablename__ = "promo_codes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex)
+    code_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    code_hint: Mapped[str] = mapped_column(String(32))
+    plan_id: Mapped[str] = mapped_column(ForeignKey("subscription_plans.id"))
+    duration_days: Mapped[int] = mapped_column(Integer, default=30)
+    max_uses: Mapped[int] = mapped_column(Integer, default=1)
+    uses_count: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LandingClip(TimestampMixin, Base):
+    """Curated showcase clip displayed on the public ClipCat AI landing page."""
+
+    __tablename__ = "landing_clips"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: uuid.uuid4().hex)
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    category: Mapped[str] = mapped_column(String(64), default="Viral Shorts")
+    source_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    video_path: Mapped[str] = mapped_column(Text)
+    thumbnail_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    aspect_ratio: Mapped[str] = mapped_column(String(16), default="9:16")
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    views_label: Mapped[str] = mapped_column(String(64), default="Featured")
+    is_featured: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_published: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class AdminAllowlistEmail(TimestampMixin, Base):
+    """Persistent Google / Admin email allowlist enforced across restarts."""
+
+    __tablename__ = "admin_allowlist_emails"
+
+    email: Mapped[str] = mapped_column(String(255), primary_key=True)
+    is_protected: Mapped[bool] = mapped_column(Boolean, default=False)
+    notes: Mapped[str] = mapped_column(String(255), default="")
+    added_by: Mapped[str] = mapped_column(String(255), default="system")
+
+
+CORE_PROTECTED_ADMIN_EMAILS: tuple[str, ...] = (
+    "casuallyjsc@gmail.com",
+    "jscofficially@gmail.com",
+)
+
+
 # ---------------------------------------------------------------------------
 # Engine / session management
 # ---------------------------------------------------------------------------
 _engine: Engine | None = None
 _SessionFactory: sessionmaker[Session] | None = None
+_ENGINES_BY_URL: dict[str, tuple[Engine, sessionmaker[Session]]] = {}
+_ENGINE_CACHE_LOCK = threading.Lock()
 
 
 def get_engine(database_url: str | None = None, *, create: bool = True) -> Engine:
-    """Return (and memoise) the SQLAlchemy engine.
-
-    Defaults to the settings-provided SQLite URL. For file-based SQLite the
-    parent directory is created when ``create`` is true.
-    """
+    """Return (and memoise) the SQLAlchemy engine keyed by resolved URL."""
     global _engine, _SessionFactory
 
     if _engine is not None and database_url is None:
         return _engine
 
     url = database_url or get_settings().resolved_database_url()
+    with _ENGINE_CACHE_LOCK:
+        if url in _ENGINES_BY_URL:
+            eng, factory = _ENGINES_BY_URL[url]
+            if database_url is None:
+                _engine = eng
+                _SessionFactory = factory
+            return eng
 
-    if url.startswith("sqlite:///") and ":memory:" not in url:
-        db_path = Path(url.removeprefix("sqlite:///"))
-        if create:
-            db_path.parent.mkdir(parents=True, exist_ok=True)
+        if url.startswith("sqlite:///") and ":memory:" not in url:
+            db_path = Path(url.removeprefix("sqlite:///"))
+            if create:
+                db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    engine = create_engine(url, future=True, connect_args=connect_args)
-
-    if database_url is None:
-        _engine = engine
-        _SessionFactory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
-    return engine
+        connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+        engine = create_engine(url, future=True, connect_args=connect_args)
+        factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+        _ENGINES_BY_URL[url] = (engine, factory)
+        if database_url is None:
+            _engine = engine
+            _SessionFactory = factory
+        return engine
 
 
 def get_session_factory(database_url: str | None = None) -> sessionmaker[Session]:
     """Return the memoised session factory, creating it if needed."""
     global _SessionFactory
-    if _SessionFactory is None or database_url is not None:
-        engine = get_engine(database_url)
-        factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
-        if database_url is None:
-            _SessionFactory = factory
-        return factory
-    return _SessionFactory
+    url = database_url or get_settings().resolved_database_url()
+    if database_url is None and _SessionFactory is not None:
+        return _SessionFactory
+    with _ENGINE_CACHE_LOCK:
+        if url in _ENGINES_BY_URL:
+            _eng, factory = _ENGINES_BY_URL[url]
+            if database_url is None:
+                _SessionFactory = factory
+            return factory
+    get_engine(url)
+    with _ENGINE_CACHE_LOCK:
+        return _ENGINES_BY_URL[url][1]
+
+
+DEFAULT_SUBSCRIPTION_PLANS: list[dict[str, Any]] = [
+    {
+        "id": "starter",
+        "name": "Creator Starter",
+        "tagline": "For solo creators launching weekly Shorts & Reels.",
+        "price_monthly_cents": 1900,
+        "currency": "USD",
+        "max_clips_per_month": 30,
+        "max_projects": 15,
+        "max_video_minutes": 45,
+        "features_json": [
+            "30 AI-cut viral clips / month",
+            "Active-speaker 9:16 face tracking",
+            "19 kinetic caption styles + custom size",
+            "YouTube URL & local video upload",
+        ],
+        "is_active": True,
+        "sort_order": 1,
+    },
+    {
+        "id": "pro",
+        "name": "Pro Studio",
+        "tagline": "Built for high-output channels, podcasters & growth teams.",
+        "price_monthly_cents": 3900,
+        "currency": "USD",
+        "max_clips_per_month": 150,
+        "max_projects": 100,
+        "max_video_minutes": 180,
+        "features_json": [
+            "150 AI-cut viral clips / month",
+            "Split-screen interview & blurred-fit modes",
+            "A/B variant testing & strict <60s cap",
+            "Custom brand kit, watermark & translation",
+        ],
+        "is_active": True,
+        "sort_order": 2,
+    },
+    {
+        "id": "agency",
+        "name": "Agency Unlimited",
+        "tagline": "Unlimited clipping power for studios and multi-brand teams.",
+        "price_monthly_cents": 7900,
+        "currency": "USD",
+        "max_clips_per_month": -1,
+        "max_projects": -1,
+        "max_video_minutes": 360,
+        "features_json": [
+            "Unlimited AI clips & concurrent renders",
+            "Unlimited source projects & batch URLs",
+            "AI viral metadata & script coach included",
+            "Priority GPU hardware acceleration",
+        ],
+        "is_active": True,
+        "sort_order": 3,
+    },
+]
+
+DEFAULT_SITE_SETTINGS: dict[str, Any] = {
+    "hero_badge": "Autonomous AI Video Clipping SaaS",
+    "hero_title": "Turn Long Videos Into Viral Shorts in Minutes.",
+    "hero_subtitle": (
+        "ClipCat AI finds your highest-retention moments, tracks every speaker smoothly, "
+        "burns trending kinetic captions, and exports platform-ready 9:16 Reels, Shorts, and TikToks."
+    ),
+    "cta_primary_text": "Start Creating Clips",
+    "allow_signups": True,
+    "maintenance_mode": False,
+    "payment_instructions": (
+        "Choose a plan to submit an upgrade request, redeem an activation code, or complete Stripe checkout when enabled."
+    ),
+    "support_email": "support@clipcat.ai",
+}
+
+SITE_SETTINGS_PREF_KEY = "site_settings"
+
+
+def _migrate_sqlite_schema(target: Engine) -> None:
+    """Apply safe additive column migrations on existing SQLite databases."""
+    if not str(target.url).startswith("sqlite"):
+        return
+    with target.begin() as conn:
+        cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(projects)")).fetchall()
+        }
+        if cols and "user_id" not in cols:
+            conn.execute(text("ALTER TABLE projects ADD COLUMN user_id VARCHAR(64)"))
+
+
+def seed_defaults_and_admin(target: Engine) -> None:
+    """Seed subscription plans, landing site config, and bootstrap admin account."""
+    from viralcut.core.security import hash_password
+
+    settings = get_settings()
+    factory = sessionmaker(bind=target, expire_on_commit=False, future=True)
+    with factory() as session:
+        # 1. Seed default subscription plans if none exist
+        existing_plans = {p.id for p in session.scalars(select(SubscriptionPlan)).all()}
+        for plan_data in DEFAULT_SUBSCRIPTION_PLANS:
+            if plan_data["id"] not in existing_plans:
+                session.add(SubscriptionPlan(**plan_data))
+
+        # 2. Seed site settings if missing
+        site_pref = session.scalars(
+            select(UserPreference).where(UserPreference.key == SITE_SETTINGS_PREF_KEY)
+        ).first()
+        if site_pref is None:
+            session.add(
+                UserPreference(key=SITE_SETTINGS_PREF_KEY, value_json=dict(DEFAULT_SITE_SETTINGS))
+            )
+
+        # 3. Bootstrap / sync Admin account
+        admin_email = (settings.admin_email or "admin@clipcat.ai").strip().lower()
+        admin_row = session.scalars(
+            select(User).where(User.email == admin_email)
+        ).first()
+        any_admin = session.scalars(select(User).where(User.is_admin.is_(True))).first()
+
+        configured_pw = (settings.admin_password or "").strip()
+        if admin_row is None and any_admin is None:
+            raw_pw = configured_pw
+            generated_bootstrap = False
+            if not raw_pw:
+                raw_pw = secrets.token_urlsafe(16)
+                generated_bootstrap = True
+            admin_row = User(
+                email=admin_email,
+                full_name=(settings.admin_name or "ClipCat Admin").strip(),
+                password_hash=hash_password(raw_pw),
+                auth_provider="local",
+                is_admin=True,
+                is_active=True,
+            )
+            session.add(admin_row)
+            session.flush()
+            if generated_bootstrap:
+                try:
+                    cred_path = settings.resolved_app_data_dir() / "admin_credentials.txt"
+                    cred_path.parent.mkdir(parents=True, exist_ok=True)
+                    cred_path.write_text(
+                        f"ClipCat AI Bootstrap Admin Credentials\nEmail: {admin_email}\nPassword: {raw_pw}\n"
+                        "Change or configure VIRALCUT_ADMIN_PASSWORD in .env immediately.\n",
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
+        elif admin_row is not None:
+            admin_row.is_admin = True
+            admin_row.is_active = True
+            should_reset_pw = bool(
+                configured_pw
+                and (
+                    not admin_row.password_hash
+                    or getattr(settings, "admin_password_reset", False)
+                )
+            )
+            if should_reset_pw:
+                admin_row.password_hash = hash_password(configured_pw)
+                if admin_row.auth_provider == "google":
+                    admin_row.auth_provider = "both"
+        elif configured_pw and any_admin is not None:
+            if not any_admin.password_hash or getattr(settings, "admin_password_reset", False):
+                any_admin.email = admin_email
+                any_admin.password_hash = hash_password(configured_pw)
+                any_admin.is_active = True
+
+        # 4. Seed & lock persistent core Google Admin accounts + allowlist
+        ensure_admin_allowlist_seeded(session, settings)
+
+        # Assign any legacy orphaned projects to admin so ownership is always deterministic
+        owner = admin_row or any_admin
+        if owner is not None:
+            orphans = session.scalars(
+                select(Project).where(Project.user_id.is_(None))
+            ).all()
+            for proj in orphans:
+                proj.user_id = owner.id
+
+        session.commit()
 
 
 def init_db(database_url: str | None = None, *, engine: Engine | None = None) -> Engine:
-    """Create the database file and all tables. Idempotent."""
+    """Create the database file, migrate schema, seed defaults, and ensure admin."""
     target = engine or get_engine(database_url)
     Base.metadata.create_all(target)
+    _migrate_sqlite_schema(target)
+    seed_defaults_and_admin(target)
     return target
 
 
@@ -431,12 +774,20 @@ def session_scope(database_url: str | None = None) -> Iterator[Session]:
 
 
 def reset_engine() -> None:
-    """Dispose the memoised engine (primarily for tests)."""
+    """Dispose every memoised engine (primarily for tests)."""
     global _engine, _SessionFactory
-    if _engine is not None:
-        _engine.dispose()
-    _engine = None
-    _SessionFactory = None
+    with _ENGINE_CACHE_LOCK:
+        disposed: set[Engine] = set()
+        if _engine is not None:
+            _engine.dispose()
+            disposed.add(_engine)
+        for eng, _ in _ENGINES_BY_URL.values():
+            if eng not in disposed:
+                eng.dispose()
+                disposed.add(eng)
+        _ENGINES_BY_URL.clear()
+        _engine = None
+        _SessionFactory = None
 
 
 # ---------------------------------------------------------------------------
@@ -455,6 +806,7 @@ def create_project(
     *,
     name: str,
     source_path: str,
+    user_id: str | None = None,
     source_hash: str | None = None,
     duration: float | None = None,
     width: int | None = None,
@@ -466,6 +818,7 @@ def create_project(
 ) -> Project:
     """Insert and return a new :class:`Project`."""
     project = Project(
+        user_id=user_id,
         name=name,
         source_path=source_path,
         source_hash=source_hash,
@@ -502,9 +855,12 @@ def get_project_by_source_hash(session: Session, source_hash: str) -> Project | 
     return session.scalars(stmt).first()
 
 
-def list_projects(session: Session) -> Sequence[Project]:
-    """Return all projects ordered by creation time descending."""
-    return session.scalars(select(Project).order_by(Project.created_at.desc())).all()
+def list_projects(session: Session, *, user_id: str | None = None) -> Sequence[Project]:
+    """Return projects ordered by creation time descending, optionally scoped to ``user_id``."""
+    stmt = select(Project)
+    if user_id is not None:
+        stmt = stmt.where(Project.user_id == user_id)
+    return session.scalars(stmt.order_by(Project.created_at.desc())).all()
 
 
 def delete_project(session: Session, project_id: str) -> bool:
@@ -651,7 +1007,9 @@ def save_candidates(session: Session, project_id: str, candidates: Sequence[Any]
             select(CandidateClip.id).where(CandidateClip.id == cid).limit(1)
         )
         if existing_other is not None:
-            cid = f"cand-{project_id[:8]}-{cid.removeprefix('cand-')}"
+            from viralcut.core.hashing import short_hash
+
+            cid = f"cand-{short_hash(project_id, length=8)}-{cid.removeprefix('cand-')}"
             if cid in seen_ids:
                 continue
 
@@ -817,8 +1175,15 @@ def list_jobs(
 
 def count_jobs_by_state(session: Session, state: str) -> int:
     """Return how many jobs are currently in ``state`` (admission control)."""
-    rows = session.scalars(select(JobQueue.id).where(JobQueue.state == state)).all()
-    return len(rows)
+    return int(
+        session.scalar(
+            select(func.count()).select_from(JobQueue).where(JobQueue.state == state)
+        )
+        or 0
+    )
+
+
+_UNSET = object()
 
 
 def update_job(
@@ -828,9 +1193,9 @@ def update_job(
     state: str | None = None,
     attempts: int | None = None,
     next_run_at: datetime | None = None,
-    last_error: str | None = None,
-    locked_at: datetime | None = None,
-    worker_id: str | None = None,
+    last_error: str | None | object = _UNSET,
+    locked_at: datetime | None | object = _UNSET,
+    worker_id: str | None | object = _UNSET,
 ) -> JobQueue | None:
     """Update a queued job in place; returns the updated job or ``None``."""
     job = session.get(JobQueue, job_id)
@@ -842,12 +1207,12 @@ def update_job(
         job.attempts = attempts
     if next_run_at is not None:
         job.next_run_at = next_run_at
-    if last_error is not None:
-        job.last_error = last_error
-    if locked_at is not None:
-        job.locked_at = locked_at
-    if worker_id is not None:
-        job.worker_id = worker_id
+    if last_error is not _UNSET:
+        job.last_error = cast(str | None, last_error)
+    if locked_at is not _UNSET:
+        job.locked_at = cast(datetime | None, locked_at)
+    if worker_id is not _UNSET:
+        job.worker_id = cast(str | None, worker_id)
     session.flush()
     return job
 
@@ -960,18 +1325,22 @@ def record_clip_analytics(
 
 
 def list_clip_analytics(
-    session: Session, *, project_id: str | None = None
+    session: Session, *, project_id: str | None = None, user_id: str | None = None
 ) -> Sequence[ClipAnalytics]:
-    """List recorded analytics entries newest first."""
+    """List recorded analytics entries newest first, optionally scoped by project or owner."""
     stmt = select(ClipAnalytics)
+    if user_id is not None:
+        stmt = stmt.join(Project, ClipAnalytics.project_id == Project.id).where(
+            Project.user_id == user_id
+        )
     if project_id:
         stmt = stmt.where(ClipAnalytics.project_id == project_id)
     return session.scalars(stmt.order_by(ClipAnalytics.created_at.desc())).all()
 
 
-def get_analytics_summary(session: Session) -> dict[str, Any]:
+def get_analytics_summary(session: Session, *, user_id: str | None = None) -> dict[str, Any]:
     """Aggregate clip performance & derive ranking feedback signals."""
-    rows = list_clip_analytics(session)
+    rows = list_clip_analytics(session, user_id=user_id)
     if not rows:
         return {
             "total_records": 0,
@@ -1078,60 +1447,449 @@ def create_publish_record(
 
 
 def list_publish_records(
-    session: Session, *, project_id: str | None = None
+    session: Session, *, project_id: str | None = None, user_id: str | None = None
 ) -> Sequence[PublishRecord]:
-    """List publish records newest first."""
+    """List publish records newest first, optionally filtered by project or project owner."""
     stmt = select(PublishRecord)
+    if user_id is not None:
+        stmt = stmt.join(Project, PublishRecord.project_id == Project.id).where(
+            Project.user_id == user_id
+        )
     if project_id:
         stmt = stmt.where(PublishRecord.project_id == project_id)
     return session.scalars(stmt.order_by(PublishRecord.created_at.desc())).all()
 
 
+# ---------------------------------------------------------------------------
+# User, Session, Subscription, Promo & Landing Showcase helpers
+# ---------------------------------------------------------------------------
+def get_user(session: Session, user_id: str) -> User | None:
+    return session.get(User, user_id)
+
+
+def get_user_by_email(session: Session, email: str) -> User | None:
+    return session.scalars(
+        select(User).where(User.email == email.strip().lower())
+    ).first()
+
+
+def get_user_by_google_sub(session: Session, sub: str) -> User | None:
+    return session.scalars(select(User).where(User.google_sub == sub)).first()
+
+
+def create_user(
+    session: Session,
+    *,
+    email: str,
+    full_name: str = "",
+    password_hash: str | None = None,
+    auth_provider: str = "local",
+    google_sub: str | None = None,
+    avatar_url: str | None = None,
+    is_admin: bool = False,
+    is_active: bool = True,
+) -> User:
+    user = User(
+        email=email.strip().lower(),
+        full_name=full_name.strip(),
+        password_hash=password_hash,
+        auth_provider=auth_provider,
+        google_sub=google_sub,
+        avatar_url=avatar_url,
+        is_admin=is_admin,
+        is_active=is_active,
+        last_login_at=_utcnow(),
+    )
+    session.add(user)
+    session.flush()
+    return user
+
+
+def create_user_session(
+    session: Session,
+    *,
+    user_id: str,
+    token_hash: str,
+    ttl_hours: int = 168,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> UserSession:
+    row = UserSession(
+        user_id=user_id,
+        token_hash=token_hash,
+        expires_at=_utcnow() + timedelta(hours=max(1, ttl_hours)),
+        ip_address=(ip_address or "")[:64] or None,
+        user_agent=(user_agent or "")[:255] or None,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def get_active_session(session: Session, token_hash: str) -> UserSession | None:
+    row = session.scalars(
+        select(UserSession).where(UserSession.token_hash == token_hash)
+    ).first()
+    if row is None or row.revoked_at is not None:
+        return None
+    exp = ensure_utc(row.expires_at)
+    if exp is not None and exp <= _utcnow():
+        return None
+    return row
+
+
+def revoke_session(session: Session, token_hash: str) -> None:
+    row = session.scalars(
+        select(UserSession).where(UserSession.token_hash == token_hash)
+    ).first()
+    if row is not None and row.revoked_at is None:
+        row.revoked_at = _utcnow()
+
+
+def revoke_all_user_sessions(session: Session, user_id: str) -> None:
+    rows = session.scalars(
+        select(UserSession).where(
+            UserSession.user_id == user_id, UserSession.revoked_at.is_(None)
+        )
+    ).all()
+    now = _utcnow()
+    for row in rows:
+        row.revoked_at = now
+
+
+def list_subscription_plans(
+    session: Session, *, active_only: bool = True
+) -> Sequence[SubscriptionPlan]:
+    stmt = select(SubscriptionPlan)
+    if active_only:
+        stmt = stmt.where(SubscriptionPlan.is_active.is_(True))
+    return session.scalars(stmt.order_by(SubscriptionPlan.sort_order.asc())).all()
+
+
+def get_active_subscription(session: Session, user_id: str) -> UserSubscription | None:
+    now = _utcnow()
+    subs = session.scalars(
+        select(UserSubscription)
+        .where(
+            UserSubscription.user_id == user_id,
+            UserSubscription.status == "active",
+        )
+        .order_by(UserSubscription.created_at.desc())
+    ).all()
+    for sub in subs:
+        end = ensure_utc(sub.current_period_end)
+        if end is None or end > now:
+            return sub
+        sub.status = "expired"
+    return None
+
+
+def get_latest_subscription(session: Session, user_id: str) -> UserSubscription | None:
+    return session.scalars(
+        select(UserSubscription)
+        .where(UserSubscription.user_id == user_id)
+        .order_by(UserSubscription.created_at.desc())
+    ).first()
+
+
+def activate_user_subscription(
+    session: Session,
+    *,
+    user_id: str,
+    plan_id: str,
+    duration_days: int = 30,
+    payment_provider: str = "admin_grant",
+    external_ref: str | None = None,
+    notes: str | None = None,
+) -> UserSubscription:
+    now = _utcnow()
+    # Mark older active/pending rows superseded
+    old_rows = session.scalars(
+        select(UserSubscription).where(
+            UserSubscription.user_id == user_id,
+            UserSubscription.status.in_(["active", "pending_payment"]),
+        )
+    ).all()
+    for row in old_rows:
+        row.status = "cancelled"
+
+    sub = UserSubscription(
+        user_id=user_id,
+        plan_id=plan_id,
+        status="active",
+        current_period_start=now,
+        current_period_end=now + timedelta(days=max(1, duration_days)),
+        clips_used_this_period=0,
+        payment_provider=payment_provider,
+        external_ref=external_ref,
+        notes=notes,
+    )
+    session.add(sub)
+    session.flush()
+    return sub
+
+
+def increment_subscription_clip_usage(
+    session: Session, user_id: str, delta: int = 1
+) -> None:
+    sub = get_active_subscription(session, user_id)
+    if sub is not None and delta > 0:
+        sub.clips_used_this_period = int(sub.clips_used_this_period or 0) + int(delta)
+
+
+def get_site_settings(session: Session) -> dict[str, Any]:
+    saved = get_user_preference(session, SITE_SETTINGS_PREF_KEY) or {}
+    merged = dict(DEFAULT_SITE_SETTINGS)
+    merged.update(saved)
+    return merged
+
+
+def save_site_settings(session: Session, updates: dict[str, Any]) -> dict[str, Any]:
+    current = get_site_settings(session)
+    current.update({k: v for k, v in updates.items() if v is not None})
+    save_user_preference(session, SITE_SETTINGS_PREF_KEY, current)
+    session.flush()
+    return current
+
+
+def list_landing_clips(
+    session: Session, *, published_only: bool = True
+) -> Sequence[LandingClip]:
+    stmt = select(LandingClip)
+    if published_only:
+        stmt = stmt.where(LandingClip.is_published.is_(True))
+    return session.scalars(
+        stmt.order_by(LandingClip.sort_order.asc(), LandingClip.created_at.desc())
+    ).all()
+
+
+def _parse_csv_emails(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    out: list[str] = []
+    for part in raw.split(","):
+        cleaned = part.strip().lower()
+        if cleaned and "@" in cleaned and cleaned not in out:
+            out.append(cleaned)
+    return out
+
+
+def is_protected_admin_email(email: str, settings: Any | None = None) -> bool:
+    """Return True for immutable core owner admin accounts that cannot be deleted."""
+    norm = email.strip().lower()
+    if norm in CORE_PROTECTED_ADMIN_EMAILS:
+        return True
+    cfg = settings or get_settings()
+    primary = (getattr(cfg, "admin_email", "") or "").strip().lower()
+    return bool(primary and norm == primary)
+
+
+def is_email_admin_allowlisted(
+    session: Session, email: str, settings: Any | None = None
+) -> bool:
+    """Return True if ``email`` is permitted to sign in as a persistent Admin."""
+    norm = email.strip().lower()
+    if not norm:
+        return False
+    if is_protected_admin_email(norm, settings):
+        return True
+    cfg = settings or get_settings()
+    if norm in _parse_csv_emails(getattr(cfg, "admin_google_emails", None)):
+        return True
+    row = session.get(AdminAllowlistEmail, norm)
+    return row is not None
+
+
+def list_admin_allowlist_emails(session: Session) -> Sequence[AdminAllowlistEmail]:
+    """List persistent admin allowlist rows, protected owners first."""
+    return session.scalars(
+        select(AdminAllowlistEmail).order_by(
+            AdminAllowlistEmail.is_protected.desc(),
+            AdminAllowlistEmail.created_at.asc(),
+        )
+    ).all()
+
+
+def add_admin_allowlist_email(
+    session: Session,
+    email: str,
+    *,
+    added_by: str = "admin",
+    notes: str = "",
+    is_protected: bool = False,
+) -> AdminAllowlistEmail:
+    """Persistently allowlist ``email`` for Google Admin access."""
+    norm = email.strip().lower()
+    row = session.get(AdminAllowlistEmail, norm)
+    if row is None:
+        row = AdminAllowlistEmail(
+            email=norm,
+            is_protected=is_protected,
+            notes=notes.strip(),
+            added_by=added_by.strip().lower() or "admin",
+        )
+        session.add(row)
+    else:
+        if is_protected:
+            row.is_protected = True
+        if notes.strip():
+            row.notes = notes.strip()
+    session.flush()
+    return row
+
+
+def remove_admin_allowlist_email(
+    session: Session, email: str, settings: Any | None = None
+) -> bool:
+    """Delete a non-protected entry from ``admin_allowlist_emails``."""
+    norm = email.strip().lower()
+    if is_protected_admin_email(norm, settings):
+        raise ValueError("Protected owner admin accounts cannot be removed.")
+    row = session.get(AdminAllowlistEmail, norm)
+    if row is None:
+        return False
+    if row.is_protected:
+        raise ValueError("Protected owner admin accounts cannot be removed.")
+    session.delete(row)
+    session.flush()
+    return True
+
+
+def ensure_admin_allowlist_seeded(session: Session, settings: Any | None = None) -> None:
+    """Guarantee core owner Gmail admins and allowlisted admins persist forever."""
+    cfg = settings or get_settings()
+    core_set = set(CORE_PROTECTED_ADMIN_EMAILS)
+    primary = (getattr(cfg, "admin_email", "") or "").strip().lower()
+    if primary:
+        core_set.add(primary)
+    extra_env = _parse_csv_emails(getattr(cfg, "admin_google_emails", None))
+
+    # 1. Seed protected core owner emails & pre-provision passwordless Google User rows
+    for email in sorted(core_set):
+        add_admin_allowlist_email(
+            session,
+            email,
+            added_by="system",
+            notes="Permanent Owner Admin",
+            is_protected=True,
+        )
+
+    for email in extra_env:
+        add_admin_allowlist_email(
+            session,
+            email,
+            added_by="system",
+            notes="Configured Admin Google Account",
+            is_protected=email in CORE_PROTECTED_ADMIN_EMAILS,
+        )
+
+    for core_google_email in CORE_PROTECTED_ADMIN_EMAILS:
+        user = get_user_by_email(session, core_google_email)
+        if user is None:
+            session.add(
+                User(
+                    email=core_google_email,
+                    full_name="ClipCat Owner Admin",
+                    password_hash=None,
+                    auth_provider="google",
+                    is_admin=True,
+                    is_active=True,
+                )
+            )
+            session.flush()
+        else:
+            user.is_admin = True
+            user.is_active = True
+
+    # 2. Enforce persistence across every allowlisted email that already has a User row
+    for row in list_admin_allowlist_emails(session):
+        user = get_user_by_email(session, row.email)
+        if user is not None:
+            user.is_admin = True
+            user.is_active = True
+
+
 __all__ = [
+    "AdminAllowlistEmail",
     "Base",
+    "CORE_PROTECTED_ADMIN_EMAILS",
     "CandidateClip",
     "ClipAnalytics",
+    "DEFAULT_SITE_SETTINGS",
+    "DEFAULT_SUBSCRIPTION_PLANS",
+    "DeadLetter",
     "EditPlanRecord",
+    "JobQueue",
+    "LandingClip",
     "Project",
+    "PromoCode",
     "PublishRecord",
     "RenderJob",
+    "SITE_SETTINGS_PREF_KEY",
     "Scene",
     "Speaker",
     "StageStatus",
     "StylePack",
+    "SubscriptionPlan",
     "TranscriptSegment",
+    "User",
     "UserPreference",
+    "UserSession",
+    "UserSubscription",
+    "activate_user_subscription",
+    "add_admin_allowlist_email",
     "count_jobs_by_state",
     "create_dead_letter",
     "create_job",
     "create_project",
     "create_publish_record",
     "create_render_job",
+    "create_user",
+    "create_user_session",
     "delete_job",
     "delete_project",
+    "ensure_admin_allowlist_seeded",
+    "ensure_utc",
+    "get_active_session",
+    "get_active_subscription",
     "get_analytics_summary",
     "get_candidates",
     "get_engine",
     "get_job",
     "get_job_by_dedupe",
     "get_latest_edit_plan",
+    "get_latest_subscription",
     "get_project",
     "get_project_by_source_hash",
     "get_project_ingest",
     "get_render_job",
     "get_session_factory",
+    "get_site_settings",
+    "get_user",
+    "get_user_by_email",
+    "get_user_by_google_sub",
     "get_user_preference",
+    "increment_subscription_clip_usage",
     "init_db",
+    "is_email_admin_allowlisted",
+    "is_protected_admin_email",
+    "list_admin_allowlist_emails",
     "list_clip_analytics",
     "list_dead_letters",
     "list_jobs",
+    "list_landing_clips",
     "list_projects",
     "list_publish_records",
+    "list_subscription_plans",
     "record_clip_analytics",
+    "remove_admin_allowlist_email",
     "reset_engine",
+    "revoke_all_user_sessions",
+    "revoke_session",
     "save_candidates",
     "save_edit_plan",
     "save_scenes",
+    "save_site_settings",
     "save_transcript",
     "save_user_preference",
     "session_scope",

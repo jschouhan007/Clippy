@@ -8,8 +8,9 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { PresetModal } from "@/components/studio/PresetModal";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { AuthGuard } from "@/components/auth/AuthGuard";
 
-export default function PresetsPage() {
+function PresetsContent() {
   const { toast } = useStudio();
   const [presets, setPresets] = useState<Record<string, StylePreset>>({});
   const [loading, setLoading] = useState(true);
@@ -203,5 +204,13 @@ export default function PresetsPage() {
         />
       )}
     </div>
+  );
+}
+
+export default function PresetsPage() {
+  return (
+    <AuthGuard requireSubscription>
+      <PresetsContent />
+    </AuthGuard>
   );
 }

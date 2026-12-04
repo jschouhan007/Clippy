@@ -257,7 +257,13 @@ def generate_candidates(
             snapped_end = min(snapped_end, media_duration)
             if snapped_start >= snapped_end:
                 snapped_start = max(0.0, snapped_end - resolved.absolute_min_duration)
-        if (snapped_end - snapped_start) >= HARD_MAX_DURATION:
+        effective_max = min(resolved.resolved_max(), HARD_MAX_DURATION)
+        if (
+            (snapped_end - snapped_start) > effective_max
+            and (snapped_end - snapped_start) <= effective_max + 1.0
+        ):
+            snapped_end = round(snapped_start + effective_max, 3)
+        if (snapped_end - snapped_start) > effective_max + 0.001:
             continue
         text = " ".join(words[i].text for i in range(snap_first, snap_last + 1))
         windows.append(

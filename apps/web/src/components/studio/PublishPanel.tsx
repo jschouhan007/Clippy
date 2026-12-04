@@ -60,6 +60,7 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
   const { toast } = useStudio();
   const [accounts, setAccounts] = useState<AccountMap>({});
   const [history, setHistory] = useState<PublishRecord[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [editingPlatform, setEditingPlatform] = useState<string | null>(null);
   const [accountLabel, setAccountLabel] = useState("");
   const [accessToken, setAccessToken] = useState("");
@@ -79,14 +80,17 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
 
   const loadData = async () => {
     try {
+      setLoadError(null);
       const [acc, hist] = await Promise.all([
         api.getPublishAccounts(),
         api.getPublishHistory(projectId),
       ]);
       setAccounts(acc);
       setHistory(hist);
-    } catch {
-      // non-fatal
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load publish accounts and history";
+      setLoadError(msg);
+      toast.error(msg);
     }
   };
 
@@ -221,6 +225,14 @@ export const PublishPanel: React.FC<PublishPanelProps> = ({
       </Card>
 
       {/* Connected Accounts Grid */}
+      {loadError && (
+        <div className="rounded-lg border border-cf-error/40 bg-cf-error/10 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-cf-error">
+          <span>{loadError}</span>
+          <Button size="sm" variant="secondary" onClick={loadData}>
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {PLATFORMS.map((p) => {
           const acc = accounts[p.id];

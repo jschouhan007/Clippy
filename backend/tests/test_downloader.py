@@ -148,16 +148,22 @@ def test_download_video_success_mocked(tmp_path: Path) -> None:
     assert result.file_path == fake_video
 
 
-def test_api_create_project_from_url_validation_error() -> None:
-    client = TestClient(app)
-    response = client.post("/api/v1/projects/from-url", json={"url": "not-valid"})
-    assert response.status_code == 400
-    assert "Invalid video URL" in response.json()["detail"]
+def _authenticated_test_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> TestClient:
+    """Build an isolated, admin-authenticated TestClient over tmp_path."""
+    from viralcut.core.config import reset_settings_cache
+    from viralcut.core.security import auth_rate_limiter
 
-
-def test_api_create_project_from_url_success(tmp_path: Path) -> None:
     db_path = tmp_path / "test.db"
     db_url = f"sqlite:///{db_path.as_posix()}"
+    monkeypatch.setenv("VIRALCUT_DATABASE_URL", db_url)
+    monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("VIRALCUT_PROJECTS_DIR", str(tmp_path / "projects"))
+    monkeypatch.setenv("VIRALCUT_ADMIN_EMAIL", "admin@clipcat.ai")
+    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD", "AdminTestPass123!")
+    reset_settings_cache()
+    auth_rate_limiter.reset()
     init_db(db_url)
     session_factory = get_session_factory(db_url)
 
@@ -165,6 +171,8 @@ def test_api_create_project_from_url_success(tmp_path: Path) -> None:
         app_data_dir=tmp_path / "data",
         projects_dir=tmp_path / "projects",
         database_url=db_url,
+        admin_email="admin@clipcat.ai",
+        admin_password="AdminTestPass123!",
     )
 
     def _override_get_db():
@@ -176,7 +184,30 @@ def test_api_create_project_from_url_success(tmp_path: Path) -> None:
 
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_current_settings] = lambda: test_settings
+    client = TestClient(app)
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
+    )
+    assert login_res.status_code == 200
+    return client
 
+
+def test_api_create_project_from_url_validation_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    try:
+        client = _authenticated_test_client(tmp_path, monkeypatch)
+        response = client.post("/api/v1/projects/from-url", json={"url": "not-valid"})
+        assert response.status_code == 400
+        assert "Invalid video URL" in response.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_api_create_project_from_url_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fake_file = tmp_path / "source_xyz789.mp4"
     fake_file.write_bytes(b"mock video content")
 
@@ -199,7 +230,7 @@ def test_api_create_project_from_url_success(tmp_path: Path) -> None:
     )
 
     try:
-        client = TestClient(app)
+        client = _authenticated_test_client(tmp_path, monkeypatch)
         with patch("viralcut.api.routes.projects.download_video", return_value=fake_downloaded):
             with patch("viralcut.api.routes.projects.probe_media", return_value=fake_media):
                 res = client.post(

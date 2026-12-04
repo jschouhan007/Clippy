@@ -27,14 +27,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from viralcut.core.logging import get_logger
 from viralcut.fx.clocks import e_to_f
-from viralcut.fx.contracts import WarpPlan
+from viralcut.fx.contracts import RateSegment, WarpPlan
+
+_logger = get_logger("fx.warp")
 
 __all__ = [
     "WARP_VERSION",
     "WarpSegment",
     "build_audio_warp_complex",
     "build_setpts_expression",
+    "build_special_time_effect_chains",
+    "build_speed_ramp_plan",
     "build_video_warp_complex",
     "rate_filter_expression",
     "total_f_duration",
@@ -205,8 +210,24 @@ def total_f_duration(warp: WarpPlan | None, duration_e: float) -> float:
     return round(float(e_to_f(max(0.0, float(duration_e)), warp)), 6)
 
 
-def _atempo(rate: float) -> float:
-    return _clamp(float(rate), _ATEMPO_MIN, _ATEMPO_MAX)
+def _atempo_filter_chain(rate: float) -> str:
+    """Return one or more chained ``atempo`` filters covering any positive speed."""
+    raw = float(rate)
+    remaining = max(0.1, raw)
+    if raw < 0.1:
+        _logger.warning("Audio warp rate %.4f clamped up to minimum safe rate 0.1", raw)
+    parts: list[str] = []
+    while remaining < _ATEMPO_MIN - 1e-6:
+        parts.append(f"atempo={_ATEMPO_MIN:.6f}")
+        remaining /= _ATEMPO_MIN
+    while remaining > _ATEMPO_MAX + 1e-6:
+        parts.append(f"atempo={_ATEMPO_MAX:.6f}")
+        remaining /= _ATEMPO_MAX
+    clamped = _clamp(remaining, _ATEMPO_MIN, _ATEMPO_MAX)
+    if abs(clamped - remaining) > 1e-4:
+        _logger.warning("Final atempo factor %.4f clamped to %.4f", remaining, clamped)
+    parts.append(f"atempo={clamped:.6f}")
+    return ",".join(parts)
 
 
 def build_video_warp_complex(
@@ -215,6 +236,8 @@ def build_video_warp_complex(
     *,
     in_label: str = "0:v",
     out_label: str = "vwarp",
+    optical_flow: bool = False,
+    target_fps: float = 30.0,
 ) -> list[str]:
     """Return ``filter_complex`` chains that time-warp a video stream.
 
@@ -238,8 +261,8 @@ def build_video_warp_complex(
         label = f"vseg{index}"
         out_labels.append(label)
         if segment.is_freeze:
-            start = round(segment.e_start, 6)
             end = round(min(total, segment.e_start + _FREEZE_SAMPLE), 6)
+            start = round(max(0.0, min(segment.e_start, end - _FREEZE_SAMPLE)), 6)
             hold = round(segment.hold_f, 6)
             chains.append(
                 f"[{src}]trim=start={start}:end={end},setpts=PTS-STARTPTS,"
@@ -254,9 +277,13 @@ def build_video_warp_complex(
                     f"setpts=PTS-STARTPTS[{label}]"
                 )
             else:
+                flow_part = ""
+                if optical_flow and segment.rate < 0.92:
+                    fps_int = max(15, min(60, int(round(target_fps))))
+                    flow_part = f",minterpolate=fps={fps_int}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
                 chains.append(
                     f"[{src}]trim=start={start}:end={end},"
-                    f"setpts=(PTS-STARTPTS)/{segment.rate:.6f}[{label}]"
+                    f"setpts=(PTS-STARTPTS)/{segment.rate:.6f}{flow_part}[{label}]"
                 )
 
     if count == 1:
@@ -311,7 +338,7 @@ def build_audio_warp_complex(
             else:
                 chains.append(
                     f"[{src}]atrim=start={start}:end={end},"
-                    f"asetpts=PTS-STARTPTS,atempo={_atempo(segment.rate):.6f}[{label}]"
+                    f"asetpts=PTS-STARTPTS,{_atempo_filter_chain(segment.rate)}[{label}]"
                 )
 
     if count == 1:
@@ -320,3 +347,143 @@ def build_audio_warp_complex(
         joined = "".join(f"[{label}]" for label in out_labels)
         chains.append(f"{joined}concat=n={count}:v=0:a=1[{out_label}]")
     return chains
+
+
+def build_speed_ramp_plan(
+    e_start: float,
+    e_end: float,
+    *,
+    peak_rate: float = 1.65,
+    steps: int = 5,
+) -> WarpPlan:
+    """Create a smooth multi-step eased speed-ramp :class:`WarpPlan` inside ``[e_start, e_end]``."""
+    s = max(0.0, float(e_start))
+    e = max(s + 0.4, float(e_end))
+    n = max(3, min(9, int(steps)))
+    dt = (e - s) / n
+    segs: list[RateSegment] = []
+    for i in range(n):
+        seg_s = round(s + i * dt, 4)
+        seg_e = round(s + (i + 1) * dt, 4)
+        # Triangle/cosine envelope across steps: 1.0 -> peak_rate -> 1.0
+        phase = i / float(max(1, n - 1))
+        weight = 1.0 - abs(2.0 * phase - 1.0)
+        rate = round(max(0.3, min(3.5, 1.0 + (float(peak_rate) - 1.0) * weight)), 3)
+        if abs(rate - 1.0) < 0.03:
+            continue
+        segs.append(RateSegment(e_start=seg_s, e_end=seg_e, rate=rate))
+    return WarpPlan(rate_segments=segs)
+
+
+def build_special_time_effect_chains(
+    effect_id: str,
+    *,
+    duration: float,
+    start: float = 0.0,
+    end: float | None = None,
+    in_video: str = "vw0",
+    in_audio: str | None = "aw0",
+    out_video: str = "vw1",
+    out_audio: str | None = "aw1",
+) -> tuple[list[str], str, str | None]:
+    """Build real FFmpeg reverse / boomerang / stutter / frame-blend chains."""
+    eid = (effect_id or "").strip().lower()
+    tot = max(0.2, float(duration))
+    s = max(0.0, min(tot - 0.15, float(start)))
+    e = min(tot, max(s + 0.2, float(end if end is not None else min(tot, s + 1.5))))
+    chains: list[str] = []
+
+    if eid == "speed_frame_blend":
+        chains.append(f"[{in_video}]tmix=frames=4:weights='1 2 2 1'[{out_video}]")
+        if in_audio and out_audio:
+            chains.append(f"[{in_audio}]anull[{out_audio}]")
+        return chains, out_video, out_audio if in_audio else None
+
+    if eid == "speed_reverse":
+        # Reverse the full clip or scoped window while keeping A/V lengths matched
+        parts_v: list[str] = []
+        parts_a: list[str] = []
+        idx = 0
+        if s > 0.05:
+            chains.append(f"[{in_video}]trim=start=0:end={s:.4f},setpts=PTS-STARTPTS[rv_v{idx}]")
+            parts_v.append(f"[rv_v{idx}]")
+            if in_audio and out_audio:
+                chains.append(f"[{in_audio}]atrim=start=0:end={s:.4f},asetpts=PTS-STARTPTS[rv_a{idx}]")
+                parts_a.append(f"[rv_a{idx}]")
+            idx += 1
+        chains.append(f"[{in_video}]trim=start={s:.4f}:end={e:.4f},setpts=PTS-STARTPTS,reverse[rv_v{idx}]")
+        parts_v.append(f"[rv_v{idx}]")
+        if in_audio and out_audio:
+            chains.append(f"[{in_audio}]atrim=start={s:.4f}:end={e:.4f},asetpts=PTS-STARTPTS,areverse[rv_a{idx}]")
+            parts_a.append(f"[rv_a{idx}]")
+        idx += 1
+        if e < tot - 0.05:
+            chains.append(f"[{in_video}]trim=start={e:.4f}:end={tot:.4f},setpts=PTS-STARTPTS[rv_v{idx}]")
+            parts_v.append(f"[rv_v{idx}]")
+            if in_audio and out_audio:
+                chains.append(f"[{in_audio}]atrim=start={e:.4f}:end={tot:.4f},asetpts=PTS-STARTPTS[rv_a{idx}]")
+                parts_a.append(f"[rv_a{idx}]")
+        # Split source if >1 trims
+        if len(parts_v) > 1:
+            n = len(parts_v)
+            split_v = "".join(f"[rvs{i}]" for i in range(n))
+            # Rewrite trims cleanly to read from split outputs
+            new_chains: list[str] = [f"[{in_video}]split={n}{split_v}"]
+            if in_audio and out_audio:
+                split_a = "".join(f"[ras{i}]" for i in range(n))
+                new_chains.append(f"[{in_audio}]asplit={n}{split_a}")
+            v_i = 0
+            a_i = 0
+            for ch in chains:
+                if f"[{in_video}]" in ch:
+                    new_chains.append(ch.replace(f"[{in_video}]", f"[rvs{v_i}]", 1))
+                    v_i += 1
+                elif in_audio and f"[{in_audio}]" in ch:
+                    new_chains.append(ch.replace(f"[{in_audio}]", f"[ras{a_i}]", 1))
+                    a_i += 1
+            chains = new_chains
+            chains.append("".join(parts_v) + f"concat=n={n}:v=1:a=0[{out_video}]")
+            if in_audio and out_audio:
+                chains.append("".join(parts_a) + f"concat=n={n}:v=0:a=1[{out_audio}]")
+        else:
+            chains.append(f"{parts_v[0]}null[{out_video}]")
+            if in_audio and out_audio:
+                chains.append(f"{parts_a[0]}anull[{out_audio}]")
+        return chains, out_video, out_audio if in_audio else None
+
+    if eid == "speed_boomerang":
+        # Play [s, e] forward then reversed back cleanly
+        chains.append(f"[{in_video}]split=2[bm0][bm1]")
+        chains.append(f"[bm0]trim=start={s:.4f}:end={e:.4f},setpts=PTS-STARTPTS[bmf]")
+        chains.append(f"[bm1]trim=start={s:.4f}:end={e:.4f},setpts=PTS-STARTPTS,reverse[bmr]")
+        chains.append(f"[bmf][bmr]concat=n=2:v=1:a=0[{out_video}]")
+        if in_audio and out_audio:
+            chains.append(f"[{in_audio}]asplit=2[abm0][abm1]")
+            chains.append(f"[abm0]atrim=start={s:.4f}:end={e:.4f},asetpts=PTS-STARTPTS[abmf]")
+            chains.append(f"[abm1]atrim=start={s:.4f}:end={e:.4f},asetpts=PTS-STARTPTS,areverse[abmr]")
+            chains.append(f"[abmf][abmr]concat=n=2:v=0:a=1[{out_audio}]")
+        return chains, out_video, out_audio if in_audio else None
+
+    if eid == "speed_stutter":
+        # Repeat a 0.22s micro-window at `s` three times for rhythmic beat-stutter
+        beat_len = min(0.24, (e - s) * 0.5)
+        b_end = round(s + beat_len, 4)
+        chains.append(f"[{in_video}]split=4[st0][st1][st2][st3]")
+        chains.append(f"[st0]trim=start=0:end={b_end:.4f},setpts=PTS-STARTPTS[stv0]")
+        chains.append(f"[st1]trim=start={s:.4f}:end={b_end:.4f},setpts=PTS-STARTPTS[stv1]")
+        chains.append(f"[st2]trim=start={s:.4f}:end={b_end:.4f},setpts=PTS-STARTPTS[stv2]")
+        chains.append(f"[st3]trim=start={b_end:.4f}:end={tot:.4f},setpts=PTS-STARTPTS[stv3]")
+        chains.append(f"[stv0][stv1][stv2][stv3]concat=n=4:v=1:a=0[{out_video}]")
+        if in_audio and out_audio:
+            chains.append(f"[{in_audio}]asplit=4[ast0][ast1][ast2][ast3]")
+            chains.append(f"[ast0]atrim=start=0:end={b_end:.4f},asetpts=PTS-STARTPTS[sta0]")
+            chains.append(f"[ast1]atrim=start={s:.4f}:end={b_end:.4f},asetpts=PTS-STARTPTS[sta1]")
+            chains.append(f"[ast2]atrim=start={s:.4f}:end={b_end:.4f},asetpts=PTS-STARTPTS[sta2]")
+            chains.append(f"[ast3]atrim=start={b_end:.4f}:end={tot:.4f},asetpts=PTS-STARTPTS[sta3]")
+            chains.append(f"[sta0][sta1][sta2][sta3]concat=n=4:v=0:a=1[{out_audio}]")
+        return chains, out_video, out_audio if in_audio else None
+
+    chains.append(f"[{in_video}]null[{out_video}]")
+    if in_audio and out_audio:
+        chains.append(f"[{in_audio}]anull[{out_audio}]")
+    return chains, out_video, out_audio if in_audio else None

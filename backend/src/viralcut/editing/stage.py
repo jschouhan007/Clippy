@@ -155,6 +155,9 @@ class RenderStage(PipelineStage):
         watch_job_id: str | None = None,
         caption_font_size: int | None = None,
         strict_under_1min: bool = False,
+        profile_id: str | None = None,
+        timeline_plans: dict[str, Any] | None = None,
+        character_focus: dict[str, Any] | None = None,
     ) -> None:
         self._cache = cache
         self._settings = settings
@@ -182,6 +185,9 @@ class RenderStage(PipelineStage):
         self._watch_job_id = watch_job_id
         self._caption_font_size = caption_font_size
         self._strict_under_1min = strict_under_1min
+        self._profile_id = profile_id
+        self._timeline_plans = dict(timeline_plans or {})
+        self._character_focus = character_focus
 
     # -- resolution helpers ------------------------------------------------
     def _resolve_settings(self, ctx: PipelineContext) -> Settings:
@@ -283,6 +289,8 @@ class RenderStage(PipelineStage):
             ]
         media = self._resolve_media(ctx, cache)
         plan_config = self._plan_config_override or PlanConfig()
+        if self._character_focus is not None and plan_config.character_focus is None:
+            plan_config = replace(plan_config, character_focus=self._character_focus)
         plan = build_edit_plan(
             candidates,
             source_hash=ctx.source_hash,
@@ -537,14 +545,12 @@ class RenderStage(PipelineStage):
                 settings=self._resolve_settings(ctx),
             )
 
-        hook_title = (
-            getattr(instruction, "hook_text", None)
-            or getattr(instruction, "hook_title", None)
-            or getattr(instruction, "title", None)
-        )
-        explicit_hook = getattr(instruction, "hook_text", None)
+        # Only burn an opening hook banner when explicit custom hook_text was provided;
+        # never auto-copy the first caption/transcript line across the top of the frame.
+        explicit_hook = (getattr(instruction, "hook_text", None) or "").strip() or None
+        hook_title = explicit_hook
         will_drawtext_hook = bool(
-            (self._burn_hook or explicit_hook) and (fx_scene is None or fx_scene.hook is None)
+            explicit_hook and (fx_scene is None or fx_scene.hook is None)
         )
         if fx_scene is not None:
             # F-clock ASS (hook + animation look) burned after the time-warp/trim.
@@ -555,7 +561,7 @@ class RenderStage(PipelineStage):
                 track,
                 hook_title=hook_title,
                 config_override=caption_config,
-                allow_hook=bool(self._burn_hook or explicit_hook) and not will_drawtext_hook,
+                allow_hook=bool(explicit_hook) and not will_drawtext_hook,
             )
             ass_text = self._append_brand_bumpers_ass(
                 ass_text,
@@ -568,7 +574,7 @@ class RenderStage(PipelineStage):
             )
         else:
             # Avoid double-burning hook via both ASS and drawtext filter
-            ass_hook = None if (will_drawtext_hook or not self._burn_hook) else hook_title
+            ass_hook = None if will_drawtext_hook else hook_title
             write_ass(ass_path, track, config=caption_config, hook_title=ass_hook)
             clip_dur = (
                 sum(max(0.0, e - s) for s, e in keep_ranges)
@@ -612,6 +618,9 @@ class RenderStage(PipelineStage):
             "fps": render.fps,
             "crf": render.crf,
             "preset": render.preset,
+            "audio_bitrate": render.audio_bitrate,
+            "video_codec": render.video_codec,
+            "quality_level": render.quality_level,
             "burn_captions": render.burn_captions,
             "thumbnail": render.thumbnail,
             "captions": self._captions,
@@ -631,6 +640,7 @@ class RenderStage(PipelineStage):
             "outro_text": render.outro_text or "",
             "caption_font_size": self._caption_font_size or 0,
             "strict_under_1min": self._strict_under_1min,
+            "character_focus": self._character_focus or {},
         }
 
     def _is_watch_cancelled(self, database_url: str | None) -> bool:
@@ -836,16 +846,12 @@ class RenderStage(PipelineStage):
                 fallback_reason=fb_reason,
             )
 
-        # Auto-derive hook text overlay when requested and FX scene isn't already burning one
+        # Only burn opening hook overlay when explicit custom hook_text is supplied;
+        # never duplicate the first spoken transcript line at the top of every clip.
         hook_overlay: HookOverlayConfig | None = None
-        explicit_hook = getattr(instruction, "hook_text", None)
-        if (self._burn_hook or explicit_hook) and (fx_scene is None or fx_scene.hook is None):
-            hook_str = explicit_hook
-            if not hook_str and track and track.lines:
-                first_words = track.lines[0].text.strip().split()[:7]
-                hook_str = " ".join(first_words).upper()
-            if hook_str:
-                hook_overlay = HookOverlayConfig(text=hook_str)
+        explicit_hook = (getattr(instruction, "hook_text", None) or "").strip() or None
+        if explicit_hook and (fx_scene is None or fx_scene.hook is None):
+            hook_overlay = HookOverlayConfig(text=explicit_hook)
 
         return self._render_one(
             ctx, instruction, index, video_path, thumbnail_path,
@@ -853,6 +859,58 @@ class RenderStage(PipelineStage):
             fx_scene=fx_scene, select_expression=select_expression,
             keep_ranges=keep_ranges,
             hook_overlay=hook_overlay,
+        )
+
+    def _resolve_timeline_plan(
+        self,
+        ctx: PipelineContext,
+        cache: StageCache,
+        instruction: Any,
+        *,
+        keep_ranges: list[tuple[float, float]] | None = None,
+    ) -> Any | None:
+        """Resolve an explicit saved :class:`ClipTimelinePlan` or run the AI Director."""
+        from viralcut.fx.ai_director import ClipTimelinePlan, ai_direct_clip
+        from viralcut.fx.audio_analysis import analyze_wav_beats
+
+        explicit = self._timeline_plans.get(instruction.clip_id)
+        if explicit is not None:
+            return (
+                explicit
+                if isinstance(explicit, ClipTimelinePlan)
+                else ClipTimelinePlan.model_validate(explicit)
+            )
+        if not self._fx_enabled(ctx):
+            return None
+
+        transcript_res = self._resolve_transcript(ctx, cache)
+        if transcript_res is None:
+            return None
+        words = flatten_words(transcript_res.transcript)
+        in_pt = float(instruction.in_point)
+        out_pt = float(instruction.out_point)
+        clip_words = [
+            w for w in words if float(w.end) > in_pt and float(w.start) < out_pt
+        ]
+        clip_text = " ".join(str(w.text) for w in clip_words)
+
+        audio_analysis = None
+        ingest_art = ctx.artifacts.get("ingest")
+        audio_path = getattr(ingest_art, "audio_path", None) if ingest_art else None
+        if audio_path:
+            try:
+                audio_analysis = analyze_wav_beats(audio_path, start=in_pt, end=out_pt)
+            except Exception:
+                audio_analysis = None
+
+        return ai_direct_clip(
+            clip_id=instruction.clip_id,
+            clip_start=in_pt,
+            clip_end=out_pt,
+            words=clip_words,
+            transcript_text=clip_text,
+            audio_analysis=audio_analysis,
+            profile_override=self._profile_id,
         )
 
     def _render_one(
@@ -878,6 +936,8 @@ class RenderStage(PipelineStage):
         fb_reason = getattr(instruction, "fallback_reason", None)
         framing_mode = getattr(instruction, "framing_mode", "single_speaker")
         shot_plans = getattr(instruction, "shot_plans", None)
+        cache = self._cache_for(ctx)
+        tl_plan = self._resolve_timeline_plan(ctx, cache, instruction, keep_ranges=keep_ranges)
 
         request = ClipRenderRequest(
             clip_id=instruction.clip_id,
@@ -899,6 +959,8 @@ class RenderStage(PipelineStage):
             hook_overlay=hook_overlay,
             framing_mode=framing_mode,
             shot_plans=shot_plans,
+            timeline_plan=tl_plan,
+            cache_dir=self._resolve_settings(ctx).resolved_cache_dir(),
         )
         result: ClipRenderResult = render_clip(request, config=render_config)
         return RenderedClip(

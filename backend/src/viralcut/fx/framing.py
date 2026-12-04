@@ -256,10 +256,10 @@ def blurred_fit_filter(
 
     size = f"{target_width}:{target_height}"
     backdrop = (
-        f"scale={size}:force_original_aspect_ratio=increase,crop={size},"
+        f"scale={size}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,crop={size},"
         f"gblur=sigma={blur_sigma:.1f},eq=brightness={brightness:.2f}"
     )
-    foreground = f"scale={size}:force_original_aspect_ratio=decrease"
+    foreground = f"scale={size}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int"
     out = _label(output_label)
 
     if background_image is None:
@@ -309,22 +309,22 @@ def split_layout_filter(
     first_in = _label(first_label)
     second_in = _label(second_label)
     stack_axis = target_height if resolved_layout is SplitLayout.STACKED else target_width
-    gap = max(0, min(int(gap), max(0, stack_axis - 2)))
+    raw_gap = max(0, min(int(gap), max(0, stack_axis - 4)))
+    even_gap = (raw_gap + (raw_gap % 2)) if raw_gap > 0 else 0
 
-    # Each speaker gets one cell; the ``gap`` is realised by padding the *first*
-    # cell along the stacking axis so the seam becomes a black band. Padding the
-    # first cell (rather than the second) keeps both cells' crop geometry
-    # identical, which matters for the optional divider overlay.
+    # Each speaker gets one even-aligned cell; the ``gap`` is realised by padding
+    # the *first* cell along the stacking axis so the seam becomes a black band.
+    # Keeping both cells and the padded first cell even avoids yuv420p chroma failures.
     if resolved_layout is SplitLayout.STACKED:
-        cell_w = target_width
-        cell_h = max(1, (target_height - gap) // 2)
-        first_pad = f",pad={cell_w}:{cell_h + gap}:0:0:color=black" if gap else ""
+        cell_w = max(2, target_width - (target_width % 2))
+        cell_h = max(2, ((target_height - even_gap) // 2) & ~1)
+        first_pad = f",pad={cell_w}:{cell_h + even_gap}:0:0:color=black" if even_gap else ""
     else:
-        cell_w = max(1, (target_width - gap) // 2)
-        cell_h = target_height
-        first_pad = f",pad={cell_w + gap}:{cell_h}:0:0:color=black" if gap else ""
+        cell_w = max(2, ((target_width - even_gap) // 2) & ~1)
+        cell_h = max(2, target_height - (target_height % 2))
+        first_pad = f",pad={cell_w + even_gap}:{cell_h}:0:0:color=black" if even_gap else ""
 
-    cell = f"scale={cell_w}:{cell_h}:force_original_aspect_ratio=increase,crop={cell_w}:{cell_h}"
+    cell = f"scale={cell_w}:{cell_h}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,crop={cell_w}:{cell_h}"
 
     stack = "vstack=inputs=2" if resolved_layout is SplitLayout.STACKED else "hstack=inputs=2"
     base_label = "slbase" if divider_image is not None else out

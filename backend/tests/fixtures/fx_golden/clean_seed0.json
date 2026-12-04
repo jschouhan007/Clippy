@@ -141,12 +141,7 @@
     "max_words_per_line": 4,
     "position_y": 0.72
   },
-  "hook": {
-    "text": "the quick brown fox",
-    "style": "stack",
-    "e_start": 0.1,
-    "e_end": 2.7
-  },
+  "hook": null,
   "face_track": null,
   "matte_windows": []
 }

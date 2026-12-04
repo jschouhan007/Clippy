@@ -237,27 +237,46 @@ def _has_incomplete_snapshot(model_source: str, model_dir: Path) -> bool:
 
 
 def _discard_incomplete_cache(model_source: str, model_dir: Path) -> bool:
-    """Remove a partially downloaded cache entry so it can be re-fetched cleanly.
+    """Remove only incomplete snapshot dirs so complete siblings stay intact.
 
     An interrupted download can leave a half-written snapshot (e.g. ``model.bin``
-    present but ``config.json`` missing). huggingface_hub then reports the
-    snapshot as *incomplete* and may refuse to fill the gaps. Removing the repo's
-    cache directory forces a clean, complete re-download.
+    present but ``config.json`` missing). Removing just the incomplete snapshot
+    directory forces a clean download without wiping intact cached snapshots.
 
-    Returns ``True`` when a broken cache was found and removed.
+    Returns ``True`` when at least one broken snapshot was found and removed.
     """
-    if not _has_incomplete_snapshot(model_source, model_dir):
+    incomplete = [
+        snapshot
+        for snapshot in _snapshot_dirs(model_source, model_dir)
+        if not _snapshot_is_complete(snapshot)
+    ]
+    if not incomplete:
         return False
-    repo_dir = _cache_repo_dir(model_source, model_dir)
-    try:
-        shutil.rmtree(repo_dir)
-    except OSError as exc:  # pragma: no cover - filesystem races/permissions
-        _logger.warning("Could not remove incomplete whisper cache %s: %s", repo_dir, exc)
-        return False
-    _logger.info(
-        "Removed incomplete whisper cache at %s; a clean download will follow", repo_dir
-    )
-    return True
+    removed = False
+    for snapshot in incomplete:
+        try:
+            shutil.rmtree(snapshot)
+            removed = True
+            _logger.info(
+                "Removed incomplete whisper snapshot at %s; a clean download will follow",
+                snapshot,
+            )
+        except OSError as exc:  # pragma: no cover - filesystem races/permissions
+            _logger.warning("Could not remove incomplete whisper snapshot %s: %s", snapshot, exc)
+    # If no complete snapshot remains in the repo cache, remove the now-empty repo dir
+    # so huggingface_hub starts cleanly from scratch.
+    remaining_complete = [
+        snapshot
+        for snapshot in _snapshot_dirs(model_source, model_dir)
+        if _snapshot_is_complete(snapshot)
+    ]
+    if removed and not remaining_complete:
+        repo_dir = _cache_repo_dir(model_source, model_dir)
+        try:
+            shutil.rmtree(repo_dir)
+        except OSError as exc:  # pragma: no cover - filesystem races/permissions
+            _logger.warning("Could not remove empty whisper repo cache %s: %s", repo_dir, exc)
+    return removed
 
 
 def _retry_transient(
@@ -631,9 +650,9 @@ def transcribe_audio(
         raise TranscriptionError(f"Audio file not found: {target}")
 
     factory = model_factory or _default_model_factory
-    model = factory(config)
 
     try:
+        model = factory(config)
         segments, info = model.transcribe(
             str(target),
             language=config.language,
@@ -643,6 +662,8 @@ def transcribe_audio(
             condition_on_previous_text=config.condition_on_previous_text,
         )
         segment_list = list(segments)
+    except TranscriptionError:
+        raise
     except Exception as exc:  # pragma: no cover - inference failures
         raise TranscriptionError(f"Transcription failed for '{target}': {exc}") from exc
 

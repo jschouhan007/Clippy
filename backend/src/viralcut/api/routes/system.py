@@ -9,7 +9,12 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from viralcut import __version__
-from viralcut.api.deps import get_current_settings
+from viralcut.api.deps import (
+    get_current_settings,
+    get_current_user,
+    require_admin,
+    require_subscribed_user,
+)
 from viralcut.core.config import Settings
 from viralcut.core.doctor import detect_all, platform_summary
 from viralcut.core.ffmpeg import detect_hw_encoder
@@ -26,7 +31,7 @@ from viralcut.fx.music_gen import BUILTIN_MUSIC_TRACKS, get_music_track_path, li
 router = APIRouter(tags=["system"])
 
 
-@router.get("/diagnostics")
+@router.get("/diagnostics", dependencies=[Depends(require_admin)])
 def get_diagnostics(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
     """Return tool resolution, platform info, and runtime directories."""
     tools = detect_all()
@@ -56,7 +61,7 @@ def get_diagnostics(settings: Settings = Depends(get_current_settings)) -> dict[
     }
 
 
-@router.get("/providers/status")
+@router.get("/providers/status", dependencies=[Depends(get_current_user)])
 def get_provider_status(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
     """Return configured AI providers, GPU encoder, local mode status, and usage guardrails."""
     has_remote = bool(settings.llm_api_key) or bool(settings.openrouter_api_key)
@@ -87,20 +92,20 @@ def list_export_platforms() -> dict[str, Any]:
     return PLATFORM_SPECS
 
 
-@router.get("/translation/status")
+@router.get("/translation/status", dependencies=[Depends(get_current_user)])
 def translation_status(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
     """Return supported subtitle translation languages and installed local engines."""
     return get_translation_capabilities(settings).as_dict()
 
 
-@router.get("/audio/library")
+@router.get("/audio/library", dependencies=[Depends(get_current_user)])
 def get_audio_library(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
     """List bundled procedural royalty-free music tracks & SFX (zero-cost local)."""
     tracks = list_music_tracks(settings.resolved_cache_dir())
     return {"tracks": tracks}
 
 
-@router.get("/audio/library/{track_id}")
+@router.get("/audio/library/{track_id}", dependencies=[Depends(get_current_user)])
 def stream_audio_library_track(
     track_id: str,
     settings: Settings = Depends(get_current_settings),
@@ -138,14 +143,14 @@ class PresetCreateRequest(BaseModel):
     caption_font_size: int | None = Field(default=None, ge=24, le=120)
 
 
-@router.get("/presets")
+@router.get("/presets", dependencies=[Depends(require_subscribed_user)])
 def list_presets(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
     """Return all available style presets (builtins + user-created)."""
     presets = get_all_presets(settings.resolved_app_data_dir())
     return {preset_id: preset.to_dict() for preset_id, preset in presets.items()}
 
 
-@router.get("/presets/{preset_id}")
+@router.get("/presets/{preset_id}", dependencies=[Depends(require_subscribed_user)])
 def get_preset(
     preset_id: str,
     settings: Settings = Depends(get_current_settings),
@@ -160,7 +165,7 @@ def get_preset(
     return presets[preset_id].to_dict()
 
 
-@router.post("/presets", status_code=status.HTTP_201_CREATED)
+@router.post("/presets", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_subscribed_user)])
 def create_preset(
     payload: PresetCreateRequest,
     settings: Settings = Depends(get_current_settings),
@@ -189,7 +194,7 @@ def create_preset(
     return preset.to_dict()
 
 
-@router.delete("/presets/{preset_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/presets/{preset_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_subscribed_user)])
 def remove_preset(
     preset_id: str,
     settings: Settings = Depends(get_current_settings),

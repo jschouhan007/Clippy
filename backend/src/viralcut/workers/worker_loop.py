@@ -70,6 +70,7 @@ class WorkerLoop:
         backoff_seconds: float = 5.0,
         max_attempts: int | None = None,
         worker_id: str | None = None,
+        stale_lock_seconds: float = 3600.0,
     ) -> None:
         self._database_url = database_url
         self._max_concurrent = max(1, max_concurrent)
@@ -77,7 +78,9 @@ class WorkerLoop:
         self._backoff_seconds = backoff_seconds
         self._max_attempts = max_attempts
         self._worker_id = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
+        self._stale_lock_seconds = float(stale_lock_seconds)
         self._task: asyncio.Task[None] | None = None
+        self._stop_event: asyncio.Event | None = None
         self._running = False
 
     @classmethod
@@ -90,6 +93,7 @@ class WorkerLoop:
             poll_interval=settings.worker_poll_interval_seconds,
             backoff_seconds=settings.job_retry_backoff_seconds,
             max_attempts=settings.job_max_attempts,
+            stale_lock_seconds=getattr(settings, "job_stale_lock_seconds", 3600.0),
         )
 
     # -- core -----------------------------------------------------------
@@ -104,7 +108,10 @@ class WorkerLoop:
         dead-letter, never propagated, so the loop cannot crash.
         """
         scheduler = self._scheduler()
-        record = scheduler.claim_next_due(max_concurrent=self._max_concurrent)
+        record = scheduler.claim_next_due(
+            max_concurrent=self._max_concurrent,
+            stale_lock_seconds=self._stale_lock_seconds,
+        )
         if record is None:
             return None
 
@@ -123,6 +130,18 @@ class WorkerLoop:
             )
             return record
 
+        stop_hb = threading.Event()
+        hb_interval = max(5.0, min(60.0, self._stale_lock_seconds / 4.0))
+
+        def _heartbeat_worker() -> None:
+            while not stop_hb.wait(hb_interval):
+                try:
+                    scheduler.heartbeat(record.id)
+                except Exception:
+                    _logger.debug("Worker heartbeat failed for job %s", record.id, exc_info=True)
+
+        hb_thread = threading.Thread(target=_heartbeat_worker, daemon=True, name=f"hb-{record.id[:8]}")
+        hb_thread.start()
         try:
             handler(record.payload or {}, record)
         except Exception as exc:
@@ -135,6 +154,9 @@ class WorkerLoop:
             )
         else:
             scheduler.complete(record.id)
+        finally:
+            stop_hb.set()
+            hb_thread.join(timeout=0.5)
         return record
 
     # -- async loop -----------------------------------------------------
@@ -147,33 +169,68 @@ class WorkerLoop:
         if self._task is not None and not self._task.done():
             return self._task
         self._running = True
+        self._stop_event = asyncio.Event()
         loop = asyncio.get_event_loop()
-        self._task = loop.create_task(self._run())
-        _logger.info("Worker loop started (worker_id=%s)", self._worker_id)
+        self._task = loop.create_task(self._run_pool())
+        _logger.info(
+            "Worker loop started (worker_id=%s, max_concurrent=%d)",
+            self._worker_id,
+            self._max_concurrent,
+        )
         return self._task
 
-    async def stop(self) -> None:
-        """Cancel the loop task and wait for it to finish."""
+    async def stop(self, timeout: float = 5.0) -> None:
+        """Signal workers to stop, drain in-flight jobs briefly, then cancel if needed."""
         self._running = False
+        if self._stop_event is not None:
+            self._stop_event.set()
         task = self._task
         self._task = None
         if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=max(0.1, float(timeout)))
+            except asyncio.TimeoutError:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            except asyncio.CancelledError:
+                pass
         _logger.info("Worker loop stopped (worker_id=%s)", self._worker_id)
 
-    async def _run(self) -> None:
+    async def _run_pool(self) -> None:
+        workers = [
+            asyncio.create_task(self._run(slot))
+            for slot in range(self._max_concurrent)
+        ]
+        try:
+            await asyncio.gather(*workers)
+        except asyncio.CancelledError:
+            for w in workers:
+                w.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+
+    async def _run(self, slot: int = 0) -> None:
+        stop_event = self._stop_event
         while self._running:
             try:
                 worked = await asyncio.to_thread(self.process_once)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                _logger.exception("Worker loop iteration error: %s", exc)
+                _logger.exception("Worker loop (slot=%d) iteration error: %s", slot, exc)
                 worked = None
+            if not self._running:
+                break
             if worked is None:
-                await asyncio.sleep(self._poll_interval)
+                if stop_event is not None:
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=self._poll_interval)
+                        break
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(self._poll_interval)
 
 
 # ---------------------------------------------------------------------------

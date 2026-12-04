@@ -45,7 +45,9 @@ from viralcut.quality.reframe_check import ReframeCheckConfig, check_reframe
 
 __all__ = [
     "QASpec",
+    "measure_black_fraction",
     "measure_mean_volume",
+    "measure_ssim_psnr",
     "validate_clip",
 ]
 
@@ -55,6 +57,9 @@ ProbeFn = Callable[[Path], MediaInfo]
 RunFn = Callable[..., Any]
 
 _MEAN_VOLUME_RE = re.compile(r"mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB")
+_BLACK_DUR_RE = re.compile(r"black_duration:\s*(\d+(?:\.\d+)?)")
+_SSIM_RE = re.compile(r"All:(\d+(?:\.\d+)?)")
+_PSNR_RE = re.compile(r"average:(\d+(?:\.\d+)?|inf)")
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,9 @@ class QASpec:
     #: Whether to run the reframe checks when face/crop data is supplied. When no
     #: face or crop data is provided the reframe checks are skipped regardless.
     reframe_checks: bool = True
+    expected_fps: float | None = None
+    fps_tolerance: float = 1.5
+    check_black_frames: bool = False
 
     @property
     def target_aspect(self) -> float:
@@ -119,6 +127,101 @@ def measure_mean_volume(path: Path, *, run: RunFn | None = None) -> float | None
         return float(match.group(1))
     except ValueError:  # pragma: no cover - defensive
         return None
+
+
+def measure_black_fraction(
+    path: Path, *, total_duration: float, run: RunFn | None = None
+) -> float | None:
+    """Return fraction ``[0, 1]`` of the clip flagged as black frames, or ``None``."""
+    if total_duration <= 0:
+        return None
+    runner = run or run_ffmpeg
+    args = [
+        "-hide_banner",
+        "-nostats",
+        "-i",
+        str(path),
+        "-vf",
+        "blackdetect=d=0.4:pix_th=0.10",
+        "-an",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        completed = runner(args)
+    except Exception:
+        return None
+    stderr = getattr(completed, "stderr", "") or ""
+    black_total = sum(float(m.group(1)) for m in _BLACK_DUR_RE.finditer(stderr))
+    return round(min(1.0, max(0.0, black_total / max(0.25, total_duration))), 3)
+
+
+def measure_ssim_psnr(
+    source_path: Path,
+    rendered_path: Path,
+    *,
+    in_point: float = 0.0,
+    duration: float = 2.0,
+    width: int = 1080,
+    height: int = 1920,
+    crop_box: Any | None = None,
+    run: RunFn | None = None,
+) -> dict[str, float] | None:
+    """Compare rendered clip against cropped source using FFmpeg ``ssim`` and ``psnr``."""
+    runner = run or run_ffmpeg
+    ref_crop = (
+        f"crop={crop_box.width}:{crop_box.height}:{crop_box.x}:{crop_box.y},"
+        if crop_box is not None
+        else ""
+    )
+    ref_chain = (
+        f"{ref_crop}scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={width}:{height},setsar=1"
+    )
+    graph = (
+        f"[0:v]{ref_chain},split=2[r1][r2];"
+        "[1:v]split=2[d1][d2];"
+        "[d1][r1]ssim[vs];"
+        "[d2][r2]psnr[vp]"
+    )
+    dur = max(0.3, min(4.0, float(duration)))
+    args = [
+        "-hide_banner",
+        "-nostats",
+        "-ss",
+        f"{max(0.0, in_point):.3f}",
+        "-t",
+        f"{dur:.3f}",
+        "-i",
+        str(source_path),
+        "-t",
+        f"{dur:.3f}",
+        "-i",
+        str(rendered_path),
+        "-filter_complex",
+        graph,
+        "-map",
+        "[vs]",
+        "-map",
+        "[vp]",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        completed = runner(args)
+    except Exception:
+        return None
+    stderr = getattr(completed, "stderr", "") or ""
+    sm = _SSIM_RE.search(stderr)
+    pm = _PSNR_RE.search(stderr)
+    out: dict[str, float] = {}
+    if sm:
+        out["ssim"] = round(float(sm.group(1)), 4)
+    if pm:
+        out["psnr_db"] = 99.0 if pm.group(1) == "inf" else round(float(pm.group(1)), 2)
+    return out or None
 
 
 def _check(
@@ -214,16 +317,60 @@ def validate_clip(
     )
     if media.codec:
         details["video_codec"] = media.codec
-    codec_ok = (media.codec or "").lower() in {"h264", "avc1"}
+    codec_ok = (media.codec or "").lower() in {"h264", "avc1", "hevc", "h265", "hvc1", "hev1"}
     checks.append(
         _check(
             "video_codec",
             codec_ok,
             message=None if codec_ok else "Unexpected video codec.",
-            expected="h264",
+            expected="h264 / hevc",
             measured=media.codec or "unknown",
         )
     )
+
+    if media.pix_fmt:
+        details["pix_fmt"] = media.pix_fmt
+    if media.video_bitrate:
+        details["video_bitrate_kbps"] = str(round(media.video_bitrate / 1000))
+    if media.audio_bitrate:
+        details["audio_bitrate_kbps"] = str(round(media.audio_bitrate / 1000))
+    if media.fps:
+        details["fps"] = f"{media.fps:.2f}"
+    checks.append(
+        _check(
+            "rotation_clean",
+            int(getattr(media, "rotation", 0) or 0) == 0,
+            message=None if int(getattr(media, "rotation", 0) or 0) == 0 else "Output carries unapplied rotation tag.",
+            expected="0 deg",
+            measured=f"{int(getattr(media, 'rotation', 0) or 0)} deg",
+            fatal=False,
+        )
+    )
+    if resolved.expected_fps and media.fps:
+        fps_ok = abs(float(media.fps) - float(resolved.expected_fps)) <= resolved.fps_tolerance
+        checks.append(
+            _check(
+                "fps_preserved",
+                fps_ok,
+                expected=f"{resolved.expected_fps:.2f} fps",
+                measured=f"{media.fps:.2f} fps",
+                fatal=False,
+            )
+        )
+    if resolved.check_black_frames and media.duration > 0.5:
+        black_frac = measure_black_fraction(clip_path, total_duration=media.duration, run=run)
+        if black_frac is not None:
+            details["black_frame_ratio"] = f"{black_frac:.3f}"
+            checks.append(
+                _check(
+                    "black_frames",
+                    black_frac <= 0.35,
+                    message=None if black_frac <= 0.35 else "Excessive unintended black frames detected.",
+                    expected="<= 35%",
+                    measured=f"{round(black_frac * 100)}%",
+                    fatal=False,
+                )
+            )
 
     width = media.width or 0
     height = media.height or 0

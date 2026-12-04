@@ -1,30 +1,66 @@
 import {
+  AdminOverview,
+  AdminRenderItem,
+  AdminUserRow,
   AnalyticsSummary,
+  AuthUser,
   CandidateClip,
+  CharacterFocusPlan,
   ClipAnalyticsItem,
   CropOverride,
   CropPreviewResponse,
   DiarizationResult,
   EditStyle,
+  ExportFpsMode,
+  ExportQualityLevel,
+  ExportResolutionProfile,
+  ExportVideoCodec,
+  FrameFacesResponse,
   FxPreview,
+  LandingClip,
   MusicTrack,
+  PickFaceResponse,
   Project,
   ProjectBranding,
+  PromoCodeItem,
   ProviderStatus,
+  PublicLandingData,
   PublishRecord,
   RenderJob,
   SceneBoundary,
+  SiteSettings,
   SocialMetadata,
   StylePreset,
+  SubscriptionPlan,
   TranscriptResponse,
+  UserEntitlement,
 } from "@/types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
+const RAW_API_ORIGIN = (process.env.NEXT_PUBLIC_API_BASE_URL || "").trim().replace(/\/+$/, "");
+const API_BASE = RAW_API_ORIGIN
+  ? RAW_API_ORIGIN.endsWith("/api/v1")
+    ? RAW_API_ORIGIN
+    : `${RAW_API_ORIGIN}/api/v1`
+  : "/api/v1";
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  redirect?: string;
+  constructor(message: string, status: number, code?: string, redirect?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.redirect = redirect;
+  }
+}
 
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
   const url = `${API_BASE}${endpoint}`;
   const res = await fetch(url, {
     ...options,
+    credentials: "include",
     headers: {
       Accept: "application/json",
       ...options?.headers,
@@ -33,15 +69,23 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     let errorMsg = `API error ${res.status}: ${res.statusText}`;
+    let errCode: string | undefined;
+    let errRedirect: string | undefined;
     try {
       const errorJson = await res.json();
       if (errorJson.detail) {
-        errorMsg = typeof errorJson.detail === "string" ? errorJson.detail : JSON.stringify(errorJson.detail);
+        if (typeof errorJson.detail === "string") {
+          errorMsg = errorJson.detail;
+        } else if (typeof errorJson.detail === "object") {
+          errorMsg = String(errorJson.detail.message || JSON.stringify(errorJson.detail));
+          errCode = errorJson.detail.code;
+          errRedirect = errorJson.detail.redirect;
+        }
       }
     } catch {
       // ignore
     }
-    throw new Error(errorMsg);
+    throw new ApiError(errorMsg, res.status, errCode, errRedirect);
   }
 
   if (res.status === 204) {
@@ -92,6 +136,7 @@ export const api = {
     return new Promise<Project>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", `${API_BASE}/projects/${projectId}/assets`);
+      xhr.withCredentials = true;
       xhr.setRequestHeader("Accept", "application/json");
       xhr.upload.onprogress = (ev) => {
         const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size;
@@ -126,6 +171,47 @@ export const api = {
   },
   getProjectScenes: (projectId: string) =>
     request<{ project_id: string; scene_count: number; scenes: SceneBoundary[] }>(`/projects/${projectId}/scenes`),
+
+  // Character Scanning & Timeline Focus
+  scanCharacters: (projectId: string, force = false, maxSamples = 45) => {
+    const params = new URLSearchParams({
+      max_samples: maxSamples.toString(),
+      force: force ? "true" : "false",
+    });
+    return request<CharacterFocusPlan>(`/projects/${projectId}/characters/scan?${params.toString()}`, {
+      method: "POST",
+    });
+  },
+  getCharacterFocus: (projectId: string) =>
+    request<CharacterFocusPlan>(`/projects/${projectId}/characters`),
+  updateCharacterFocus: (projectId: string, payload: CharacterFocusPlan) =>
+    request<CharacterFocusPlan>(`/projects/${projectId}/characters`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getCharacterThumbnailUrl: (projectId: string, characterId: string) =>
+    `${API_BASE}/projects/${projectId}/characters/${encodeURIComponent(characterId)}/thumbnail`,
+  detectFrameFaces: (projectId: string, t: number) =>
+    request<FrameFacesResponse>(`/projects/${projectId}/characters/frame-faces`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ t }),
+    }),
+  pickFaceAtFrame: (
+    projectId: string,
+    payload: { t: number; x_ratio: number; y_ratio: number; name?: string }
+  ) =>
+    request<PickFaceResponse>(`/projects/${projectId}/characters/pick-face`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteCharacter: (projectId: string, characterId: string) =>
+    request<CharacterFocusPlan>(
+      `/projects/${projectId}/characters/${encodeURIComponent(characterId)}`,
+      { method: "DELETE" }
+    ),
 
   // Branding & Audio Kit
   getBranding: (projectId: string) => request<ProjectBranding>(`/projects/${projectId}/branding`),
@@ -264,6 +350,11 @@ export const api = {
       preset_id?: string;
       caption_font_size?: number;
       strict_under_1min?: boolean;
+      profile_id?: string;
+      quality_level?: ExportQualityLevel;
+      resolution_profile?: ExportResolutionProfile;
+      fps_mode?: ExportFpsMode;
+      video_codec?: ExportVideoCodec;
     } = {}
   ) => {
     const params = new URLSearchParams({
@@ -287,6 +378,11 @@ export const api = {
     if (extra.preset_id) params.set("preset_id", extra.preset_id);
     if (extra.caption_font_size) params.set("caption_font_size", extra.caption_font_size.toString());
     if (extra.strict_under_1min) params.set("strict_under_1min", "true");
+    if (extra.profile_id) params.set("profile_id", extra.profile_id);
+    if (extra.quality_level) params.set("quality_level", extra.quality_level);
+    if (extra.resolution_profile) params.set("resolution_profile", extra.resolution_profile);
+    if (extra.fps_mode) params.set("fps_mode", extra.fps_mode);
+    if (extra.video_codec) params.set("video_codec", extra.video_codec);
     return request<RenderJob>(`/projects/${projectId}/autopilot?${params.toString()}`, {
       method: "POST",
     });
@@ -314,6 +410,11 @@ export const api = {
       preset_id?: string;
       caption_font_size?: number;
       strict_under_1min?: boolean;
+      profile_id?: string;
+      quality_level?: ExportQualityLevel;
+      resolution_profile?: ExportResolutionProfile;
+      fps_mode?: ExportFpsMode;
+      video_codec?: ExportVideoCodec;
     }
   ) =>
     request<RenderJob>(`/projects/${projectId}/renders/batch`, {
@@ -434,4 +535,203 @@ export const api = {
     square: [1080, 1080],
     landscape: [1920, 1080],
   }),
+
+  // Public Landing & Auth
+  getPublicLanding: () => request<PublicLandingData>("/public/landing"),
+  getMe: () =>
+    request<{ authenticated: boolean; user: AuthUser | null; google_oauth_enabled: boolean }>("/auth/me"),
+  register: (payload: { email: string; password: string; full_name?: string }) =>
+    request<{ authenticated: boolean; user: AuthUser }>("/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  login: (payload: { email: string; password: string }) =>
+    request<{ authenticated: boolean; user: AuthUser }>("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  changePassword: (payload: { current_password: string; new_password: string }) =>
+    request<{ ok: boolean }>("/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getGoogleAuthUrl: (next = "/studio") =>
+    `${API_BASE}/auth/google/start?next=${encodeURIComponent(next)}`,
+
+  // Billing & Subscriptions
+  getPlans: () => request<SubscriptionPlan[]>("/billing/plans"),
+  getMySubscription: () =>
+    request<{ entitlement: UserEntitlement; stripe_enabled: boolean; payment_instructions: string }>(
+      "/billing/my-subscription"
+    ),
+  startCheckout: (plan_id: string, notes = "") =>
+    request<{ status: string; checkout_url?: string | null; message: string }>("/billing/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ plan_id, notes }),
+    }),
+  redeemPromoCode: (code: string) =>
+    request<{ status: string; entitlement: UserEntitlement; message: string }>("/billing/redeem-code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    }),
+
+  // Admin Command Center
+  adminGetOverview: () => request<AdminOverview>("/admin/overview"),
+  adminListUsers: () => request<AdminUserRow[]>("/admin/users"),
+  adminListAdminAccounts: () => request<import("@/types").AdminAccountItem[]>("/admin/admin-accounts"),
+  adminAddAdminAccount: (payload: { email: string; notes?: string }) =>
+    request<import("@/types").AdminAccountItem>("/admin/admin-accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminRemoveAdminAccount: (email: string) =>
+    request<void>(`/admin/admin-accounts/${encodeURIComponent(email)}`, { method: "DELETE" }),
+  adminUpdateUser: (userId: string, payload: { full_name?: string; is_active?: boolean; is_admin?: boolean; new_password?: string }) =>
+    request<AdminUserRow>(`/admin/users/${userId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminManageSubscription: (
+    userId: string,
+    payload: { action: "activate" | "revoke"; plan_id?: string; duration_days?: number; notes?: string }
+  ) =>
+    request<AdminUserRow>(`/admin/users/${userId}/subscription`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminListPlans: () => request<SubscriptionPlan[]>("/admin/plans"),
+  adminUpdatePlan: (planId: string, payload: Partial<SubscriptionPlan>) =>
+    request<SubscriptionPlan>(`/admin/plans/${planId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminListPromoCodes: () => request<PromoCodeItem[]>("/admin/promo-codes"),
+  adminCreatePromoCode: (payload: {
+    plan_id: string;
+    duration_days?: number;
+    max_uses?: number;
+    expires_days?: number;
+    custom_code?: string;
+  }) =>
+    request<PromoCodeItem>("/admin/promo-codes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminDeletePromoCode: (codeId: string) =>
+    request<void>(`/admin/promo-codes/${codeId}`, { method: "DELETE" }),
+  adminGetSiteSettings: () => request<SiteSettings>("/admin/site-settings"),
+  adminUpdateSiteSettings: (payload: Partial<SiteSettings>) =>
+    request<SiteSettings>("/admin/site-settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminListRenders: () => request<AdminRenderItem[]>("/admin/renders"),
+  adminListShowcase: () => request<LandingClip[]>("/admin/showcase"),
+  adminAddShowcaseFromRender: (payload: {
+    job_id: string;
+    clip_index: number;
+    title: string;
+    description?: string;
+    category?: string;
+    views_label?: string;
+    aspect_ratio?: string;
+    is_featured?: boolean;
+    is_published?: boolean;
+    sort_order?: number;
+  }) =>
+    request<LandingClip>("/admin/showcase/from-render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminUploadShowcase: (formData: FormData) =>
+    request<LandingClip>("/admin/showcase/upload", {
+      method: "POST",
+      body: formData,
+    }),
+  adminUpdateShowcase: (clipId: string, payload: Partial<LandingClip>) =>
+    request<LandingClip>(`/admin/showcase/${clipId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteShowcase: (clipId: string) =>
+    request<void>(`/admin/showcase/${clipId}`, { method: "DELETE" }),
+
+  // Effects Library, 15 Profiles, Beats, Keyframes & Exact Server Preview
+  getEffectsLibrary: (opts: { category?: string; q?: string; profile?: string; ai_auto_only?: boolean } = {}) => {
+    const p = new URLSearchParams();
+    if (opts.category) p.set("category", opts.category);
+    if (opts.q) p.set("q", opts.q);
+    if (opts.profile) p.set("profile", opts.profile);
+    if (opts.ai_auto_only) p.set("ai_auto_only", "true");
+    const qs = p.toString() ? `?${p.toString()}` : "";
+    return request<import("@/types").EffectDefinition[]>(`/effects${qs}`);
+  },
+  getEditingProfiles: () => request<import("@/types").ContentProfileSpec[]>("/profiles"),
+  analyzeClipBeats: (projectId: string, clipId: string) =>
+    request<import("@/types").AudioAnalysisResult>(`/projects/${projectId}/clips/${clipId}/beats`, {
+      method: "POST",
+    }),
+  getClipEditPlan: (projectId: string, clipId: string, profileId?: string) => {
+    const qs = profileId ? `?profile_id=${encodeURIComponent(profileId)}` : "";
+    return request<{
+      source: string;
+      plan: import("@/types").ClipTimelinePlan;
+      retention: import("@/types").RetentionDiagnostics;
+    }>(`/projects/${projectId}/clips/${clipId}/edit-plan${qs}`);
+  },
+  saveClipEditPlan: (projectId: string, clipId: string, plan: import("@/types").ClipTimelinePlan) =>
+    request<{ saved: boolean; plan: import("@/types").ClipTimelinePlan }>(
+      `/projects/${projectId}/clips/${clipId}/edit-plan`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(plan),
+      }
+    ),
+  aiSuggestClipEffects: (projectId: string, clipId: string, payload: { profile_id?: string; save?: boolean }) =>
+    request<{
+      saved: boolean;
+      plan: import("@/types").ClipTimelinePlan;
+      retention: import("@/types").RetentionDiagnostics;
+    }>(`/projects/${projectId}/clips/${clipId}/ai-suggest-effects`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  renderClipExactPreview: (
+    projectId: string,
+    clipId: string,
+    payload: {
+      mode: "before" | "after";
+      platform: string;
+      caption_style: string;
+      burn_captions: boolean;
+      caption_font_size?: number;
+      plan?: import("@/types").ClipTimelinePlan;
+    }
+  ) =>
+    request<{ ready: boolean; mode: string; duration: number; video_url: string }>(
+      `/projects/${projectId}/clips/${clipId}/preview-render`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    ),
+  getClipExactPreviewUrl: (projectId: string, clipId: string, mode: "before" | "after" = "after") =>
+    `${API_BASE}/projects/${projectId}/clips/${clipId}/preview-render?mode=${mode}`,
 };

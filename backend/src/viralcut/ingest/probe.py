@@ -92,16 +92,23 @@ def _audio_stream(data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _normalize_rotation(raw_degrees: int) -> int:
+    """Normalize clockwise rotation degrees (including negative display-matrix values) to {0, 90, 180, 270}."""
+    folded = raw_degrees % 360
+    snapped = (round(folded / 90) * 90) % 360
+    return int(snapped)
+
+
 def _extract_rotation(stream: dict[str, Any]) -> int:
-    """Return rotation degrees from tags or a display-matrix side-data block."""
+    """Return normalized clockwise rotation in {0, 90, 180, 270} from tags or display-matrix."""
     # Legacy container tag.
     tags = stream.get("tags")
     if isinstance(tags, dict):
         rotate = _as_int(tags.get("rotate"))
         if rotate is not None:
-            return rotate % 360
+            return _normalize_rotation(rotate)
 
-    # Modern display-matrix side data.
+    # Modern display-matrix side data (often negative degrees like -90 -> 270).
     side_data = stream.get("side_data_list")
     if isinstance(side_data, list):
         for entry in side_data:
@@ -111,7 +118,7 @@ def _extract_rotation(stream: dict[str, Any]) -> int:
             if "display matrix" in side_type or "rotation" in side_type:
                 rotation = _as_int(entry.get("rotation"))
                 if rotation is not None:
-                    return rotation % 360
+                    return _normalize_rotation(rotation)
     return 0
 
 
@@ -160,6 +167,33 @@ def parse_probe_json(data: dict[str, Any], *, path: str) -> MediaInfo:
     width = _as_int(video.get("width")) if video is not None else None
     height = _as_int(video.get("height")) if video is not None else None
     codec = str(video.get("codec_name")) if video and video.get("codec_name") else None
+    pix_fmt = str(video.get("pix_fmt")) if video and video.get("pix_fmt") else None
+    bit_depth = _as_int(video.get("bits_per_raw_sample")) if video is not None else None
+    if bit_depth is None and pix_fmt:
+        if "10" in pix_fmt:
+            bit_depth = 10
+        elif "12" in pix_fmt:
+            bit_depth = 12
+        else:
+            bit_depth = 8
+
+    color_space = str(video.get("color_space")) if video and video.get("color_space") else None
+    color_transfer = str(video.get("color_transfer")) if video and video.get("color_transfer") else None
+    color_primaries = str(video.get("color_primaries")) if video and video.get("color_primaries") else None
+    color_range = str(video.get("color_range")) if video and video.get("color_range") else None
+    is_hdr = bool(
+        (color_transfer or "").lower() in {"smpte2084", "arib-std-b67"}
+        or (color_space or "").lower().startswith("bt2020")
+        or (color_primaries or "").lower() == "bt2020"
+    )
+
+    fmt_bitrate = _as_int((data.get("format") or {}).get("bit_rate")) if isinstance(data.get("format"), dict) else None
+    video_bitrate = _as_int(video.get("bit_rate")) if video is not None else None
+    if video_bitrate is None:
+        video_bitrate = fmt_bitrate
+    audio_bitrate = _as_int(audio.get("bit_rate")) if audio is not None else None
+    audio_sample_rate = _as_int(audio.get("sample_rate")) if audio is not None else None
+
     rotation = _extract_rotation(video) if video is not None else 0
     is_vfr = _detect_vfr(video) if video is not None else False
 
@@ -177,6 +211,16 @@ def parse_probe_json(data: dict[str, Any], *, path: str) -> MediaInfo:
         channel_layout=(
             str(audio.get("channel_layout")) if audio and audio.get("channel_layout") else None
         ),
+        audio_bitrate=audio_bitrate,
+        audio_sample_rate=audio_sample_rate,
+        video_bitrate=video_bitrate,
+        pix_fmt=pix_fmt,
+        bit_depth=bit_depth,
+        color_space=color_space,
+        color_transfer=color_transfer,
+        color_primaries=color_primaries,
+        color_range=color_range,
+        is_hdr=is_hdr,
         rotation=rotation,
         is_vfr=is_vfr,
     )

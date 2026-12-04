@@ -1,26 +1,49 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
-import { Sparkles, Video, BarChart3, Palette, Cpu, Zap, Sun, Moon, Plus, X, CheckCircle2, AlertCircle } from "lucide-react";
+import {
+  Sparkles,
+  Video,
+  BarChart3,
+  Palette,
+  Cpu,
+  Zap,
+  Sun,
+  Moon,
+  Plus,
+  X,
+  CheckCircle2,
+  AlertCircle,
+  Shield,
+  CreditCard,
+  LogOut,
+  LogIn,
+} from "lucide-react";
 import { api } from "@/lib/api";
 import { ProviderStatus } from "@/types";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 export const Header: React.FC = () => {
   const pathname = usePathname();
-  const { theme, toggleTheme } = useStudio();
+  const router = useRouter();
+  const { theme, toggleTheme, user, authLoading, logout } = useStudio();
   const [status, setStatus] = useState<ProviderStatus | null>(null);
   const [showDiag, setShowDiag] = useState(false);
   const [diag, setDiag] = useState<Record<string, unknown> | null>(null);
   const [transCap, setTransCap] = useState<{ argos_installed: boolean; installed_pairs: string[]; llm_available: boolean } | null>(null);
 
   useEffect(() => {
+    if (!user) {
+      setStatus(null);
+      return;
+    }
     api.getProviderStatus().then(setStatus).catch(() => {});
-  }, []);
+  }, [user?.id]);
 
   const openDiagnostics = async () => {
+    if (!user?.is_admin) return;
     setShowDiag(true);
     if (!diag) {
       const [d, t] = await Promise.all([
@@ -30,6 +53,11 @@ export const Header: React.FC = () => {
       if (d) setDiag(d);
       if (t) setTransCap(t);
     }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    router.push("/");
   };
 
   const navLink = (
@@ -53,6 +81,10 @@ export const Header: React.FC = () => {
     );
   };
 
+  const isLanding = pathname === "/";
+  const hasToolAccess = Boolean(user?.is_admin || user?.entitlement?.has_access);
+  const newVideoHref = hasToolAccess ? "/projects/new" : "/plans";
+
   return (
     <header className="border-b border-cf-border bg-cf-bg/92 backdrop-blur-md sticky top-0 z-50">
       <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
@@ -71,19 +103,54 @@ export const Header: React.FC = () => {
             </div>
           </Link>
 
-          <nav className="flex items-center gap-1">
-            {navLink("/", "Projects", Video)}
-            {navLink("/presets", "Presets", Palette)}
-            {navLink("/analytics", "Analytics", BarChart3)}
-          </nav>
+          {user && hasToolAccess ? (
+            <nav className="flex items-center gap-1">
+              {navLink("/studio", "Studio", Video)}
+              {navLink("/presets", "Presets", Palette)}
+              {navLink("/analytics", "Analytics", BarChart3)}
+              {!user.is_admin && navLink("/plans", "Plans", CreditCard)}
+              {user.is_admin && !isLanding && navLink("/admin", "Admin", Shield)}
+            </nav>
+          ) : user ? (
+            <nav className="flex items-center gap-1">
+              <Link
+                href="/#showcase"
+                className="hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-cf-muted hover:text-cf-text hover:bg-cf-raised/60 transition-colors"
+              >
+                Showcase
+              </Link>
+              <Link
+                href="/#pricing"
+                className="hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-cf-muted hover:text-cf-text hover:bg-cf-raised/60 transition-colors"
+              >
+                Pricing
+              </Link>
+              {navLink("/plans", "Plans", CreditCard)}
+            </nav>
+          ) : (
+            <nav className="hidden sm:flex items-center gap-1">
+              <Link
+                href="/#showcase"
+                className="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-cf-muted hover:text-cf-text hover:bg-cf-raised/60 transition-colors"
+              >
+                Showcase
+              </Link>
+              <Link
+                href="/#pricing"
+                className="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-cf-muted hover:text-cf-text hover:bg-cf-raised/60 transition-colors"
+              >
+                Pricing
+              </Link>
+            </nav>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {status && (
+          {user?.is_admin && !isLanding && status && (
             <button
               type="button"
               onClick={openDiagnostics}
-              title={`Encoder: ${status.hw_encoder || "libx264"} | Whisper: ${status.whisper_model} | Click for System Diagnostics`}
+              title={`Encoder: ${status.hw_encoder || "libx264"} | Whisper: ${status.whisper_model} | Click for Admin Diagnostics`}
               className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono tabular-nums font-medium border cursor-pointer transition-colors ${
                 status.gpu_accelerated
                   ? "bg-cf-moss text-cf-accent border-cf-accent/35 hover:border-cf-accent/65"
@@ -98,10 +165,31 @@ export const Header: React.FC = () => {
               ) : (
                 <>
                   <Cpu className="w-3 h-3 text-cf-dim" />
-                  <span>Local CPU · Zero Cost</span>
+                  <span>Admin · Unlimited</span>
                 </>
               )}
             </button>
+          )}
+
+          {user && !user.is_admin && (
+            <Link
+              href="/plans"
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
+                user.entitlement?.has_access
+                  ? "bg-cf-moss text-cf-accent border-cf-accent/35"
+                  : "bg-cf-panel text-cf-warn border-cf-warn/40"
+              }`}
+            >
+              <span>
+                {user.entitlement?.has_access
+                  ? `${user.entitlement.plan_name || "Pro"} · ${
+                      user.entitlement.clips_limit < 0
+                        ? "∞"
+                        : `${user.entitlement.clips_used}/${user.entitlement.clips_limit}`
+                    }`
+                  : "Free · Upgrade"}
+              </span>
+            </Link>
           )}
 
           <button
@@ -114,17 +202,56 @@ export const Header: React.FC = () => {
             {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          <Link
-            href="/projects/new"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 active:bg-cf-accent/80 text-cf-accent-ink text-xs sm:text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/55"
-          >
-            <Plus className="w-4 h-4" />
-            <span className="hidden sm:inline">New Video</span>
-          </Link>
+          {!authLoading && user ? (
+            <>
+              {hasToolAccess ? (
+                <Link
+                  href={newVideoHref}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 active:bg-cf-accent/80 text-cf-accent-ink text-xs sm:text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/55"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span className="hidden sm:inline">New Video</span>
+                </Link>
+              ) : (
+                <Link
+                  href="/plans"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 active:bg-cf-accent/80 text-cf-accent-ink text-xs sm:text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/55"
+                >
+                  <CreditCard className="w-4 h-4" />
+                  <span className="hidden sm:inline">Unlock Studio</span>
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={handleLogout}
+                title={`Signed in as ${user.email} · Sign out`}
+                className="p-2 rounded-lg border border-cf-border bg-cf-panel hover:bg-cf-raised text-cf-muted hover:text-cf-error transition-colors"
+                aria-label="Sign out"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </>
+          ) : !authLoading ? (
+            <div className="flex items-center gap-2">
+              <Link
+                href="/login"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cf-border bg-cf-panel hover:bg-cf-raised text-cf-text text-xs sm:text-sm font-medium transition-colors"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In
+              </Link>
+              <Link
+                href="/signup"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 text-cf-accent-ink text-xs sm:text-sm font-semibold transition-colors"
+              >
+                Get Started
+              </Link>
+            </div>
+          ) : null}
         </div>
       </div>
 
-      {showDiag && (
+      {showDiag && user?.is_admin && (
         <div className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-cf-panel border border-cf-border rounded-xl max-w-lg w-full overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 border-b border-cf-border bg-cf-deep/75 flex items-center justify-between">

@@ -74,6 +74,16 @@ class MediaInfo(BaseModel):
     audio_codec: str | None = None
     audio_channels: int | None = None
     channel_layout: str | None = None
+    audio_bitrate: int | None = None
+    audio_sample_rate: int | None = None
+    video_bitrate: int | None = None
+    pix_fmt: str | None = None
+    bit_depth: int | None = None
+    color_space: str | None = None
+    color_transfer: str | None = None
+    color_primaries: str | None = None
+    color_range: str | None = None
+    is_hdr: bool = False
     rotation: int = 0
     is_vfr: bool = False
 
@@ -191,6 +201,55 @@ class ShotFramingPlan(BaseModel):
     validation_passed: bool = True
 
 
+class CharacterAppearance(BaseModel):
+    """A timestamped detection of a recurring character in the main video."""
+
+    t: Seconds
+    x: int
+    y: int
+    width: int
+    height: int
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+class CharacterProfile(BaseModel):
+    """Engine-independent profile of a detected character in the source video."""
+
+    id: str
+    name: str
+    thumbnail_url: str | None = None
+    appearance_count: int = 0
+    avg_x_ratio: float = Field(default=0.5, ge=0.0, le=1.0)
+    first_seen: Seconds = 0.0
+    last_seen: Seconds = 0.0
+    sample_times: list[float] = Field(default_factory=list)
+    appearances: list[CharacterAppearance] = Field(default_factory=list)
+    descriptor: list[float] = Field(default_factory=list)
+    selected: bool = True
+
+
+class TimelineCharacterRule(BaseModel):
+    """Main-video timeline range assigning focus to a character or framing mode."""
+
+    id: str
+    start: Seconds
+    end: Seconds
+    character_id: str | None = None
+    mode: Literal["focus_character", "keep_selected", "group_all", "center", "auto"] = "focus_character"
+    stability_mode: Literal["steady_lock", "smooth_follow"] = "steady_lock"
+
+
+class CharacterFocusPlan(BaseModel):
+    """Project-wide character selection and timeline crop focus configuration."""
+
+    characters: list[CharacterProfile] = Field(default_factory=list)
+    selected_character_ids: list[str] = Field(default_factory=list)
+    filter_clips_by_selected: bool = False
+    timeline_rules: list[TimelineCharacterRule] = Field(default_factory=list)
+    smoothness_preset: Literal["ultra_steady", "balanced", "responsive"] = "ultra_steady"
+    scanned_at: str | None = None
+
+
 class ClipEditInstruction(BaseModel):
     """Per-clip edit instruction produced by the editing director.
 
@@ -228,6 +287,7 @@ class ClipEditInstruction(BaseModel):
     framing_mode: str = "single_speaker"
     caption_safe_margin_v: int | None = None
     shot_plans: list[ShotFramingPlan] | None = None
+    character_focus_used: list[str] | None = None
 
 
 class EditPlan(BaseModel):

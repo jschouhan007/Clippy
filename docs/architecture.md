@@ -5,41 +5,41 @@
 ## 1. High-Level Flow
 
 ```text
-Browser UI (Next.js / React)            CLI / watch-folder (viralcut CLI)
-        |                                        |
-        +-------------------+--------------------+
-                            v
-                  Backend API (FastAPI)
-                            |
-        +-------------------+---------------------------------+
-        |                   |                                 |
- Project & Media      Job manager (checkpointed,        AI provider router
- service (SQLite)     resumable, stage cache)            |-- Groq adapter (optional)
-                            |                            |-- DeepSeek adapter (optional)
-                            |                            |-- Local LLM (Ollama)
-                            |                            |-- Heuristic engine (offline)
-                            v
-                  Media Analysis Pipeline
-                    |-- FFprobe (container, streams, VFR, rotation)
-                    |-- Audio extraction (16kHz mono WAV)
-                    |-- faster-whisper ASR (word timestamps + VAD)
-                    |-- Segmentation (topic/sentence units)
-                    |-- Candidate generation + boundary snapping
-                    |-- Ranking (hybrid: heuristics + optional LLM)
-                            |
-                            v
-                  Editing & Render Engine
-                    |-- Validated Edit Plan (Pydantic v2)
-                    |-- Smart crop / centering to 9:16 (1080x1920)
-                    |-- Styled burned-in captions (ASS subtitles)
-                    |-- FFmpeg accurate seek + x264/AAC encode
-                    |-- Atomic output rename (.part.mp4 -> .mp4)
-                    |-- Representative thumbnail extraction
-                            |
-                            v
-                  Automated QA Validator
-                    |-- 7-point QA check (decodable, duration, audio, resolution)
-                    |-- JSON report generation
+Desktop (Electron 33) / Browser (Next.js / React)   CLI / watch-folder (viralcut CLI)
+        |                                                     |
+        +--------------------------+--------------------------+
+                                   v
+                         Backend API (FastAPI)
+                                   |
+        +--------------------------+----------------------------------+
+        |                          |                                  |
+ Project, Auth, Billing &   Job Scheduler + Bounded            AI Provider Router
+ Social Publishing (SQLite) Render Workers (StageCache)          |-- OpenRouter / NVIDIA Nemotron (optional hosted)
+                                   |                             |-- Groq / Gemini / OpenAI-compat (optional)
+                                   |                             |-- Local LLM (Ollama)
+                                   |                             |-- Heuristic / AI Director Engine (always-on offline fallback)
+                                   v
+                         Media Analysis Pipeline
+                           |-- FFprobe (container, streams, VFR, rotation, HDR)
+                           |-- Audio extraction (16kHz mono WAV)
+                           |-- faster-whisper ASR (+ optional Groq Whisper)
+                           |-- Segmentation (topic/sentence units)
+                           |-- Candidate generation (up to 180s / strict <60s) + boundary snapping
+                           |-- Ranking (hybrid: rule scorer + analytics boost + optional LLM)
+                                   |
+                                   v
+                         Editing, FX & Render Engine
+                           |-- Validated EditPlan, FxScene & ClipTimelinePlan (Pydantic v2)
+                           |-- Smart framing (face-tracked vertical 9:16, blurred-fit, split-screen)
+                           |-- Styled burned-in captions (ASS/SRT subtitles, zero unwanted auto-hook banners)
+                           |-- Acoustic beats, speed-ramps/freezes, ducked music & SFX audio bus
+                           |-- FFmpeg accurate seek + quality-preserving x264/HEVC/NVENC/AAC encode
+                           |-- Atomic output rename (.part.mp4 -> .mp4) & 480p before/after preview
+                                   |
+                                   v
+                         Automated QA & Distribution
+                           |-- 7-point QA check (decodable, duration, audio, resolution)
+                           |-- ZIP bundle + optional YouTube Shorts / TikTok / Instagram Reels publishing
 ```
 
 ## 2. Core Architectural Principles

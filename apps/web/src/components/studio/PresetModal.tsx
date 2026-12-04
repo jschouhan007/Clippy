@@ -67,13 +67,37 @@ export const PresetModal: React.FC<PresetModalProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
-      const parsed = JSON.parse(importJson);
-      const presetId = slugify(parsed.id || parsed.name || `imported_${Date.now()}`);
+      const rawParsed: unknown = JSON.parse(importJson);
+      if (!rawParsed || typeof rawParsed !== "object" || Array.isArray(rawParsed)) {
+        throw new Error("Preset JSON must be a plain JSON object.");
+      }
+      const parsed = rawParsed as Record<string, unknown>;
+      const rawName = typeof parsed.name === "string" ? parsed.name.trim() : "";
+      const rawId = typeof parsed.id === "string" ? parsed.id.trim() : "";
+      const hasConfigKey = [
+        "caption_style",
+        "font_size",
+        "max_words",
+        "uppercase",
+        "caption_color",
+        "aspect_ratio",
+        "crop_strategy",
+      ].some((k) => k in parsed);
+      if (!rawName && !rawId && !hasConfigKey) {
+        throw new Error("Preset JSON does not contain recognized style fields.");
+      }
+      if ("font_size" in parsed && (typeof parsed.font_size !== "number" || !Number.isFinite(parsed.font_size))) {
+        throw new Error("Invalid preset field: font_size must be a number.");
+      }
+      if ("max_words" in parsed && (typeof parsed.max_words !== "number" || !Number.isFinite(parsed.max_words))) {
+        throw new Error("Invalid preset field: max_words must be a number.");
+      }
+      const presetId = slugify(rawId || rawName || `imported_${Date.now()}`);
       const created = await api.createPreset({
         ...currentConfig,
-        ...parsed,
+        ...(parsed as Partial<typeof currentConfig>),
         id: presetId,
-        name: parsed.name || presetId,
+        name: rawName || presetId,
       });
       toast.success(`Imported preset "${created.name}"!`);
       onSaved(created);

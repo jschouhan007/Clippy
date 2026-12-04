@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from viralcut.api.deps import get_db
+from viralcut.api.deps import get_db, require_owned_project, require_subscribed_user
 from viralcut.projects import db as db_ops
 
 router = APIRouter(tags=["analytics"])
@@ -57,35 +57,42 @@ def _format_analytics(row: db_ops.ClipAnalytics) -> dict[str, Any]:
 
 
 @router.get("/analytics/summary")
-def analytics_summary(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Return aggregated analytics & ranking feedback signals across all projects."""
-    return db_ops.get_analytics_summary(db)
+def analytics_summary(
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return aggregated analytics & ranking feedback signals scoped to owner (or all for admin)."""
+    return db_ops.get_analytics_summary(db, user_id=None if user.is_admin else user.id)
 
 
 @router.get("/analytics")
-def list_all_analytics(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """List all clip analytics entries newest first."""
-    return [_format_analytics(r) for r in db_ops.list_clip_analytics(db)]
+def list_all_analytics(
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List clip analytics entries newest first scoped to owner."""
+    return [_format_analytics(r) for r in db_ops.list_clip_analytics(db, user_id=None if user.is_admin else user.id)]
 
 
 @router.get("/projects/{project_id}/analytics")
-def list_project_analytics(project_id: str, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def list_project_analytics(
+    project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
     """List analytics entries for a single project."""
+    require_owned_project(db, project_id, user)
     return [_format_analytics(r) for r in db_ops.list_clip_analytics(db, project_id=project_id)]
 
 
 @router.post("/analytics", status_code=status.HTTP_201_CREATED)
 def log_clip_analytics(
     payload: AnalyticsCreateRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Record clip views/engagement to feed back into ranking & style recommendations."""
-    project = db_ops.get_project(db, payload.project_id)
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Project '{payload.project_id}' not found.",
-        )
+    require_owned_project(db, payload.project_id, user)
     row = db_ops.record_clip_analytics(
         db,
         project_id=payload.project_id,
@@ -110,10 +117,15 @@ def log_clip_analytics(
 
 
 @router.delete("/analytics/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_analytics_record(record_id: str, db: Session = Depends(get_db)) -> None:
-    """Remove an analytics entry."""
+def delete_analytics_record(
+    record_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> None:
+    """Remove an analytics entry (ownership checked)."""
     row = db.get(db_ops.ClipAnalytics, record_id)
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analytics entry not found.")
+    require_owned_project(db, row.project_id, user)
     db.delete(row)
     db.commit()

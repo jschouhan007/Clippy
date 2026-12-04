@@ -359,40 +359,80 @@ def detect_hw_encoder() -> str:
     return "libx264"
 
 
-def get_hw_encoder_args(encoder_name: str, crf: int, preset: str) -> list[str]:
-    """Return the encoder-specific CLI arguments for the given H.264 encoder.
+def get_hw_encoder_args(
+    encoder_name: str,
+    crf: int,
+    preset: str,
+    *,
+    video_codec: str = "h264",
+    prefer_cpu_quality: bool = False,
+) -> list[str]:
+    """Return quality-oriented encoder arguments for H.264 / H.265 export.
 
-    Maps each hardware encoder to its optimal quality/speed settings while
-    keeping the same quality target as ``libx264 -crf``.
+    For ``maximum`` quality (``prefer_cpu_quality=True``), falls back to CPU
+    ``libx264``/``libx265`` with 10-bit-safe precision and full psy-RD instead of
+    speed-focused GPU modes.
     """
-    if encoder_name == "h264_nvenc":
+    codec = (video_codec or "h264").strip().lower()
+    use_enc = encoder_name
+    if prefer_cpu_quality:
+        use_enc = "libx265" if codec == "h265" else "libx264"
+    elif codec == "h265":
+        use_enc = "hevc_nvenc" if encoder_name == "h264_nvenc" else "libx265"
+
+    if use_enc == "h264_nvenc":
         return [
             "-c:v", "h264_nvenc",
-            "-preset", "p4",
+            "-preset", "p6",
+            "-tune", "hq",
             "-rc", "vbr",
             "-cq", str(crf),
+            "-spatial-aq", "1",
+            "-temporal-aq", "1",
+            "-rc-lookahead", "20",
+            "-profile:v", "high",
             "-pix_fmt", "yuv420p",
         ]
-    elif encoder_name == "h264_qsv":
+    if use_enc == "hevc_nvenc":
+        return [
+            "-c:v", "hevc_nvenc",
+            "-preset", "p6",
+            "-tune", "hq",
+            "-rc", "vbr",
+            "-cq", str(crf),
+            "-spatial-aq", "1",
+            "-tag:v", "hvc1",
+            "-pix_fmt", "yuv420p",
+        ]
+    if use_enc == "h264_qsv":
         return [
             "-c:v", "h264_qsv",
-            "-preset", "medium",
+            "-preset", "slower",
             "-global_quality", str(crf),
+            "-look_ahead", "1",
             "-pix_fmt", "yuv420p",
         ]
-    elif encoder_name == "h264_amf":
+    if use_enc == "h264_amf":
         return [
             "-c:v", "h264_amf",
-            "-quality", "speed",
+            "-quality", "quality",
             "-rc", "cqp",
             "-qp_i", str(crf),
             "-qp_p", str(crf),
             "-pix_fmt", "yuv420p",
         ]
-    else:
+    if use_enc == "libx265":
         return [
-            "-c:v", "libx264",
+            "-c:v", "libx265",
             "-preset", preset,
             "-crf", str(crf),
+            "-tag:v", "hvc1",
             "-pix_fmt", "yuv420p",
         ]
+    return [
+        "-c:v", "libx264",
+        "-preset", preset,
+        "-crf", str(crf),
+        "-profile:v", "high",
+        "-pix_fmt", "yuv420p",
+    ]

@@ -86,15 +86,19 @@ def build_music_chain(
         "asetpts=PTS-STARTPTS[mbed]",
     ]
     if duck:
+        mk_lbl = f"{main_label}_mk"
+        mix_lbl = f"{main_label}_mix"
+        chains.append(f"[{main_label}]asplit=2[{mk_lbl}][{mix_lbl}]")
         chains.append(
-            f"[mbed][{main_label}]sidechaincompress="
+            f"[mbed][{mk_lbl}]sidechaincompress="
             f"threshold={duck_threshold:g}:ratio={duck_ratio:g}:"
             "attack=5:release=250[mduck]"
         )
     else:
+        mix_lbl = main_label
         chains.append("[mbed]anull[mduck]")
     chains.append(
-        f"[{main_label}][mduck]amix=inputs=2:duration=first:"
+        f"[{mix_lbl}][mduck]amix=inputs=2:duration=first:"
         f"dropout_transition=0[{out_label}]"
     )
     return chains

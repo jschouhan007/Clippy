@@ -50,17 +50,28 @@ def build_punch_in_crop_filter(
 ) -> str:
     """Build an FFmpeg video filter string that smoothly punches in on the focal area.
 
-    Uses FFmpeg's conditional expressions to crop by `1/zoom` during `[start, start+duration]`
-    and re-scale back to `width:height` with square pixels.
+    Uses smooth cosine easing over ``config.ease_duration`` seconds at entry and
+    exit while cropping toward ``iw/zoom`` and re-scaling back to ``width:height``.
     """
     s = config.start
     e = config.start + config.duration
     z = config.zoom
+    ease = max(0.0, min(float(config.ease_duration), config.duration * 0.45))
 
-    # Calculate dimensions: when zoomed in, crop window is smaller (1/z)
+    if ease <= 0.01:
+        w_in = f"iw/{z:.3f}"
+        h_in = f"ih/{z:.3f}"
+    else:
+        ramp_in = f"0.5*(1-cos(PI*clip((t-{s:.2f})/{ease:.2f},0,1)))"
+        ramp_out = f"0.5*(1-cos(PI*clip(({e:.2f}-t)/{ease:.2f},0,1)))"
+        env = f"min({ramp_in},{ramp_out})"
+        # Smoothly blend from full width (iw) to zoomed width (iw/z) & ensure even ints
+        w_in = f"trunc((iw-(iw-(iw/{z:.3f}))*{env})/2)*2"
+        h_in = f"trunc((ih-(ih-(ih/{z:.3f}))*{env})/2)*2"
+
     filter_expr = (
-        f"crop=w='if(between(t,{s:.2f},{e:.2f}),iw/{z:.3f},iw)':"
-        f"h='if(between(t,{s:.2f},{e:.2f}),ih/{z:.3f},ih)':"
+        f"crop=w='if(between(t,{s:.2f},{e:.2f}),{w_in},iw)':"
+        f"h='if(between(t,{s:.2f},{e:.2f}),{h_in},ih)':"
         f"x='(iw-ow)/2':y='(ih-oh)/2',"
         f"scale={width}:{height},"
         "setsar=1"

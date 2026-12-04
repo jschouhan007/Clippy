@@ -85,6 +85,8 @@ class FaceBox:
     partially_clipped: bool = False
     interpolated: bool = False
     source: str = "frontal"
+    character_id: str | None = None
+    character_name: str | None = None
 
     @property
     def center_x(self) -> float:
@@ -115,6 +117,8 @@ class FaceBox:
             "partially_clipped": self.partially_clipped,
             "interpolated": self.interpolated,
             "source": self.source,
+            "character_id": self.character_id,
+            "character_name": self.character_name,
         }
 
 
@@ -200,6 +204,7 @@ class FramingInspection:
     keyframes: list[CropKeyframe]
     observations: list[FaceObservation]
     shots: list[ShotCropSolution] = field(default_factory=list)
+    character_focus_used: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -216,6 +221,7 @@ class FramingInspection:
             "crop_box": self.crop_box.model_dump(mode="json"),
             "keyframes": [kf.model_dump(mode="json") for kf in self.keyframes],
             "observations": [obs.as_dict() for obs in self.observations],
+            "character_focus_used": list(self.character_focus_used),
             "shots": [
                 {
                     "shot_id": s.shot_id,
@@ -633,6 +639,181 @@ def track_motion_region(
     return insp.keyframes
 
 
+def _rebase_timeline_rules(
+    character_focus: dict[str, Any] | None,
+    in_point: float,
+    out_point: float,
+) -> list[dict[str, Any]]:
+    """Rebase main-video timeline rules onto clip-relative ``[0, duration]``."""
+    if not character_focus:
+        return []
+    duration = max(0.1, out_point - in_point)
+    raw_rules = character_focus.get("timeline_rules") or []
+    rebased: list[dict[str, Any]] = []
+    for raw in raw_rules:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            r_start = float(raw.get("start", 0.0))
+            r_end = float(raw.get("end", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if r_end <= in_point or r_start >= out_point:
+            continue
+        rel_start = max(0.0, r_start - in_point)
+        rel_end = min(duration, r_end - in_point)
+        if rel_end - rel_start <= 0.05:
+            continue
+        rebased.append(
+            {
+                "id": raw.get("id") or "",
+                "rel_start": round(rel_start, 4),
+                "rel_end": round(rel_end, 4),
+                "character_id": raw.get("character_id"),
+                "mode": str(raw.get("mode") or "focus_character"),
+                "stability_mode": str(raw.get("stability_mode") or "steady_lock"),
+            }
+        )
+    rebased.sort(key=lambda r: (r["rel_start"], r["rel_end"]))
+    return rebased
+
+
+def _active_rule_for_shot(
+    rebased_rules: list[dict[str, Any]],
+    shot_start_t: float,
+    shot_end_t: float,
+) -> dict[str, Any] | None:
+    """Return the timeline rule covering the majority of a shot span."""
+    if not rebased_rules:
+        return None
+    mid_t = 0.5 * (shot_start_t + shot_end_t)
+    for r in rebased_rules:
+        if r["rel_start"] - 1e-4 <= mid_t <= r["rel_end"] + 1e-4:
+            return r
+    best_rule: dict[str, Any] | None = None
+    best_ov = 0.0
+    for r in rebased_rules:
+        ov = min(shot_end_t, r["rel_end"]) - max(shot_start_t, r["rel_start"])
+        if ov > best_ov:
+            best_ov = ov
+            best_rule = r
+    return best_rule if best_ov > 0.05 else None
+
+
+def _resolve_smoothness_settings(
+    character_focus: dict[str, Any] | None,
+    active_rule: dict[str, Any] | None,
+    base_switch_lead_s: float,
+) -> tuple[float, MotionLimits]:
+    """Tune switch hysteresis and QP camera motion limits from stability preset."""
+    if not character_focus and not active_rule:
+        return base_switch_lead_s, MotionLimits()
+
+    preset = str((character_focus or {}).get("smoothness_preset") or "ultra_steady").strip().lower()
+    rule_stab = str((active_rule or {}).get("stability_mode") or "").strip().lower()
+
+    if rule_stab == "steady_lock" or preset == "ultra_steady":
+        return (
+            max(base_switch_lead_s, 1.35),
+            MotionLimits(
+                speed_weight=18.0,
+                accel_weight=6.5,
+                max_speed_ratio=1.15,
+                max_accel_ratio=4.0,
+                brief_gap_max_s=1.80,
+            ),
+        )
+    if preset == "responsive" or rule_stab == "smooth_follow":
+        return max(base_switch_lead_s, 0.45), MotionLimits()
+    # balanced
+    return (
+        max(base_switch_lead_s, 0.85),
+        MotionLimits(
+            speed_weight=11.0,
+            accel_weight=4.0,
+            max_speed_ratio=1.80,
+            max_accel_ratio=6.0,
+            brief_gap_max_s=1.40,
+        ),
+    )
+
+
+def _match_shot_tracks_to_characters(
+    shot_samples: list[_DecodedSample],
+    shot_tracks: list[dict[int, Detection]],
+    profiles: list[dict[str, Any]],
+    *,
+    source_width: int,
+) -> dict[int, dict[str, Any]]:
+    """Match shot tracks cleanly 1-to-1 against scanned CharacterProfile entries."""
+    if not profiles or not shot_tracks:
+        return {}
+
+    from viralcut.vision.character_scanner import compute_face_descriptor, descriptor_similarity
+
+    track_frames: dict[int, list[tuple[Any, Detection]]] = {}
+    track_xs: dict[int, list[float]] = {}
+    for fi, fdict in enumerate(shot_tracks):
+        frame = shot_samples[fi].frame if fi < len(shot_samples) else None
+        for tid, det in fdict.items():
+            track_xs.setdefault(tid, []).append(det.center_x / max(1, source_width))
+            if frame is not None:
+                lst = track_frames.setdefault(tid, [])
+                if len(lst) < 5:
+                    lst.append((frame, det))
+
+    if not track_xs:
+        return {}
+
+    track_descs: dict[int, list[float]] = {}
+    for tid, samples_for_tid in track_frames.items():
+        vecs: list[list[float]] = []
+        for frame, det in samples_for_tid:
+            vec = compute_face_descriptor(frame, det.x, det.y, det.width, det.height)
+            if vec:
+                vecs.append(vec)
+        if vecs:
+            dim = len(vecs[0])
+            mean_vec = [sum(v[k] for v in vecs) / len(vecs) for k in range(dim)]
+            norm = math.sqrt(sum(val * val for val in mean_vec))
+            if norm > 1e-8:
+                track_descs[tid] = [val / norm for val in mean_vec]
+
+    candidates: list[tuple[float, int, dict[str, Any]]] = []
+    for tid, xs in track_xs.items():
+        med_x = statistics.median(xs)
+        t_desc = track_descs.get(tid) or []
+        for prof in profiles:
+            pid = prof.get("id")
+            if not pid:
+                continue
+            p_desc = prof.get("descriptor") or []
+            p_x = float(prof.get("avg_x_ratio", 0.5))
+            spatial_prox = max(0.0, 1.0 - abs(med_x - p_x) * 2.2)
+            if t_desc and p_desc and len(t_desc) == len(p_desc):
+                sim = descriptor_similarity(t_desc, p_desc)
+                if sim >= 0.42:
+                    score = sim * 0.92 + spatial_prox * 0.08
+                    candidates.append((score, tid, prof))
+            else:
+                if abs(med_x - p_x) <= 0.34:
+                    candidates.append((0.65 + spatial_prox * 0.30, tid, prof))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    matched: dict[int, dict[str, Any]] = {}
+    used_chars: set[str] = set()
+    for _score, tid, prof in candidates:
+        cid = str(prof["id"])
+        if tid in matched or cid in used_chars:
+            continue
+        matched[tid] = {
+            "id": cid,
+            "name": str(prof.get("name") or cid),
+        }
+        used_chars.add(cid)
+    return matched
+
+
 def _choose_protected_tracks_for_shot(
     shot_samples: list[_DecodedSample],
     shot_tracks: list[dict[int, Detection]],
@@ -646,6 +827,9 @@ def _choose_protected_tracks_for_shot(
     override: CropOverride | None = None,
     speaker_switch_lead_s: float = 0.50,
     allow_padded_fallback: bool = True,
+    track_character_map: dict[int, dict[str, Any]] | None = None,
+    selected_character_ids: set[str] | None = None,
+    active_rule: dict[str, Any] | None = None,
 ) -> tuple[list[list[int]], list[int | None], int, bool]:
     """Choose required track_id(s) to protect per frame inside one contiguous shot.
 
@@ -707,6 +891,69 @@ def _choose_protected_tracks_for_shot(
         req_per_frame = [[chosen] if chosen in fdict else ([next(iter(fdict))] if fdict else []) for fdict in shot_tracks]
         leaders = [chosen if chosen in fdict else None for fdict in shot_tracks]
         return req_per_frame, leaders, 0, len(foreground_tids) >= 2
+
+    # Timeline character rule overrides (when no per-clip face index override is active)
+    tmap = track_character_map or {}
+    if active_rule:
+        rule_mode = str(active_rule.get("mode") or "focus_character").lower()
+        if rule_mode == "center":
+            return [[] for _ in range(n)], [None] * n, 0, False
+        if rule_mode == "focus_character":
+            target_cid = active_rule.get("character_id")
+            if target_cid:
+                matching_tids = [
+                    tid for tid in stats
+                    if (tmap.get(tid) or {}).get("id") == target_cid
+                ]
+                if matching_tids:
+                    chosen = max(
+                        matching_tids,
+                        key=lambda tid: (
+                            stats[tid]["face_hits"],
+                            stats[tid]["hits"],
+                            statistics.median(stats[tid]["areas"]),
+                        ),
+                    )
+                    steady_hold = str(active_rule.get("stability_mode") or "steady_lock").lower() == "steady_lock"
+                    req_per_frame = [
+                        [chosen]
+                        if chosen in fdict
+                        else ([] if steady_hold else ([next(iter(fdict))] if fdict else []))
+                        for fdict in shot_tracks
+                    ]
+                    leaders = [chosen if chosen in fdict else None for fdict in shot_tracks]
+                    return req_per_frame, leaders, 0, False
+        elif rule_mode == "group_all":
+            pool = foreground_ltr
+            if selected_character_ids:
+                sel_pool = [
+                    tid for tid in foreground_ltr
+                    if (tmap.get(tid) or {}).get("id") in selected_character_ids
+                ]
+                if sel_pool:
+                    pool = sel_pool
+            req_group = [
+                [tid for tid in pool if tid in fdict] or ([next(iter(fdict))] if fdict else [])
+                for fdict in shot_tracks
+            ]
+            leaders = [pool[0] if pool and pool[0] in fdict else None for fdict in shot_tracks]
+            return req_group, leaders, 0, len(pool) >= 2
+
+    # Restrict candidate selection to selected characters (checking all candidate tracks so
+    # smaller/further-back selected subjects are still preserved cleanly).
+    if selected_character_ids and tmap:
+        selected_fg = [
+            tid for tid in foreground_tids
+            if (tmap.get(tid) or {}).get("id") in selected_character_ids
+        ]
+        if not selected_fg:
+            selected_fg = [
+                tid for tid in candidate_stats
+                if (tmap.get(tid) or {}).get("id") in selected_character_ids
+            ]
+        if selected_fg:
+            foreground_tids = selected_fg
+            foreground_ltr = sorted(foreground_tids, key=lambda tid: statistics.median(candidate_stats[tid]["xs"]))
 
     # Single persistent subject
     if len(foreground_tids) == 1:
@@ -859,6 +1106,7 @@ def inspect_clip_framing(
     rotation: int = 0,
     speaker_switch_lead_s: float = 0.50,
     max_gap_interpolate_s: float = 0.45,
+    character_focus: dict[str, Any] | None = None,
 ) -> FramingInspection:
     """Analyze original source frames, split hard cuts into shots, protect whole heads,
     solve smoothed shot-level crop trajectories with containment guarantees, and trigger
@@ -1022,6 +1270,12 @@ def inspect_clip_framing(
     sample_times_all = [s.t_rel for s in samples]
     speech_energy_all = _extract_speech_energy_timeline(path, in_point, out_point, sample_times_all)
 
+    duration = max(0.1, out_point - in_point)
+    rebased_rules = _rebase_timeline_rules(character_focus, in_point, out_point)
+    character_profiles = list((character_focus or {}).get("characters") or [])
+    raw_selected_ids = (character_focus or {}).get("selected_character_ids") or []
+    selected_character_ids: set[str] = {str(cid) for cid in raw_selected_ids if cid}
+
     # Split samples cleanly into shots on hard cuts (scene_id transitions)
     shot_slices: list[tuple[int, int]] = []
     s_start = 0
@@ -1031,10 +1285,33 @@ def inspect_clip_framing(
             s_start = idx
     shot_slices.append((s_start, len(samples)))
 
+    # Split shots cleanly at timeline character rule boundaries so focus changes snap
+    # intentionally between timeline spans instead of whipping mid-shot.
+    if rebased_rules and len(samples) > 1:
+        rule_cuts = sorted({
+            round(t_val, 4)
+            for r in rebased_rules
+            for t_val in (r["rel_start"], r["rel_end"])
+            if 0.05 < t_val < duration - 0.05
+        })
+        if rule_cuts:
+            split_slices: list[tuple[int, int]] = []
+            for s0, s1 in shot_slices:
+                cur_start = s0
+                for idx in range(s0 + 1, s1):
+                    t_prev = samples[idx - 1].t_rel
+                    t_curr = samples[idx].t_rel
+                    if any(t_prev < rc <= t_curr for rc in rule_cuts):
+                        split_slices.append((cur_start, idx))
+                        cur_start = idx
+                split_slices.append((cur_start, s1))
+            shot_slices = split_slices
+
     tracker = ByteStyleTracker(max_gap_s=max_gap_interpolate_s)
     bias_x = float(override.focal_bias_x) if override else 0.0
-    duration = max(0.1, out_point - in_point)
     src_diag = math.hypot(source_width, source_height)
+    focus_used_ids: list[str] = []
+    focus_used_seen: set[str] = set()
 
     all_shots: list[ShotCropSolution] = []
     all_observations: list[FaceObservation] = []
@@ -1187,7 +1464,44 @@ def inspect_clip_framing(
         shot_times = [s.t_rel for s in shot_samples]
         interpolate_track_gaps(shot_times, shot_tracks, max_gap_s=max_gap_interpolate_s)
 
-        # Choose required tracks per frame (active speaker w/ 0.5s hysteresis vs group protection)
+        active_rule = _active_rule_for_shot(rebased_rules, shot_start_t, shot_end_t)
+        shot_switch_lead, shot_motion_limits = _resolve_smoothness_settings(
+            character_focus,
+            active_rule,
+            speaker_switch_lead_s,
+        )
+        track_character_map = (
+            _match_shot_tracks_to_characters(
+                shot_samples,
+                shot_tracks,
+                character_profiles,
+                source_width=source_width,
+            )
+            if character_profiles
+            else {}
+        )
+        rule_is_center = bool(active_rule and str(active_rule.get("mode") or "").lower() == "center")
+        rule_mode_low = str(active_rule.get("mode") or "").lower() if active_rule else ""
+        rule_target_cid = active_rule.get("character_id") if active_rule else None
+        target_visible_in_shot = bool(
+            rule_mode_low == "focus_character"
+            and rule_target_cid
+            and any(v.get("id") == rule_target_cid for v in track_character_map.values())
+        )
+        hold_missing_for_rule = bool(
+            not (override and override.target_face_index is not None)
+            and (rule_is_center or target_visible_in_shot)
+        )
+        # Whenever timeline rules are used and this shot lies in an empty unassigned gap,
+        # let automatic AI framing handle the scene freely without restricting tracks.
+        has_any_project_rules = bool((character_focus or {}).get("timeline_rules"))
+        shot_selected_ids = (
+            None
+            if (has_any_project_rules and active_rule is None)
+            else (selected_character_ids or None)
+        )
+
+        # Choose required tracks per frame (active speaker / timeline character lock vs group protection)
         req_tids_per_frame, leaders_per_frame, switches, is_shot_group = _choose_protected_tracks_for_shot(
             shot_samples,
             shot_tracks,
@@ -1198,8 +1512,11 @@ def inspect_clip_framing(
             crop_width=crop_width,
             crop_height=crop_height,
             override=override,
-            speaker_switch_lead_s=speaker_switch_lead_s,
+            speaker_switch_lead_s=shot_switch_lead,
             allow_padded_fallback=allow_padded_fallback,
+            track_character_map=track_character_map,
+            selected_character_ids=shot_selected_ids,
+            active_rule=active_rule,
         )
         total_switches += switches
         if is_shot_group:
@@ -1248,6 +1565,7 @@ def inspect_clip_framing(
                     )
                 m_act = mouths.get(tid, 0.0)
                 is_spk = bool(speech >= 0.14 and m_act >= 0.16 and (leader_tid is None or tid == leader_tid))
+                char_info = track_character_map.get(tid)
                 fb = FaceBox(
                     x=det.x,
                     y=det.y,
@@ -1262,15 +1580,20 @@ def inspect_clip_framing(
                     partially_clipped=hb.partially_clipped,
                     interpolated=(det.source == "interpolated"),
                     source=det.source,
+                    character_id=char_info["id"] if char_info else None,
+                    character_name=char_info["name"] if char_info else None,
                 )
                 boxes_ui.append(fb)
-                if tid in req_tids or not req_tids:
+                if (tid in req_tids) or (not req_tids and not hold_missing_for_rule):
                     required_pboxes.append(hb)
+                    if char_info and char_info["id"] not in focus_used_seen:
+                        focus_used_seen.add(char_info["id"])
+                        focus_used_ids.append(char_info["id"])
                     if leader_tid == tid or active_idx is None:
                         active_idx = ui_idx
 
             # When a face shot already exists, ignore stray motion-only fallback boxes so they never widen/break crop bounds
-            if not boxes_ui and shot_fallback_dets[local_i] is not None and not shot_has_faces:
+            if not boxes_ui and shot_fallback_dets[local_i] is not None and not shot_has_faces and not rule_is_center:
                 fbd = shot_fallback_dets[local_i]
                 assert fbd is not None
                 hb = expand_face_to_protected_head(
@@ -1381,7 +1704,7 @@ def inspect_clip_framing(
             crop_height=crop_height,
             tracking_mode_if_crop=shot_mode,
             clipped_subject_logged=shot_clipped_logged,
-            limits=MotionLimits(),
+            limits=shot_motion_limits,
             allow_padded_fallback=allow_padded_fallback,
             internal_cut_indices=internal_cuts,
         )
@@ -1543,6 +1866,7 @@ def inspect_clip_framing(
         keyframes=all_keyframes,
         observations=all_observations,
         shots=all_shots,
+        character_focus_used=focus_used_ids,
     )
 
 

@@ -507,33 +507,61 @@ def _remap_kept_time(value: float, keep_ranges: Sequence[tuple[float, float]]) -
     return _map_e_to_kept(value, keep_ranges)
 
 
+def _map_span_to_kept(
+    raw_start: float,
+    raw_end: float,
+    keep_ranges: Sequence[tuple[float, float]],
+) -> tuple[float, float] | None:
+    """Map [raw_start, raw_end] onto concatenated kept time by overlapping segments."""
+    offset = 0.0
+    mapped_start: float | None = None
+    mapped_end: float | None = None
+    for s_raw, e_raw in keep_ranges:
+        ks, ke = float(s_raw), float(e_raw)
+        if ke <= ks:
+            continue
+        ov_s = max(raw_start, ks)
+        ov_e = min(raw_end, ke)
+        if ov_e > ov_s:
+            k_s = offset + (ov_s - ks)
+            k_e = offset + (ov_e - ks)
+            if mapped_start is None:
+                mapped_start = k_s
+            mapped_end = k_e
+        offset += ke - ks
+    if mapped_start is None or mapped_end is None or mapped_end <= mapped_start:
+        return None
+    return mapped_start, mapped_end
+
+
 def remap_cues_to_kept(
     cues: Sequence[FxCue],
     keep_ranges: Sequence[tuple[float, float]],
 ) -> list[FxCue]:
-    """Drop cut cues and shift the survivors onto the tightened timeline.
+    """Drop cut cues and shift survivors onto the tightened timeline.
 
-    Cue spans are clipped to the kept ranges and shifted; instant cues whose
-    anchor was removed are dropped entirely. Cues on any clock are treated as
-    clip-local E time (already true for the resolver's S/E cues).
+    Cue spans overlapping kept segments are clamped cleanly rather than dropped
+    solely because their start fell inside a short trimmed pause.
     """
     if not keep_ranges:
         return list(cues)
     duration = sum(max(0.0, float(e) - float(s)) for s, e in keep_ranges)
     out: list[FxCue] = []
     for cue in cues:
-        start = _remap_kept_time(float(cue.start), keep_ranges)
-        if start is None:
-            continue
         if cue.end is None:
+            start = _remap_kept_time(float(cue.start), keep_ranges)
+            if start is None:
+                continue
             out.append(cue.model_copy(update={"start": round(start, 6)}))
             continue
-        end = _remap_kept_time(float(cue.end), keep_ranges)
-        if end is None or end <= start:
+        span = _map_span_to_kept(float(cue.start), float(cue.end), keep_ranges)
+        if span is None:
             continue
-        if end > duration:
-            end = duration
-        out.append(cue.model_copy(update={"start": round(start, 6), "end": round(end, 6)}))
+        m_start, m_end = span
+        m_end = min(duration, m_end)
+        if m_end <= m_start:
+            continue
+        out.append(cue.model_copy(update={"start": round(m_start, 6), "end": round(m_end, 6)}))
     return sorted(out, key=lambda item: (item.start, item.cue_id))
 
 
@@ -552,6 +580,8 @@ class ComplexGraph:
     audio_channels: int = 2
     transition: str = "cut"
     transition_offset: float = 0.0
+    duration_f: float = 0.0
+    has_warp: bool = False
 
     @property
     def filter_complex(self) -> str:
@@ -607,6 +637,8 @@ def build_ffmpeg_complex(
     hook_overlay_filter: str | None = None,
     framing_mode: str = "single_speaker",
     shot_plans: Sequence[Any] | None = None,
+    timeline_plan: Any | None = None,
+    cache_dir: Path | None = None,
 ) -> ComplexGraph:
     """Assemble the complete filter graph for ``scene``.
 
@@ -639,10 +671,25 @@ def build_ffmpeg_complex(
     extra_inputs: list[str] = []
     next_input = 1  # 0 is the source video/audio
 
+    compiled_tl = None
+    if timeline_plan is not None:
+        from viralcut.fx.timeline_compiler import compile_timeline_plan
+
+        compiled_tl = compile_timeline_plan(
+            timeline_plan,
+            clip_duration=duration_e,
+            width=width,
+            height=height,
+            cache_dir=cache_dir,
+        )
+
     # --- video: base framing (+ post_video_filters for alt layouts), then spatial FX ---
     spatial_tail: list[str] = []
     spatial_tail.extend(build_video_fx_filters(scene, width, height))
     spatial_tail.extend(_grade_filters(scene))
+    if compiled_tl is not None:
+        spatial_tail.extend(compiled_tl.color_filters)
+        spatial_tail.extend(compiled_tl.spatial_filters)
 
     post_tail = [f for f in (post_video_filters or ()) if f]
 
@@ -707,9 +754,9 @@ def build_ffmpeg_complex(
                     cf = build_dynamic_crop_filter(shifted, sb.width, sb.height, width, height)
                     chains.append(f"[{trimmed_lbl}]{cf}[{reframed_lbl}]")
                 elif sb is not None:
-                    chains.append(f"[{trimmed_lbl}]crop={sb.width}:{sb.height}:{sb.x}:{sb.y},scale={width}:{height},setsar=1[{reframed_lbl}]")
+                    chains.append(f"[{trimmed_lbl}]crop={sb.width}:{sb.height}:{sb.x}:{sb.y},scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1[{reframed_lbl}]")
                 else:
-                    chains.append(f"[{trimmed_lbl}]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1[{reframed_lbl}]")
+                    chains.append(f"[{trimmed_lbl}]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,crop={width}:{height},setsar=1[{reframed_lbl}]")
             out_labels.append(f"[{reframed_lbl}]")
         concat_target = "vmixed" if pre_tighten_tail else reframe_target
         chains.append("".join(out_labels) + f"concat=n={len(shot_plans)}:v=1:a=0,setsar=1[{concat_target}]")
@@ -778,35 +825,74 @@ def build_ffmpeg_complex(
                 a_split_labels = [f"at_{i}" for i in range(k_count)]
                 chains.append("[atnorm]asplit=" + str(k_count) + "".join(f"[{l}]" for l in a_split_labels))
 
-            concat_inputs: list[str] = []
+            v_seg_labels: list[str] = []
+            a_seg_labels: list[str] = []
+            v_seg_durs: list[float] = []
             for idx_k, (sf, ef) in enumerate(frame_pairs):
                 s_t = sf / step_fps
                 e_t = ef / step_fps
+                v_seg_durs.append(max(0.05, e_t - s_t))
                 chains.append(
                     f"[vt_{idx_k}]trim=start_frame={sf}:end_frame={ef},setpts=PTS-STARTPTS[vseg_{idx_k}]"
                 )
-                concat_inputs.append(f"[vseg_{idx_k}]")
+                v_seg_labels.append(f"vseg_{idx_k}")
                 if has_audio:
                     chains.append(
                         f"[at_{idx_k}]atrim=start={s_t:.6f}:end={e_t:.6f},asetpts=PTS-STARTPTS[aseg_{idx_k}]"
                     )
-                    concat_inputs.append(f"[aseg_{idx_k}]")
+                    a_seg_labels.append(f"aseg_{idx_k}")
 
-            if has_audio:
-                chains.append("".join(concat_inputs) + f"concat=n={k_count}:v=1:a=1[{tight_video_out}][atight]")
-                audio_tight_label = "atight"
+            cut_tx = getattr(timeline_plan, "transition_between_cuts", "cut") if timeline_plan else "cut"
+            if cut_tx and cut_tx != "cut":
+                from viralcut.fx.transitions import build_xfade_concat_chains
+
+                xf_chains, xf_v, xf_a, _ = build_xfade_concat_chains(
+                    v_seg_labels,
+                    v_seg_durs,
+                    [cut_tx] * (k_count - 1),
+                    audio_labels=a_seg_labels if has_audio else None,
+                    v_out=tight_video_out,
+                    a_out="atight",
+                )
+                chains.extend(xf_chains)
+                if xf_v != tight_video_out:
+                    chains.append(f"[{xf_v}]null[{tight_video_out}]")
+                if has_audio and xf_a:
+                    if xf_a != "atight":
+                        chains.append(f"[{xf_a}]anull[atight]")
+                    audio_tight_label = "atight"
             else:
-                chains.append("".join(concat_inputs) + f"concat=n={k_count}:v=1:a=0[{tight_video_out}]")
+                concat_inputs: list[str] = []
+                for idx_k in range(k_count):
+                    concat_inputs.append(f"[{v_seg_labels[idx_k]}]")
+                    if has_audio:
+                        concat_inputs.append(f"[{a_seg_labels[idx_k]}]")
+                if has_audio:
+                    chains.append("".join(concat_inputs) + f"concat=n={k_count}:v=1:a=1[{tight_video_out}][atight]")
+                    audio_tight_label = "atight"
+                else:
+                    chains.append("".join(concat_inputs) + f"concat=n={k_count}:v=1:a=0[{tight_video_out}]")
 
         if spatial_tail:
             chains.append(f"[{tight_video_out}]" + ",".join(spatial_tail) + "[vfx]")
 
     # --- video: time warp (E -> F) ---
+    eff_warp = scene.warp
+    if eff_warp is None and compiled_tl is not None and compiled_tl.extra_warp is not None:
+        eff_warp = compiled_tl.extra_warp
+        duration_f = round(total_f_duration(eff_warp, duration_e), 6) or duration_e
     chains.extend(
-        build_video_warp_complex(scene.warp, duration_e, in_label="vfx", out_label="vwarp")
+        build_video_warp_complex(
+            eff_warp,
+            duration_e,
+            in_label="vfx",
+            out_label="vwarp",
+            optical_flow=bool(compiled_tl.optical_flow) if compiled_tl else False,
+            target_fps=target_fps,
+        )
     )
 
-    # --- video: transition passthrough ---
+    # --- video: transition passthrough + compiled timeline transitions ---
     transition, offset = _transition_spec(scene)
     chains.extend(
         build_transition_chain(
@@ -821,6 +907,126 @@ def build_ffmpeg_complex(
     )
     video_label = "vout"
 
+    if compiled_tl is not None and compiled_tl.transition_filters:
+        chains.append(f"[{video_label}]" + ",".join(compiled_tl.transition_filters) + "[vtx]")
+        video_label = "vtx"
+
+    # --- video: masks & focus vignettes ---
+    if compiled_tl is not None and compiled_tl.mask_requests:
+        from viralcut.fx.overlays import build_mask_filter_chains
+
+        for m_idx, m_req in enumerate(compiled_tl.mask_requests):
+            m_out = f"vmask_{m_idx}"
+            chains.extend(
+                build_mask_filter_chains(
+                    m_req["kind"],
+                    in_label=video_label,
+                    out_label=m_out,
+                    start=m_req.get("start"),
+                    end=m_req.get("end"),
+                    size=float(m_req.get("size", 0.72)),
+                    feather=float(m_req.get("feather", 0.25)),
+                    invert=bool(m_req.get("invert", False)),
+                    width=width,
+                    height=height,
+                )
+            )
+            video_label = m_out
+
+    # --- video: particle MOVs & motion graphic PNG overlays ---
+    if compiled_tl is not None and compiled_tl.overlays:
+        for ov_idx, ov in enumerate(compiled_tl.overlays):
+            if not ov.path.is_file():
+                continue
+            ov_inp = next_input
+            next_input += 1
+            if ov.is_looping_video:
+                extra_inputs += ["-stream_loop", "-1", "-i", str(ov.path)]
+            else:
+                extra_inputs += ["-loop", "1", "-i", str(ov.path)]
+            src_lbl = f"{ov_inp}:v"
+            prep_lbl = f"ovp_{ov_idx}"
+            if ov.scale_w is not None:
+                chains.append(f"[{src_lbl}]scale={ov.scale_w}:-2,format=rgba[{prep_lbl}]")
+            else:
+                chains.append(f"[{src_lbl}]format=rgba[{prep_lbl}]")
+            ov_out = f"vov_{ov_idx}"
+            en_ov = f":enable='between(t\\,{ov.start:.3f}\\,{ov.end:.3f})'"
+            chains.append(
+                f"[{video_label}][{prep_lbl}]overlay=x={ov.x_expr}:y={ov.y_expr}:shortest=1{en_ov}[{ov_out}]"
+            )
+            video_label = ov_out
+
+    # --- video: progress bar overlay ---
+    if compiled_tl is not None and compiled_tl.progress_bar_filter:
+        chains.append(f"[{video_label}]{compiled_tl.progress_bar_filter}[vpbar]")
+        video_label = "vpbar"
+
+    # --- audio warp ---
+    audio_label: str | None = "aout"
+    if has_audio:
+        audio_in = audio_tight_label
+        chains.extend(
+            build_audio_warp_complex(eff_warp, duration_e, in_label=audio_in, out_label="awarp")
+        )
+        # Resample + tiny DC step removes loudnorm NaN on all-zero digital silence across mono/stereo
+        chains.append("[awarp]aformat=channel_layouts=stereo,aresample=48000,dcshift=0.0001,highpass=f=5[asafe]")
+        main_label = "asafe"
+    else:
+        chains.append(silence_source("asil", duration_f))
+        main_label = "asil"
+
+    # Special time effects (reverse, boomerang, stutter, frame_blend) applied lock-step to both A & V BEFORE captions
+    if compiled_tl is not None and compiled_tl.special_time_effects:
+        from viralcut.fx.warp import build_special_time_effect_chains
+
+        for st_idx, (st_id, st_s, st_e) in enumerate(compiled_tl.special_time_effects[:1]):
+            sv_out = f"vspec_{st_idx}"
+            sa_out = f"aspec_{st_idx}"
+            st_chains, out_v_lbl, out_a_lbl = build_special_time_effect_chains(
+                st_id,
+                duration=duration_f,
+                start=st_s,
+                end=st_e,
+                in_video=video_label,
+                in_audio=main_label if has_audio else None,
+                out_video=sv_out,
+                out_audio=sa_out if has_audio else None,
+            )
+            chains.extend(st_chains)
+            video_label = out_v_lbl
+            if has_audio and out_a_lbl:
+                main_label = out_a_lbl
+
+    # Audio-reactive effects (beat zoom/shake/flash + live waveform / spectrum) BEFORE captions
+    if compiled_tl is not None and compiled_tl.audio_reactive_events:
+        from viralcut.fx.audio_analysis import build_audio_reactive_filter_chains
+
+        beats = list(getattr(timeline_plan, "beat_markers", ()) or ())
+        for ar_idx, ar_ev in enumerate(compiled_tl.audio_reactive_events):
+            ar_out = f"vaudr_{ar_idx}"
+            ar_aud_out = f"aaudr_{ar_idx}"
+            eid_low = (ar_ev.effect_id or "").strip().lower()
+            uses_audio_split = eid_low in ("aud_waveform_bar", "aud_spectrum_viz") and has_audio
+            ar_chains = build_audio_reactive_filter_chains(
+                ar_ev.effect_id,
+                beats=beats,
+                in_video=video_label,
+                in_audio=main_label if has_audio else None,
+                out_video=ar_out,
+                out_audio=ar_aud_out if uses_audio_split else None,
+                width=width,
+                height=height,
+                intensity=float(ar_ev.intensity),
+                color=str(ar_ev.params.get("color", "#C1FB79")),
+                start=ar_ev.start,
+                end=ar_ev.end,
+            )
+            chains.extend(ar_chains)
+            video_label = ar_out
+            if uses_audio_split:
+                main_label = ar_aud_out
+
     # --- video: optional hook drawtext overlay on F timeline ---
     if hook_overlay_filter:
         chains.append(f"[{video_label}]{hook_overlay_filter}[vhook]")
@@ -834,7 +1040,6 @@ def build_ffmpeg_complex(
             next_input += 1
             extra_inputs += ["-i", str(wm_file)]
             wm_w = max(24, int(round(width * max(0.05, min(0.5, float(watermark_scale))))))
-            # Even width for clean scaling
             if wm_w % 2:
                 wm_w += 1
             alpha = max(0.05, min(1.0, float(watermark_opacity)))
@@ -854,25 +1059,11 @@ def build_ffmpeg_complex(
             chains.append(f"[{video_label}][wm]overlay={xy}[vwm]")
             video_label = "vwm"
 
-    # --- video: caption burn on the finished F timeline ---
+    # --- video: caption burn always last so subtitles stay sharp and upright ---
     if caption_path is not None:
         escaped = escape_ffmpeg_filter_path(caption_path)
         chains.append(f"[{video_label}]ass={escaped}[vfinal]")
         video_label = "vfinal"
-
-    # --- audio ---
-    audio_label: str | None = "aout"
-    if has_audio:
-        audio_in = audio_tight_label
-        chains.extend(
-            build_audio_warp_complex(scene.warp, duration_e, in_label=audio_in, out_label="awarp")
-        )
-        # Resample + tiny DC step removes loudnorm NaN on all-zero digital silence across mono/stereo
-        chains.append("[awarp]aformat=channel_layouts=stereo,aresample=48000,dcshift=0.0001,highpass=f=5[asafe]")
-        main_label = "asafe"
-    else:
-        chains.append(silence_source("asil", duration_f))
-        main_label = "asil"
 
     # Optional local noise reduction before mixing music / normalizing
     if speech_cleanup and has_audio:
@@ -949,6 +1140,20 @@ def build_ffmpeg_complex(
         f"[{main_label}]{loudnorm_filter(loudness_target or (-14.0, -1.0))}[{audio_label}]"
     )
 
+    # Track post-special-time-effect duration if boomerang / stutter expands clip
+    eff_total_dur = duration_f
+    if compiled_tl is not None and compiled_tl.special_time_effects:
+        for st_id, st_s, st_e in compiled_tl.special_time_effects[:1]:
+            if st_id == "speed_boomerang":
+                eff_total_dur = max(0.2, 2.0 * (st_e - st_s))
+            elif st_id == "speed_stutter":
+                eff_total_dur = duration_f + 2.0 * min(0.24, (st_e - st_s) * 0.5)
+
+    has_any_warp = (
+        (eff_warp is not None and not eff_warp.is_identity())
+        or bool(compiled_tl and compiled_tl.special_time_effects)
+    )
+
     return ComplexGraph(
         chains=chains,
         video_label=video_label,
@@ -956,6 +1161,8 @@ def build_ffmpeg_complex(
         extra_inputs=extra_inputs,
         transition=transition,
         transition_offset=offset,
+        duration_f=round(eff_total_dur, 6),
+        has_warp=has_any_warp,
     )
 
 
@@ -997,7 +1204,7 @@ def build_caption_ass(
     if allow_hook:
         hook = hook_title if hook_title is not None else (scene.hook.text if scene.hook else None)
     else:
-        hook = hook_title if (hook_title and hook_title.strip()) else None
+        hook = None
     window = hook_window_f(scene)
     hook_duration = (window[1] - window[0]) if window else 4.0
     animation = scene.caption.animation if scene.caption is not None else "none"

@@ -48,6 +48,11 @@ class QAClipSummary(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     report: QAReport
 
+    @property
+    def details(self) -> dict[str, str]:
+        """Convenience accessor forwarding :attr:`QAReport.details`."""
+        return dict(self.report.details or {})
+
 
 class QAResult(BaseModel):
     """Outcome of the QA stage across all clips."""
@@ -183,6 +188,8 @@ class QAStage(PipelineStage):
                     require_audio=clip.has_audio,
                     require_captions=require_captions and bool(clip.caption_ass),
                     caption_path=clip.caption_ass,
+                    expected_fps=render_config.fps,
+                    check_black_frames=True,
                 )
                 report = validate_clip(clip.output_path, spec=spec)
                 summaries.append(self._summarise(clip.clip_id, clip.output_path, report))

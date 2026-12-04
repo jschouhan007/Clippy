@@ -251,3 +251,66 @@ def test_reschedule_delays_next_run(tmp_db_url: str) -> None:
         claimed = jobs.claim_next_due(session, now=later, max_concurrent=2)
         assert claimed is not None
         assert claimed.id == job_id
+
+
+def test_concurrent_claim_single_winner_and_stale_reclaim_dead_letters(tmp_db_url: str) -> None:
+    """H-01 & H-03: Concurrent claims yield one winner; stale locks dead-letter at cap; heartbeats prevent reclaim."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    init_db(tmp_db_url)
+    project_id = _make_project(tmp_db_url)
+
+    with session_scope(tmp_db_url) as session:
+        job = jobs.enqueue_job(
+            session,
+            stage="render",
+            project_id=project_id,
+            params={"race": 1},
+            max_attempts=2,
+        )
+        job_id = job.id
+
+    def _racer(idx: int) -> str | None:
+        with session_scope(tmp_db_url) as s:
+            won = jobs.claim_job(s, job_id, max_concurrent=4, worker_id=f"w-{idx}")
+            return won.id if won is not None else None
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        winners = [w for w in pool.map(_racer, range(6)) if w is not None]
+    assert len(winners) == 1
+
+    # Heartbeat refreshes locked_at so a healthy long render is NOT reclaimed
+    base_t = datetime.now(UTC).replace(tzinfo=None)
+    with session_scope(tmp_db_url) as session:
+        assert jobs.heartbeat_job(session, job_id, now=base_t + timedelta(minutes=50)) is True
+        assert jobs.claim_next_due(
+            session,
+            now=base_t + timedelta(minutes=80),
+            stale_lock_seconds=3600.0,
+            max_concurrent=4,
+        ) is None
+
+    # After stale timeout without heartbeat: 1st reclaim sets pending (attempts=1 < max_attempts=2)
+    with session_scope(tmp_db_url) as session:
+        second = jobs.claim_next_due(
+            session,
+            now=base_t + timedelta(minutes=120),
+            stale_lock_seconds=3600.0,
+            max_concurrent=4,
+            worker_id="w-2",
+        )
+        assert second is not None
+        assert second.attempts == 2
+
+    # Crash again on attempt 2 -> stale reclaim dead-letters permanently (attempts >= max_attempts=2)
+    with session_scope(tmp_db_url) as session:
+        assert jobs.claim_next_due(
+            session,
+            now=base_t + timedelta(minutes=240),
+            stale_lock_seconds=3600.0,
+            max_concurrent=4,
+        ) is None
+        row = db_ops.get_job(session, job_id)
+        assert row is not None and row.state == JobState.DEAD.value
+        letters = db_ops.list_dead_letters(session)
+        assert any(dl.job_id == job_id for dl in letters)

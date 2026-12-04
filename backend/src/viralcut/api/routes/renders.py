@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, cast
 
@@ -12,7 +13,14 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from viralcut.api.deps import get_current_settings, get_db
+from viralcut.api.deps import (
+    get_current_settings,
+    get_current_user,
+    get_db,
+    require_owned_project,
+    require_subscribed_user,
+    resolve_user_entitlement,
+)
 from viralcut.core.cache import StageCache
 from viralcut.core.config import Settings, get_settings
 from viralcut.core.ffmpeg import detect_hw_encoder
@@ -21,6 +29,11 @@ from viralcut.editing.captions import CAPTION_PRESETS
 from viralcut.editing.plan import PlanConfig
 from viralcut.editing.presets import get_all_presets
 from viralcut.editing.punch_in import PunchInConfig
+from viralcut.editing.quality_profiles import (
+    resolve_export_dimensions,
+    resolve_quality_tier,
+    resolve_target_fps,
+)
 from viralcut.editing.render import RenderConfig, resolve_platform_dimensions
 from viralcut.editing.stage import RenderStage
 from viralcut.editing.tightener import plan_tightened_cuts
@@ -133,6 +146,11 @@ def _run_autopilot_task(
     explicit_style: bool = False,
     caption_font_size: int | None = None,
     strict_under_1min: bool = False,
+    profile_id: str | None = None,
+    quality_level: str = "high",
+    resolution_profile: str = "auto_source",
+    fps_mode: str = "source",
+    video_codec: str = "h264",
 ) -> None:
     """Background worker executing the complete pipeline cleanly without shell strings."""
     from viralcut.core.schemas import CandidateClip
@@ -158,6 +176,8 @@ def _run_autopilot_task(
         proj_settings = dict(project.settings_json or {})
         branding = dict(proj_settings.get("branding") or {})
         crop_overrides = dict(proj_settings.get("crop_overrides") or {})
+        raw_char_focus = proj_settings.get("character_focus")
+        character_focus = dict(raw_char_focus) if isinstance(raw_char_focus, dict) else None
 
         # Apply optional preset defaults when requested
         preset_obj = None
@@ -225,7 +245,24 @@ def _run_autopilot_task(
         try:
             # 1. Ingest
             ingest_stage = IngestStage()
-            ingest_stage.run(ctx)
+            ingest_result = ingest_stage.run(ctx)
+            media = ingest_result.media
+            target_width, target_height, target_aspect = resolve_export_dimensions(
+                platform,
+                source_width=media.width,
+                source_height=media.height,
+                resolution_profile=resolution_profile,
+                rotation=media.rotation,
+            )
+            target_fps, force_cfr = resolve_target_fps(
+                media.fps,
+                fps_mode=fps_mode,
+                is_vfr=bool(getattr(media, "is_vfr", False)),
+            )
+            preserve_source_fps = not force_cfr
+            tier = resolve_quality_tier(quality_level, video_codec=video_codec)
+            resolved_codec = "h265" if (video_codec or "h264").strip().lower() in ("h265", "hevc") else "h264"
+            tier_crf = tier.crf_h265 if resolved_codec == "h265" else tier.crf_h264
             if _check_cancelled(session, job_id):
                 return
             _set_job_progress(
@@ -278,19 +315,36 @@ def _run_autopilot_task(
                 cand_stage.run(ctx)
                 rank_stage = RankStage()
                 rank_result = rank_stage.run(ctx)
-                db_ops.save_candidates(session, project_id, rank_result.candidates)
+                final_cands = rank_result.candidates
+                if character_focus and character_focus.get("filter_clips_by_selected"):
+                    from viralcut.vision.character_scanner import filter_candidates_by_characters
+
+                    final_cands = filter_candidates_by_characters(final_cands, character_focus)
+                    ctx.artifacts["rank"] = RankResult(candidates=final_cands)
+                db_ops.save_candidates(session, project_id, final_cands)
                 session.commit()
 
             if _check_cancelled(session, job_id):
                 return
 
             encoder_label = "GPU"
-            try:
-                hw = detect_hw_encoder()
-                encoder_label = f"GPU ({hw})" if hw != "libx264" else "CPU (libx264)"
-            except Exception:
-                hw = "libx264"
-                encoder_label = "CPU (libx264)"
+            if tier.prefer_cpu_quality:
+                encoder_label = f"CPU Master ({'libx265' if resolved_codec == 'h265' else 'libx264'})"
+                hw = "libx265" if resolved_codec == "h265" else "libx264"
+            elif resolved_codec == "h265":
+                try:
+                    hw = detect_hw_encoder(codec="h265")
+                    encoder_label = f"GPU ({hw})" if hw != "libx265" else "CPU (libx265)"
+                except Exception:
+                    hw = "libx265"
+                    encoder_label = "CPU (libx265)"
+            else:
+                try:
+                    hw = detect_hw_encoder()
+                    encoder_label = f"GPU ({hw})" if hw != "libx264" else "CPU (libx264)"
+                except Exception:
+                    hw = "libx264"
+                    encoder_label = "CPU (libx264)"
 
             _set_job_progress(
                 session,
@@ -337,10 +391,20 @@ def _run_autopilot_task(
                 caption_style_ref=caption_style,
                 split_two_speakers=bool(split_two_speakers or resolved_framing_mode == "interview_split"),
                 default_framing_mode=resolved_framing_mode,
+                character_focus=character_focus,
             )
             render_config = RenderConfig(
                 width=target_width,
                 height=target_height,
+                fps=float(target_fps or 30.0),
+                crf=tier_crf,
+                preset=tier.cpu_preset,
+                audio_bitrate=tier.audio_bitrate,
+                video_codec=resolved_codec,
+                quality_level=tier.id,
+                prefer_cpu_quality=tier.prefer_cpu_quality,
+                preserve_source_fps=preserve_source_fps,
+                source_is_hdr=bool(getattr(media, "is_hdr", False)),
                 burn_captions=burn_captions,
                 thumbnail=thumbnail,
                 pad_colour=effective_pad_colour,
@@ -360,6 +424,8 @@ def _run_autopilot_task(
                 outro_text=branding.get("outro_text"),
                 max_duration=59.2 if strict_under_1min else None,
             )
+            resolved_profile_id = profile_id or (project.settings_json or {}).get("profile_id")
+            clip_timelines = (project.settings_json or {}).get("clip_timelines") or {}
             caption_config = CAPTION_PRESETS.get(caption_style, None)
             render_stage = RenderStage(
                 render_config=render_config,
@@ -380,6 +446,9 @@ def _run_autopilot_task(
                 watch_job_id=job_id,
                 caption_font_size=caption_font_size,
                 strict_under_1min=strict_under_1min,
+                profile_id=resolved_profile_id,
+                timeline_plans=clip_timelines,
+                character_focus=character_focus,
             )
             render_result = render_stage.run(ctx)
             if _check_cancelled(session, job_id):
@@ -406,8 +475,14 @@ def _run_autopilot_task(
                 "width": target_width,
                 "height": target_height,
                 "aspect_ratio": target_aspect,
+                "fps": render_config.fps,
+                "quality_level": tier.id,
+                "resolution_profile": resolution_profile,
+                "video_codec": resolved_codec,
+                "crf": tier_crf,
+                "source_hdr_tonemapped": bool(getattr(media, "is_hdr", False)),
                 "encoder": hw,
-                "stage_message": f"Completed {len(render_result.clips)} {platform} clip(s) ({target_width}x{target_height})",
+                "stage_message": f"Completed {len(render_result.clips)} {platform} clip(s) ({target_width}x{target_height} @ {render_config.fps:g}fps)",
                 "clips": [
                     {
                         "index": c.index,
@@ -417,6 +492,11 @@ def _run_autopilot_task(
                         "fallback_reason": c.fallback_reason,
                         "qa_passed": qa_by_id.get(c.clip_id).passed if qa_by_id.get(c.clip_id) else True,
                         "qa_warnings": qa_by_id.get(c.clip_id).warnings if qa_by_id.get(c.clip_id) else [],
+                        "qa_details": (
+                            dict(qa_by_id[c.clip_id].report.details or {})
+                            if qa_by_id.get(c.clip_id) and getattr(qa_by_id[c.clip_id], "report", None)
+                            else {}
+                        ),
                     }
                     for c in render_result.clips
                 ],
@@ -433,6 +513,12 @@ def _run_autopilot_task(
                 stage_message=manifest["stage_message"],
             )
             project.status = "completed"
+            if project.user_id:
+                owner = db_ops.get_user(session, project.user_id)
+                if owner and not owner.is_admin:
+                    db_ops.increment_subscription_clip_usage(
+                        session, project.user_id, len(render_result.clips)
+                    )
             session.commit()
 
         except Exception as exc:
@@ -448,6 +534,28 @@ def _run_autopilot_task(
                 error=str(exc),
                 stage_message=f"Failed: {exc}",
             )
+
+
+def _enforce_render_quota(db: Session, user: db_ops.User, requested_clips: int) -> None:
+    if user.is_admin:
+        return
+    ent = resolve_user_entitlement(db, user)
+    limit = int(ent.get("clips_limit", 0))
+    used = int(ent.get("clips_used", 0))
+    if limit >= 0 and used >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail={
+                "code": "QUOTA_EXCEEDED",
+                "message": f"Monthly clip quota ({used}/{limit}) reached. Upgrade your plan to continue.",
+                "redirect": "/plans",
+            },
+        )
+
+
+def _render_dedupe_params(payload: dict[str, Any]) -> dict[str, Any]:
+    """Exclude volatile per-request ids so identical concurrent renders dedupe cleanly."""
+    return {k: v for k, v in payload.items() if k != "render_job_id"}
 
 
 @router.post("/projects/{project_id}/autopilot", response_model=RenderJobResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -474,16 +582,23 @@ def start_autopilot(
     preset_id: str | None = Query(default=None),
     caption_font_size: int | None = Query(default=None, ge=24, le=120),
     strict_under_1min: bool = Query(default=False),
+    profile_id: str | None = Query(default=None),
+    quality_level: str = Query(default="high"),
+    resolution_profile: str = Query(default="auto_source"),
+    fps_mode: str = Query(default="source"),
+    video_codec: str = Query(default="h264"),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Start an end-to-end autopilot short creation job for a project."""
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
         )
+    _enforce_render_quota(db, user, clips)
 
     job = db_ops.create_render_job(db, project_id)
 
@@ -510,22 +625,26 @@ def start_autopilot(
         preset_id=preset_id,
         caption_font_size=caption_font_size,
         strict_under_1min=strict_under_1min,
+        profile_id=profile_id,
+        quality_level=quality_level,
+        resolution_profile=resolution_profile,
+        fps_mode=fps_mode,
+        video_codec=video_codec,
     )
     queue_job = jobs.enqueue_job(
         db,
         stage=JOB_STAGE_RENDER,
         project_id=project_id,
-        params=payload,
+        params=_render_dedupe_params(payload),
         payload=payload,
         max_attempts=settings.job_max_attempts,
     )
     db.commit()
 
-    # When the in-process worker loop is disabled (the default), kick the claim
-    # asynchronously in the background so the HTTP response returns immediately
-    # (matching standard 202 Accepted semantics). When enabled, the loop drains it.
+    # Dispatch to the dedicated bounded render executor so Starlette's request
+    # threadpool stays free for auth/polling/health endpoints even under burst load.
     if not settings.worker_enabled:
-        background_tasks.add_task(_dispatch_queued_job, queue_job.id, settings)
+        _submit_render_job(queue_job.id, settings)
 
     return _format_job(job)
 
@@ -588,7 +707,7 @@ def _summarise_scene(scene: Any) -> FxSceneSummary:
         duration_f=round(float(scene.duration_f), 3),
         width=int(scene.width),
         height=int(scene.height),
-        has_warp=scene.warp is not None,
+        has_warp=scene.warp is not None and not scene.warp.is_identity(),
         has_hook=scene.hook is not None,
         cue_kinds=sorted({cue.kind.value for cue in scene.cues}),
         cues=cues,
@@ -607,6 +726,7 @@ def preview_project_fx(
         default=None,
         description="Optional comma-separated subset of candidate clip ids.",
     ),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -625,8 +745,8 @@ def preview_project_fx(
     from viralcut.fx.rng import seed_from
     from viralcut.transcription.stage import TranscriptResult
 
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
@@ -697,7 +817,7 @@ def preview_project_fx(
         source_path=None,
         enable_face_tracking=False,
     )
-    resolved_seed = int(seed) if seed is not None else seed_from(source_hash, resolved_style.value)
+    resolved_seed = int(seed) if seed is not None else int(settings.fx_seed)
     scenes = [
         _summarise_scene(
             resolve_fx_scene(plan, instruction, transcript, style=resolved_style, seed=resolved_seed)
@@ -716,9 +836,14 @@ def preview_project_fx(
 
 
 @router.get("/projects/{project_id}/renders/latest", response_model=RenderJobResponse | None)
-def get_latest_project_render(project_id: str, db: Session = Depends(get_db)) -> dict[str, Any] | None:
+def get_latest_project_render(
+    project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any] | None:
     """Get the most recent render or autopilot job for a project."""
     from sqlalchemy import select
+    require_owned_project(db, project_id, user)
     jobs = db.scalars(
         select(db_ops.RenderJob)
         .where(db_ops.RenderJob.project_id == project_id)
@@ -731,7 +856,11 @@ def get_latest_project_render(project_id: str, db: Session = Depends(get_db)) ->
 
 
 @router.get("/renders/{job_id}", response_model=RenderJobResponse)
-def get_render_job_status(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_render_job_status(
+    job_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Get the status, progress, and output paths of a render/autopilot job."""
     job = db_ops.get_render_job(db, job_id)
     if not job:
@@ -739,6 +868,7 @@ def get_render_job_status(job_id: str, db: Session = Depends(get_db)) -> dict[st
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Render job '{job_id}' not found.",
         )
+    require_owned_project(db, job.project_id, user)
     return _format_job(job)
 
 
@@ -746,6 +876,7 @@ def get_render_job_status(job_id: str, db: Session = Depends(get_db)) -> dict[st
 def download_rendered_clip(
     job_id: str,
     index: int = Query(default=0, ge=0),
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> FileResponse:
     """Download a rendered vertical MP4 clip by job ID and clip index."""
@@ -755,6 +886,7 @@ def download_rendered_clip(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Completed render job '{job_id}' not found.",
         )
+    require_owned_project(db, job.project_id, user)
 
     output_paths = job.output_paths_json or []
     if index >= len(output_paths):
@@ -785,7 +917,7 @@ class BatchRenderRequest(BaseModel):
     burn_captions: bool = True
     punch_in: bool = False
     tighten_silence: bool = False
-    target_duration: float | None = None
+    target_duration: float | None = Field(default=None, ge=10.0, le=180.0)
     style: str | None = None
     burn_hook: bool = False
     hook_texts: dict[str, str] | None = None
@@ -798,6 +930,11 @@ class BatchRenderRequest(BaseModel):
     preset_id: str | None = None
     caption_font_size: int | None = Field(default=None, ge=24, le=120)
     strict_under_1min: bool = False
+    profile_id: str | None = None
+    quality_level: str = "high"
+    resolution_profile: str = "auto_source"
+    fps_mode: str = "source"
+    video_codec: str = "h264"
 
 
 @router.post(
@@ -809,20 +946,22 @@ def batch_render_clips(
     project_id: str,
     payload: BatchRenderRequest,
     background_tasks: BackgroundTasks,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Render a batch of selected candidate clips with platform-specific presets."""
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project '{project_id}' or source media not found.",
         )
 
-    job = db_ops.create_render_job(db, project_id)
-
     clips_count = len(payload.clip_ids) if payload.clip_ids else settings.clip_count
+    _enforce_render_quota(db, user, clips_count)
+
+    job = db_ops.create_render_job(db, project_id)
 
     render_payload = _build_render_payload(
         render_job_id=job.id,
@@ -849,19 +988,24 @@ def batch_render_clips(
         preset_id=payload.preset_id,
         caption_font_size=payload.caption_font_size,
         strict_under_1min=payload.strict_under_1min,
+        profile_id=payload.profile_id,
+        quality_level=payload.quality_level,
+        resolution_profile=payload.resolution_profile,
+        fps_mode=payload.fps_mode,
+        video_codec=payload.video_codec,
     )
     queue_job = jobs.enqueue_job(
         db,
         stage=JOB_STAGE_RENDER,
         project_id=project_id,
-        params=render_payload,
+        params=_render_dedupe_params(render_payload),
         payload=render_payload,
         max_attempts=settings.job_max_attempts,
     )
     db.commit()
 
     if not settings.worker_enabled:
-        background_tasks.add_task(_dispatch_queued_job, queue_job.id, settings)
+        _submit_render_job(queue_job.id, settings)
 
     return _format_job(job)
 
@@ -912,6 +1056,11 @@ def _build_render_payload(
     preset_id: str | None = None,
     caption_font_size: int | None = None,
     strict_under_1min: bool = False,
+    profile_id: str | None = None,
+    quality_level: str = "high",
+    resolution_profile: str = "auto_source",
+    fps_mode: str = "source",
+    video_codec: str = "h264",
 ) -> dict[str, Any]:
     """Build the engine-independent JSON payload stored on the queued job."""
     resolved_style = _coerce_fx_style(style) or settings.fx_style
@@ -938,6 +1087,11 @@ def _build_render_payload(
         "preset_id": preset_id,
         "caption_font_size": caption_font_size,
         "strict_under_1min": strict_under_1min,
+        "profile_id": profile_id,
+        "quality_level": quality_level,
+        "resolution_profile": resolution_profile,
+        "fps_mode": fps_mode,
+        "video_codec": video_codec,
         "explicit_style": style is not None,
         "settings_update": {"fx_style": resolved_style},
     }
@@ -977,6 +1131,11 @@ def _execute_queued_job(payload: dict[str, Any], settings: Settings) -> str | No
         explicit_style=bool(payload.get("explicit_style", False)),
         caption_font_size=payload.get("caption_font_size"),
         strict_under_1min=bool(payload.get("strict_under_1min", False)),
+        profile_id=payload.get("profile_id"),
+        quality_level=str(payload.get("quality_level", "high")),
+        resolution_profile=str(payload.get("resolution_profile", "auto_source")),
+        fps_mode=str(payload.get("fps_mode", "source")),
+        video_codec=str(payload.get("video_codec", "h264")),
     )
     from viralcut.projects.db import get_session_factory
 
@@ -1003,53 +1162,142 @@ def _run_claimed_render(payload: dict[str, Any], record: Any) -> None:
         return
 
 
-def _drain_pending_render_jobs(settings: Settings) -> None:
-    """When in-process worker loop is off, drain the next pending queued job after a slot frees."""
+_RENDER_EXECUTOR_LOCK = threading.Lock()
+_RENDER_EXECUTOR: ThreadPoolExecutor | None = None
+_RENDER_EXECUTOR_WORKERS: int = 0
+_INFLIGHT_RENDER_FUTURES: set[Future[Any]] = set()
+
+
+def _get_render_executor(settings: Settings) -> ThreadPoolExecutor:
+    """Return a bounded ThreadPoolExecutor dedicated solely to render jobs."""
+    global _RENDER_EXECUTOR, _RENDER_EXECUTOR_WORKERS
+    desired = max(1, int(getattr(settings, "max_concurrent_renders", 2) or 2))
+    with _RENDER_EXECUTOR_LOCK:
+        if _RENDER_EXECUTOR is None or _RENDER_EXECUTOR_WORKERS != desired:
+            if _RENDER_EXECUTOR is not None:
+                _RENDER_EXECUTOR.shutdown(wait=False)
+            _RENDER_EXECUTOR = ThreadPoolExecutor(
+                max_workers=desired,
+                thread_name_prefix="clipcat-render",
+            )
+            _RENDER_EXECUTOR_WORKERS = desired
+        return _RENDER_EXECUTOR
+
+
+def _track_render_future(fut: Future[Any]) -> None:
+    with _RENDER_EXECUTOR_LOCK:
+        _INFLIGHT_RENDER_FUTURES.add(fut)
+    fut.add_done_callback(lambda f: _INFLIGHT_RENDER_FUTURES.discard(f))
+
+
+def wait_for_render_executor(timeout: float = 5.0) -> None:
+    """Wait for currently submitted render executor futures (primarily for tests/shutdown)."""
+    from concurrent.futures import wait as _wait_futures
+
+    with _RENDER_EXECUTOR_LOCK:
+        pending = list(_INFLIGHT_RENDER_FUTURES)
+    if pending:
+        _wait_futures(pending, timeout=timeout)
+
+
+def _submit_render_job(job_id: str, settings: Settings) -> Future[Any]:
+    """Queue a specific job onto the bounded render executor without blocking Starlette."""
+    fut = _get_render_executor(settings).submit(_dispatch_queued_job, job_id, settings)
+    _track_render_future(fut)
+    return fut
+
+
+def _execute_with_heartbeat(job_id: str, payload: dict[str, Any], settings: Settings) -> str | None:
+    """Run one queued render while periodically heartbeating ``locked_at``."""
+    database_url = settings.resolved_database_url()
+    stale_secs = float(getattr(settings, "job_stale_lock_seconds", 3600.0) or 3600.0)
+    hb_interval = max(5.0, min(60.0, stale_secs / 4.0))
+    stop_hb = threading.Event()
+
+    def _hb_loop() -> None:
+        while not stop_hb.wait(hb_interval):
+            try:
+                with session_scope(database_url) as hb_sess:
+                    jobs.heartbeat_job(hb_sess, job_id)
+            except Exception:
+                _logger.debug("Render job %s heartbeat failed", job_id, exc_info=True)
+
+    hb_thread = threading.Thread(target=_hb_loop, daemon=True, name=f"hb-r-{job_id[:8]}")
+    hb_thread.start()
+    try:
+        return _execute_queued_job(payload, settings)
+    finally:
+        stop_hb.set()
+        hb_thread.join(timeout=0.5)
+
+
+def _run_next_due_render_once(settings: Settings) -> None:
+    """Claim and run at most ONE due pending render job asynchronously on the bounded executor."""
     if settings.worker_enabled:
         return
     database_url = settings.resolved_database_url()
-    while True:
-        with session_scope(database_url) as session:
-            next_job = jobs.claim_next_due(
-                session,
-                max_concurrent=settings.max_concurrent_renders,
-                worker_id="dispatch-drain",
-            )
-            if next_job is None:
-                return
-            next_id = next_job.id
-            payload = dict(next_job.payload_json or {})
-            payload.setdefault("project_id", next_job.project_id)
+    stale_secs = float(getattr(settings, "job_stale_lock_seconds", 3600.0) or 3600.0)
+    with session_scope(database_url) as session:
+        next_job = jobs.claim_next_due(
+            session,
+            max_concurrent=settings.max_concurrent_renders,
+            worker_id="dispatch-worker",
+            stale_lock_seconds=stale_secs,
+        )
+        if next_job is None:
+            return
+        next_id = next_job.id
+        payload = dict(next_job.payload_json or {})
+        payload.setdefault("project_id", next_job.project_id)
 
-        try:
-            render_err = _execute_queued_job(payload, settings)
-            if render_err is not None:
-                with session_scope(database_url) as session:
-                    jobs.fail_job(session, next_id, error=render_err, max_attempts=1)
-            else:
-                with session_scope(database_url) as session:
-                    jobs.complete_job(session, next_id)
-        except Exception as exc:  # noqa: BLE001
-            _logger.exception("Drained queued render job %s failed: %s", next_id, exc)
+    try:
+        render_err = _execute_with_heartbeat(next_id, payload, settings)
+        if render_err is not None:
             with session_scope(database_url) as session:
-                jobs.fail_job(
-                    session,
-                    next_id,
-                    error=str(exc),
-                    max_attempts=settings.job_max_attempts,
-                    backoff_seconds=settings.job_retry_backoff_seconds,
-                )
+                jobs.fail_job(session, next_id, error=render_err, max_attempts=1)
+        else:
+            with session_scope(database_url) as session:
+                jobs.complete_job(session, next_id)
+    except ValueError as exc:
+        with session_scope(database_url) as session:
+            jobs.fail_job(session, next_id, error=str(exc), max_attempts=1)
+    except Exception as exc:  # noqa: BLE001
+        _logger.exception("Queued render job %s failed: %s", next_id, exc)
+        with session_scope(database_url) as session:
+            jobs.fail_job(
+                session,
+                next_id,
+                error=str(exc),
+                max_attempts=settings.job_max_attempts,
+                backoff_seconds=settings.job_retry_backoff_seconds,
+            )
+    finally:
+        _schedule_next_due_render(settings)
+
+
+def _schedule_next_due_render(settings: Settings) -> None:
+    """If pending due jobs remain, schedule one async claim on the bounded render executor."""
+    if settings.worker_enabled:
+        return
+    database_url = settings.resolved_database_url()
+    with session_scope(database_url) as session:
+        has_pending = db_ops.count_jobs_by_state(session, jobs.JobState.PENDING.value) > 0
+    if has_pending:
+        fut = _get_render_executor(settings).submit(_run_next_due_render_once, settings)
+        _track_render_future(fut)
 
 
 def _dispatch_queued_job(job_id: str, settings: Settings) -> None:
-    """Claim and run a specific queued job in-process (blocking), then drain pending backlog."""
+    """Claim and run a single queued job on the bounded render executor, then hand off any next item."""
     database_url = settings.resolved_database_url()
+    stale_secs = float(getattr(settings, "job_stale_lock_seconds", 3600.0) or 3600.0)
     with session_scope(database_url) as session:
         job = jobs.claim_job(
             session,
             job_id,
             max_concurrent=settings.max_concurrent_renders,
             worker_id="dispatch",
+            stale_lock_seconds=stale_secs,
         )
         if job is None:
             _logger.info(
@@ -1060,17 +1308,16 @@ def _dispatch_queued_job(job_id: str, settings: Settings) -> None:
         payload.setdefault("project_id", job.project_id)
 
     try:
-        render_err = _execute_queued_job(payload, settings)
+        render_err = _execute_with_heartbeat(job_id, payload, settings)
         if render_err is not None:
             with session_scope(database_url) as session:
                 jobs.fail_job(session, job_id, error=render_err, max_attempts=1)
-            _drain_pending_render_jobs(settings)
-            return
+        else:
+            with session_scope(database_url) as session:
+                jobs.complete_job(session, job_id)
     except ValueError as exc:
         with session_scope(database_url) as session:
             jobs.fail_job(session, job_id, error=str(exc), max_attempts=1)
-        _drain_pending_render_jobs(settings)
-        return
     except Exception as exc:  # noqa: BLE001 - mirror _run_autopilot_task failure shape
         _logger.exception("Queued render job %s failed: %s", job_id, exc)
         with session_scope(database_url) as session:
@@ -1081,12 +1328,8 @@ def _dispatch_queued_job(job_id: str, settings: Settings) -> None:
                 max_attempts=settings.job_max_attempts,
                 backoff_seconds=settings.job_retry_backoff_seconds,
             )
-        _drain_pending_render_jobs(settings)
-        return
-
-    with session_scope(database_url) as session:
-        jobs.complete_job(session, job_id)
-    _drain_pending_render_jobs(settings)
+    finally:
+        _schedule_next_due_render(settings)
 
 
 # ---------------------------------------------------------------------------
@@ -1096,6 +1339,7 @@ def _dispatch_queued_job(job_id: str, settings: Settings) -> None:
 @router.post("/renders/{job_id}/cancel", response_model=RenderJobResponse)
 def cancel_render_job(
     job_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Cancel a running or pending render job."""
@@ -1105,17 +1349,17 @@ def cancel_render_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Render job '{job_id}' not found.",
         )
+    require_owned_project(db, job.project_id, user)
     if job.status in ("done", "cancelled"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot cancel a job with status '{job.status}'.",
         )
-    db_ops.update_render_job(db, job_id, status="cancelled")
-    # Also mark any waiting queued job row terminal so pending queue won't re-run it
     try:
         from sqlalchemy import select
         from viralcut.workers.scheduler import JobQueue
 
+        db_ops.update_render_job(db, job_id, status="cancelled")
         pending_rows = db.scalars(
             select(JobQueue).where(
                 JobQueue.project_id == job.project_id,
@@ -1126,9 +1370,14 @@ def cancel_render_job(
         for q_row in pending_rows:
             if (q_row.payload_json or {}).get("render_job_id") == job_id:
                 jobs.dead_letter(db, q_row.id, error="Cancelled by user")
-    except Exception:
-        pass
-    db.commit()
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        _logger.exception("Failed to cancel queued render job %s atomically: %s", job_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to cancel render job cleanly: {exc}",
+        ) from exc
     db.refresh(job)
     return _format_job(job)
 
@@ -1137,6 +1386,7 @@ def cancel_render_job(
 def retry_render_job(
     job_id: str,
     background_tasks: BackgroundTasks,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
@@ -1147,6 +1397,8 @@ def retry_render_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Render job '{job_id}' not found.",
         )
+    require_owned_project(db, job.project_id, user)
+    _enforce_render_quota(db, user, 1)
     if job.status not in ("failed", "cancelled"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1185,13 +1437,13 @@ def retry_render_job(
         db,
         stage=JOB_STAGE_RENDER,
         project_id=job.project_id,
-        params=payload,
+        params=_render_dedupe_params(payload),
         payload=payload,
         max_attempts=settings.job_max_attempts,
     )
     db.commit()
     if not settings.worker_enabled:
-        background_tasks.add_task(_dispatch_queued_job, queue_job.id, settings)
+        _submit_render_job(queue_job.id, settings)
 
     return _format_job(new_job)
 
@@ -1285,6 +1537,22 @@ def _run_ab_variants_task(
             media = ingest_res.media
         except Exception:
             media = None
+        if media is not None:
+            tw, th, aspect = resolve_export_dimensions(
+                platform,
+                source_width=media.width,
+                source_height=media.height,
+                resolution_profile="auto_source",
+                rotation=media.rotation,
+            )
+            ab_fps, ab_force_cfr = resolve_target_fps(
+                media.fps,
+                fps_mode="source",
+                is_vfr=bool(getattr(media, "is_vfr", False)),
+            )
+            ab_preserve_fps = not ab_force_cfr
+        else:
+            ab_fps, ab_preserve_fps = 30.0, True
 
         t_res: TranscriptResult | None = None
         try:
@@ -1386,6 +1654,9 @@ def _run_ab_variants_task(
             r_cfg = RenderConfig(
                 width=tw,
                 height=th,
+                fps=float(ab_fps or 30.0),
+                preserve_source_fps=ab_preserve_fps,
+                source_is_hdr=bool(getattr(media, "is_hdr", False)) if media is not None else False,
                 burn_captions=True,
                 thumbnail=True,
                 visual_effect=spec.visual_effect,
@@ -1491,13 +1762,15 @@ def start_ab_variants(
     clip_id: str,
     background_tasks: BackgroundTasks,
     payload: ABVariantsRequest | None = None,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
     """Generate 2-3 contrasting style variants of a single clip for A/B comparison."""
-    project = db_ops.get_project(db, project_id)
-    if not project or not project.source_path:
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project or source missing.")
+    _enforce_render_quota(db, user, 1)
 
     req = payload or ABVariantsRequest()
     variants = req.variants or [
@@ -1539,11 +1812,16 @@ def start_ab_variants(
 
 
 @router.get("/renders/{job_id}/manifest")
-def get_render_manifest(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_render_manifest(
+    job_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Return variant/clip manifest, tracking fallback reasons, and QA details."""
     job = db_ops.get_render_job(db, job_id)
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Render job not found.")
+    require_owned_project(db, job.project_id, user)
     msg, manifest = _parse_job_logs(getattr(job, "logs", None))
     return {
         "job_id": job.id,
@@ -1556,6 +1834,7 @@ def get_render_manifest(job_id: str, db: Session = Depends(get_db)) -> dict[str,
 @router.get("/renders/{job_id}/export-zip")
 def export_job_zip(
     job_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
@@ -1565,7 +1844,7 @@ def export_job_zip(
     job = db_ops.get_render_job(db, job_id)
     if not job or job.status != "done":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Completed render job not found.")
-    project = db_ops.get_project(db, job.project_id)
+    project = require_owned_project(db, job.project_id, user)
     proj_name = project.name if project else "ClipCat AI Export"
     outputs = list(job.output_paths_json or [])
     _, manifest = _parse_job_logs(getattr(job, "logs", None))
