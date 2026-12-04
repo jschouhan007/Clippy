@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import inspect
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
@@ -38,12 +39,24 @@ def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
 
-    app = FastAPI(
-        title="ClipCat AI API",
-        description="Local-first autonomous short-form video editing REST API.",
-        version=__version__,
-        lifespan=lifespan,
-    )
+    fastapi_kwargs: dict[str, Any] = {
+        "title": "ClipCat AI API",
+        "description": "Local-first autonomous short-form video editing REST API.",
+        "version": __version__,
+        "lifespan": lifespan,
+    }
+    if "telemetry" in inspect.signature(FastAPI.__init__).parameters:
+        # Disable FastAPI native OpenTelemetry ASGI wrapper so platform OTEL_* env vars
+        # cannot trigger mismatched opentelemetry-api logger signatures in production.
+        fastapi_kwargs["telemetry"] = {
+            "tracing": False,
+            "metrics": False,
+            "logs": False,
+            "operation_spans": False,
+            "auto_configure": False,
+        }
+
+    app = FastAPI(**fastapi_kwargs)
 
     # Enable CORS for frontend development
     allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
