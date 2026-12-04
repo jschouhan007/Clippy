@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: clipcat-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: VIRALCUT_ENVIRONMENT
+        value: production
+      - key: VIRALCUT_LOCAL_ONLY
+        value: "true"
+      - key: VIRALCUT_WORKER_ENABLED
+        value: "true"
+      - key: VIRALCUT_MAX_CONCURRENT_RENDERS
+        value: "1"
+      - key: VIRALCUT_WHISPER_MODEL_SIZE
+        value: tiny
+      - key: VIRALCUT_WHISPER_COMPUTE_TYPE
+        value: int8
+      - key: VIRALCUT_COOKIE_SECURE
+        value: "true"
+      - key: VIRALCUT_COOKIE_SAMESITE
+        value: none
+      - key: VIRALCUT_TRUSTED_PROXIES
+        value: "*"
+      - key: VIRALCUT_SESSION_SECRET
+        generateValue: true
+      - key: VIRALCUT_ADMIN_EMAIL
+        value: admin@clipcat.ai
+      - key: VIRALCUT_ADMIN_PASSWORD
+        sync: false
+      - key: VIRALCUT_PUBLIC_APP_URL
+        sync: false

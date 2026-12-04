@@ -47,9 +47,10 @@ def create_app() -> FastAPI:
 
     # Enable CORS for frontend development
     allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
-    pub = (settings.public_app_url or "").strip().rstrip("/")
-    if pub and pub not in allowed_origins:
-        allowed_origins.append(pub)
+    for raw_pub in (settings.public_app_url or "").split(","):
+        pub = raw_pub.strip().rstrip("/")
+        if pub and pub not in allowed_origins:
+            allowed_origins.append(pub)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
