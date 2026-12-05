@@ -242,6 +242,12 @@ def login_account(
 
     user = db_ops.get_user_by_email(db, email)
     if user is None or not verify_password(payload.password, user.password_hash):
+        reason = (
+            "user_not_found"
+            if user is None
+            else ("no_password_hash" if not user.password_hash else "password_mismatch")
+        )
+        _logger.warning("Failed login attempt for email=%s reason=%s", email, reason)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",

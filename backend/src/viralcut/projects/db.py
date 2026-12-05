@@ -49,6 +49,9 @@ from sqlalchemy.orm import (
 )
 
 from viralcut.core.config import get_settings
+from viralcut.core.logging import get_logger
+
+_logger = get_logger("projects.db")
 
 
 def _utcnow() -> datetime:
@@ -685,6 +688,7 @@ def seed_defaults_and_admin(target: Engine) -> None:
         any_admin = session.scalars(select(User).where(User.is_admin.is_(True))).first()
 
         configured_pw = (settings.admin_password or "").strip()
+        bootstrap_action = "kept_existing"
         if admin_row is None and any_admin is None:
             raw_pw = configured_pw
             generated_bootstrap = False
@@ -701,6 +705,7 @@ def seed_defaults_and_admin(target: Engine) -> None:
             )
             session.add(admin_row)
             session.flush()
+            bootstrap_action = "created_bootstrap" if generated_bootstrap else "created"
             if generated_bootstrap:
                 try:
                     cred_path = settings.resolved_app_data_dir() / "admin_credentials.txt"
@@ -726,11 +731,21 @@ def seed_defaults_and_admin(target: Engine) -> None:
                 admin_row.password_hash = hash_password(configured_pw)
                 if admin_row.auth_provider == "google":
                     admin_row.auth_provider = "both"
+                bootstrap_action = "password_updated"
         elif configured_pw and any_admin is not None:
             if not any_admin.password_hash or getattr(settings, "admin_password_reset", False):
                 any_admin.email = admin_email
                 any_admin.password_hash = hash_password(configured_pw)
                 any_admin.is_active = True
+                bootstrap_action = "migrated_and_password_updated"
+
+        _logger.info(
+            "Admin bootstrap synced email=%s action=%s password_configured=%s reset_flag=%s",
+            admin_email,
+            bootstrap_action,
+            bool(configured_pw),
+            bool(getattr(settings, "admin_password_reset", False)),
+        )
 
         # 4. Seed & lock persistent core Google Admin accounts + allowlist
         ensure_admin_allowlist_seeded(session, settings)
