@@ -29,8 +29,12 @@ services:
       - key: VIRALCUT_SESSION_SECRET
         generateValue: true
       - key: VIRALCUT_ADMIN_EMAIL
-        value: admin@clipcat.ai
+        value: casuallyjsc@gmail.com
       - key: VIRALCUT_ADMIN_PASSWORD
         sync: false
+      - key: VIRALCUT_ADMIN_PASSWORD_RESET
+        value: "true"
+      - key: VIRALCUT_CORS_ORIGIN_REGEX
+        value: ^https://[a-zA-Z0-9-]+\.vercel\.app$
       - key: VIRALCUT_PUBLIC_APP_URL
         sync: false

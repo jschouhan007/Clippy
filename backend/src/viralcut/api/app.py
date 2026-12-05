@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import inspect
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -58,15 +59,25 @@ def create_app() -> FastAPI:
 
     app = FastAPI(**fastapi_kwargs)
 
-    # Enable CORS for frontend development
+    # Enable CORS for frontend development and cross-origin deployments
     allowed_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
     for raw_pub in (settings.public_app_url or "").split(","):
-        pub = raw_pub.strip().rstrip("/")
-        if pub and pub not in allowed_origins:
-            allowed_origins.append(pub)
+        candidate = raw_pub.strip().rstrip("/")
+        if not candidate:
+            continue
+        parsed = urlsplit(candidate)
+        origin = (
+            f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+            if parsed.scheme and parsed.netloc
+            else candidate
+        )
+        if origin and origin not in allowed_origins:
+            allowed_origins.append(origin)
+    cors_regex = (settings.cors_origin_regex or "").strip() or None
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
+        allow_origin_regex=cors_regex,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

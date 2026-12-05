@@ -56,16 +56,51 @@ export class ApiError extends Error {
   }
 }
 
+const SESSION_TOKEN_KEY = "clipcat_session_token";
+let inMemorySessionToken: string | null = null;
+
+function getStoredSessionToken(): string | null {
+  if (inMemorySessionToken) return inMemorySessionToken;
+  if (typeof window === "undefined") return null;
+  try {
+    const tok = window.sessionStorage.getItem(SESSION_TOKEN_KEY);
+    if (tok) inMemorySessionToken = tok;
+    return tok;
+  } catch {
+    return null;
+  }
+}
+
+function setStoredSessionToken(token?: string | null): void {
+  inMemorySessionToken = token || null;
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
   const url = `${API_BASE}${endpoint}`;
+  const bearer = getStoredSessionToken();
   const res = await fetch(url, {
     ...options,
     credentials: "include",
     headers: {
       Accept: "application/json",
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
       ...options?.headers,
     },
   });
+
+  if (res.status === 401 && bearer) {
+    setStoredSessionToken(null);
+  }
 
   if (!res.ok) {
     let errorMsg = `API error ${res.status}: ${res.statusText}`;
@@ -138,6 +173,10 @@ export const api = {
       xhr.open("POST", `${API_BASE}/projects/${projectId}/assets`);
       xhr.withCredentials = true;
       xhr.setRequestHeader("Accept", "application/json");
+      const bearer = getStoredSessionToken();
+      if (bearer) {
+        xhr.setRequestHeader("Authorization", `Bearer ${bearer}`);
+      }
       xhr.upload.onprogress = (ev) => {
         const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size;
         const pct = total > 0 ? Math.min(99, Math.round((ev.loaded / total) * 100)) : 0;
@@ -540,25 +579,40 @@ export const api = {
   getPublicLanding: () => request<PublicLandingData>("/public/landing"),
   getMe: () =>
     request<{ authenticated: boolean; user: AuthUser | null; google_oauth_enabled: boolean }>("/auth/me"),
-  register: (payload: { email: string; password: string; full_name?: string }) =>
-    request<{ authenticated: boolean; user: AuthUser }>("/auth/register", {
+  register: async (payload: { email: string; password: string; full_name?: string }) => {
+    const res = await request<{ authenticated: boolean; user: AuthUser; session_token?: string }>("/auth/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }),
-  login: (payload: { email: string; password: string }) =>
-    request<{ authenticated: boolean; user: AuthUser }>("/auth/login", {
+    });
+    if (res.session_token) setStoredSessionToken(res.session_token);
+    return res;
+  },
+  login: async (payload: { email: string; password: string }) => {
+    const res = await request<{ authenticated: boolean; user: AuthUser; session_token?: string }>("/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }),
-  logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
-  changePassword: (payload: { current_password: string; new_password: string }) =>
-    request<{ ok: boolean }>("/auth/change-password", {
+    });
+    if (res.session_token) setStoredSessionToken(res.session_token);
+    return res;
+  },
+  logout: async () => {
+    try {
+      return await request<{ ok: boolean }>("/auth/logout", { method: "POST" });
+    } finally {
+      setStoredSessionToken(null);
+    }
+  },
+  changePassword: async (payload: { current_password: string; new_password: string }) => {
+    const res = await request<{ ok: boolean; session_token?: string }>("/auth/change-password", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }),
+    });
+    if (res.session_token) setStoredSessionToken(res.session_token);
+    return res;
+  },
   getGoogleAuthUrl: (next = "/studio") =>
     `${API_BASE}/auth/google/start?next=${encodeURIComponent(next)}`,
 

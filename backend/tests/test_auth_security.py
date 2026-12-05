@@ -338,3 +338,65 @@ def test_persistent_protected_google_admins_and_admin_allowlist_management(
     assert c3.get("/api/v1/admin/overview").status_code == 401
     assert c1.get("/api/v1/admin/overview").status_code == 200
     assert c2.get("/api/v1/admin/overview").status_code == 200
+
+
+def test_cross_origin_vercel_cors_preflight_bearer_fallback_and_admin_reset(
+    tmp_path: Path, tmp_db_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from viralcut.projects.db import reset_engine
+
+    monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path / "app"))
+    monkeypatch.setenv("VIRALCUT_PROJECTS_DIR", str(tmp_path / "projects"))
+    monkeypatch.setenv("VIRALCUT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("VIRALCUT_EXPORTS_DIR", str(tmp_path / "exports"))
+    monkeypatch.setenv("VIRALCUT_DATABASE_URL", tmp_db_url)
+    monkeypatch.setenv("VIRALCUT_ADMIN_EMAIL", "casuallyjsc@gmail.com")
+    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD", "InitialPass123!")
+    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD_RESET", "true")
+    monkeypatch.setenv("VIRALCUT_COOKIE_SECURE", "true")
+    monkeypatch.setenv("VIRALCUT_COOKIE_SAMESITE", "none")
+    monkeypatch.setenv("VIRALCUT_PUBLIC_APP_URL", "https://clipcat-web.vercel.app/login/")
+    monkeypatch.setenv("VIRALCUT_CORS_ORIGIN_REGEX", r"^https://[a-zA-Z0-9-]+\.vercel\.app$")
+    monkeypatch.setenv("VIRALCUT_SESSION_SECRET", "test-session-secret-very-long-random-value-002")
+    reset_settings_cache()
+    auth_rate_limiter.reset()
+    reset_engine()
+    init_db(tmp_db_url)
+
+    # Rotate password via env + reset flag (simulates Render Environment update)
+    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD", "UpdatedPass456!")
+    reset_settings_cache()
+    reset_engine()
+    init_db(tmp_db_url)
+
+    client = TestClient(create_app())
+
+    # 1. Preflight OPTIONS from Vercel preview URL must succeed (200), not 400
+    pre = client.options(
+        "/api/v1/auth/login",
+        headers={
+            "Origin": "https://clippy-preview-99.vercel.app",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert pre.status_code == 200
+    assert pre.headers["access-control-allow-origin"] == "https://clippy-preview-99.vercel.app"
+
+    # 2. Login with updated password succeeds and returns bearer fallback when SameSite=none
+    res = client.post(
+        "/api/v1/auth/login",
+        headers={"Origin": "https://clippy-preview-99.vercel.app"},
+        json={"email": "casuallyjsc@gmail.com", "password": "UpdatedPass456!"},
+    )
+    assert res.status_code == 200
+    token = res.json().get("session_token")
+    assert isinstance(token, str) and len(token) > 20
+
+    # 3. Bearer token authenticates even if cookies are stripped (Safari/Incognito fallback)
+    anon = TestClient(client.app)
+    me = anon.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert me.status_code == 200
+    assert me.json()["authenticated"] is True
+    assert me.json()["user"]["email"] == "casuallyjsc@gmail.com"
+    assert me.json()["user"]["is_admin"] is True

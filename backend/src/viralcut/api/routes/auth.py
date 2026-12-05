@@ -138,7 +138,7 @@ def _issue_session(
     request: Request,
     response: Response,
     settings: Settings,
-) -> None:
+) -> str:
     raw_token = secrets.token_urlsafe(32)
     db_ops.create_user_session(
         db,
@@ -151,6 +151,7 @@ def _issue_session(
     user.last_login_at = db_ops._utcnow()
     db.commit()
     _set_session_cookie(response, raw_token, request, settings)
+    return raw_token
 
 
 def _google_enabled(settings: Settings) -> bool:
@@ -211,8 +212,11 @@ def register_account(
         is_admin=False,
         is_active=True,
     )
-    _issue_session(db, user, request, response, settings)
-    return {"authenticated": True, "user": _serialize_user(db, user)}
+    raw_token = _issue_session(db, user, request, response, settings)
+    out: dict[str, Any] = {"authenticated": True, "user": _serialize_user(db, user)}
+    if settings.cookie_samesite == "none":
+        out["session_token"] = raw_token
+    return out
 
 
 @router.post("/login")
@@ -248,8 +252,11 @@ def login_account(
             detail="This account has been suspended by an administrator.",
         )
 
-    _issue_session(db, user, request, response, settings)
-    return {"authenticated": True, "user": _serialize_user(db, user)}
+    raw_token = _issue_session(db, user, request, response, settings)
+    out: dict[str, Any] = {"authenticated": True, "user": _serialize_user(db, user)}
+    if settings.cookie_samesite == "none":
+        out["session_token"] = raw_token
+    return out
 
 
 @router.post("/logout")
@@ -286,8 +293,11 @@ def change_password(
     if user.auth_provider == "google":
         user.auth_provider = "both"
     db_ops.revoke_all_user_sessions(db, user.id)
-    _issue_session(db, user, request, response, settings)
-    return {"ok": True}
+    raw_token = _issue_session(db, user, request, response, settings)
+    out: dict[str, Any] = {"ok": True}
+    if settings.cookie_samesite == "none":
+        out["session_token"] = raw_token
+    return out
 
 
 @router.get("/me")
