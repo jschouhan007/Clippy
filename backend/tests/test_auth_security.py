@@ -400,3 +400,47 @@ def test_cross_origin_vercel_cors_preflight_bearer_fallback_and_admin_reset(
     assert me.json()["authenticated"] is True
     assert me.json()["user"]["email"] == "casuallyjsc@gmail.com"
     assert me.json()["user"]["is_admin"] is True
+
+
+def test_local_pc_private_network_cors_and_fast_cpu_and_amf_args(
+    tmp_path: Path, tmp_db_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from viralcut.core.ffmpeg import detect_hw_encoder, get_hw_encoder_args, clear_ffmpeg_cache
+    from viralcut.editing.quality_profiles import resolve_quality_tier
+
+    # 1. Local backend dev CORS accepts Vercel + grants Private Network Access for Admin hybrid mode
+    monkeypatch.setenv("VIRALCUT_ENVIRONMENT", "development")
+    monkeypatch.delenv("VIRALCUT_CORS_ORIGIN_REGEX", raising=False)
+    monkeypatch.setenv("VIRALCUT_DATABASE_URL", tmp_db_url)
+    monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path / "app"))
+    monkeypatch.setenv("VIRALCUT_FAST_CPU_ENCODE", "true")
+    reset_settings_cache()
+    init_db(tmp_db_url)
+
+    client = TestClient(create_app())
+    pna = client.options(
+        "/api/v1/health",
+        headers={
+            "Origin": "https://clippy-admin.vercel.app",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert pna.status_code == 200
+    assert pna.headers.get("access-control-allow-origin") == "https://clippy-admin.vercel.app"
+    assert pna.headers.get("access-control-allow-private-network") == "true"
+
+    # 2. Render low-CPU preset accelerates libx264 presets cleanly
+    assert resolve_quality_tier("high").cpu_preset == "veryfast"
+    assert resolve_quality_tier("maximum").cpu_preset == "fast"
+
+    # 3. AMD AMF h264 + h265 (hevc_amf) args resolve properly
+    h264_amf = get_hw_encoder_args("h264_amf", 17, "medium", video_codec="h264")
+    assert "h264_amf" in h264_amf
+    hevc_amf = get_hw_encoder_args("h264_amf", 21, "medium", video_codec="h265")
+    assert "hevc_amf" in hevc_amf
+
+    # 4. Real hardware probe runs cleanly (returns h264_amf on AMD Radeon GPU or valid encoder)
+    clear_ffmpeg_cache()
+    detected = detect_hw_encoder()
+    assert detected in {"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}

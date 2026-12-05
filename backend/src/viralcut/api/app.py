@@ -74,14 +74,18 @@ def create_app() -> FastAPI:
         if origin and origin not in allowed_origins:
             allowed_origins.append(origin)
     cors_regex = (settings.cors_origin_regex or "").strip() or None
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=allowed_origins,
-        allow_origin_regex=cors_regex,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    if cors_regex is None and settings.environment != "production":
+        cors_regex = r"^https://[a-zA-Z0-9-]+\.vercel\.app$"
+    cors_kwargs: dict[str, Any] = {
+        "allow_origins": allowed_origins,
+        "allow_origin_regex": cors_regex,
+        "allow_credentials": True,
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+    }
+    if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).parameters:
+        cors_kwargs["allow_private_network"] = settings.environment != "production"
+    app.add_middleware(CORSMiddleware, **cors_kwargs)
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Response:
@@ -98,6 +102,11 @@ def create_app() -> FastAPI:
             response.headers.setdefault(
                 "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
             )
+        if (
+            request.headers.get("access-control-request-private-network", "").lower() == "true"
+            and "access-control-allow-origin" in response.headers
+        ):
+            response.headers["Access-Control-Allow-Private-Network"] = "true"
         return response
 
     app.include_router(api_router)

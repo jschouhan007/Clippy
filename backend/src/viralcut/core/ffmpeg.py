@@ -332,14 +332,14 @@ def detect_hw_encoder() -> str:
         logger.info("GPU encoder detection: no hardware encoders found, using libx264")
         return "libx264"
 
-    # Test each candidate with a quick null encode
+    # Test each candidate with a quick null encode (256x256 satisfies AMD AMF minimum surface size)
     for enc in candidates:
         try:
             test_result = subprocess.run(
                 [
                     ffmpeg_path,
                     "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "nullsrc=s=64x64:d=0.1",
+                    "-f", "lavfi", "-i", "nullsrc=s=256x256:d=0.1",
                     "-c:v", enc, "-f", "null", "-",
                 ],
                 capture_output=True,
@@ -378,7 +378,12 @@ def get_hw_encoder_args(
     if prefer_cpu_quality:
         use_enc = "libx265" if codec == "h265" else "libx264"
     elif codec == "h265":
-        use_enc = "hevc_nvenc" if encoder_name == "h264_nvenc" else "libx265"
+        if encoder_name == "h264_nvenc":
+            use_enc = "hevc_nvenc"
+        elif encoder_name == "h264_amf":
+            use_enc = "hevc_amf"
+        else:
+            use_enc = "libx265"
 
     if use_enc == "h264_nvenc":
         return [
@@ -419,6 +424,16 @@ def get_hw_encoder_args(
             "-rc", "cqp",
             "-qp_i", str(crf),
             "-qp_p", str(crf),
+            "-pix_fmt", "yuv420p",
+        ]
+    if use_enc == "hevc_amf":
+        return [
+            "-c:v", "hevc_amf",
+            "-quality", "quality",
+            "-rc", "cqp",
+            "-qp_i", str(crf),
+            "-qp_p", str(crf),
+            "-tag:v", "hvc1",
             "-pix_fmt", "yuv420p",
         ]
     if use_enc == "libx265":

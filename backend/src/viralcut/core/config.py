@@ -167,6 +167,8 @@ class Settings(BaseSettings):
     job_stale_lock_seconds: float = 3600.0
     #: Maximum allowed size for an uploaded source video asset (4 GiB default).
     max_upload_bytes: int = 4 * 1024 * 1024 * 1024
+    #: Prefer faster CPU presets (``veryfast``/``fast``) for constrained cloud CPUs.
+    fast_cpu_encode: bool = False
 
     # --- SaaS Auth, Admin, Google OAuth & Optional Billing -----------------
     admin_email: str = "admin@clipcat.ai"

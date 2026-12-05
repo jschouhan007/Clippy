@@ -9,7 +9,7 @@ import json
 import secrets
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -101,18 +101,40 @@ def _is_secure_request(request: Request, settings: Settings) -> bool:
     return False
 
 
+def _is_cross_origin_request(request: Request) -> bool:
+    origin = (request.headers.get("Origin") or "").strip()
+    if not origin:
+        return False
+    origin_netloc = urlsplit(origin).netloc.lower()
+    req_host = (request.headers.get("Host") or request.url.netloc or "").strip().lower()
+    return bool(origin_netloc and req_host and origin_netloc != req_host)
+
+
+def _should_return_session_token(request: Request, settings: Settings) -> bool:
+    return settings.cookie_samesite == "none" or _is_cross_origin_request(request)
+
+
 def _set_session_cookie(
     response: Response,
     raw_token: str,
     request: Request,
     settings: Settings,
 ) -> None:
+    samesite = settings.cookie_samesite
+    secure = _is_secure_request(request, settings)
+    origin = (request.headers.get("Origin") or "").strip().lower()
+    host = (request.url.hostname or "").strip().lower()
+    if origin.startswith("https://") and host in {"127.0.0.1", "localhost", "::1"}:
+        # Chromium treats loopback as a trustworthy origin, allowing SameSite=None; Secure cookies
+        # so Admin <video>/<img> tags work directly against Local PC from HTTPS Vercel.
+        samesite = "none"
+        secure = True
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
         httponly=True,
-        samesite=settings.cookie_samesite,
-        secure=_is_secure_request(request, settings),
+        samesite=samesite,
+        secure=secure,
         max_age=max(3600, settings.session_ttl_hours * 3600),
         path="/",
     )
@@ -214,7 +236,7 @@ def register_account(
     )
     raw_token = _issue_session(db, user, request, response, settings)
     out: dict[str, Any] = {"authenticated": True, "user": _serialize_user(db, user)}
-    if settings.cookie_samesite == "none":
+    if _should_return_session_token(request, settings):
         out["session_token"] = raw_token
     return out
 
@@ -260,7 +282,7 @@ def login_account(
 
     raw_token = _issue_session(db, user, request, response, settings)
     out: dict[str, Any] = {"authenticated": True, "user": _serialize_user(db, user)}
-    if settings.cookie_samesite == "none":
+    if _should_return_session_token(request, settings):
         out["session_token"] = raw_token
     return out
 
@@ -301,7 +323,7 @@ def change_password(
     db_ops.revoke_all_user_sessions(db, user.id)
     raw_token = _issue_session(db, user, request, response, settings)
     out: dict[str, Any] = {"ok": True}
-    if settings.cookie_samesite == "none":
+    if _should_return_session_token(request, settings):
         out["session_token"] = raw_token
     return out
 

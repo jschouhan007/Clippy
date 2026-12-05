@@ -2,7 +2,15 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
-import { api } from "@/lib/api";
+import {
+  api,
+  ComputeTarget,
+  getComputeTarget,
+  isHostedFrontend,
+  pingCloudHealth,
+  probeLocalBackend,
+  setComputeTarget,
+} from "@/lib/api";
 import { AuthUser } from "@/types";
 
 type Theme = "dark" | "light";
@@ -20,6 +28,10 @@ interface StudioContextValue {
   user: AuthUser | null;
   authLoading: boolean;
   googleOAuthEnabled: boolean;
+  computeTarget: ComputeTarget;
+  hostedFrontend: boolean;
+  localBackendOnline: boolean;
+  switchComputeTarget: (target: ComputeTarget) => Promise<void>;
   refreshAuth: () => Promise<AuthUser | null>;
   logout: () => Promise<void>;
   toast: {
@@ -45,12 +57,30 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState<boolean>(false);
+  const [computeTarget, setComputeTargetState] = useState<ComputeTarget>("cloud");
+  const [hostedFrontend, setHostedFrontend] = useState<boolean>(false);
+  const [localBackendOnline, setLocalBackendOnline] = useState<boolean>(false);
+
+  const pushToastRef = useCallback((type: ToastType, message: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-4), { id, type, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
   const refreshAuth = useCallback(async (): Promise<AuthUser | null> => {
     try {
       const res = await api.getMe();
       setGoogleOAuthEnabled(Boolean(res.google_oauth_enabled));
       if (res.authenticated && res.user) {
+        if (!res.user.is_admin && getComputeTarget() !== "cloud") {
+          setComputeTarget("cloud");
+          setComputeTargetState("cloud");
+          const cloudRes = await api.getMe();
+          setUser(cloudRes.authenticated && cloudRes.user ? cloudRes.user : null);
+          return cloudRes.authenticated && cloudRes.user ? cloudRes.user : null;
+        }
         setUser(res.user);
         return res.user;
       }
@@ -64,16 +94,57 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
+  const switchComputeTarget = useCallback(
+    async (target: ComputeTarget) => {
+      if (target === "local") {
+        if (!user?.is_admin) return;
+        const ok = await probeLocalBackend(2000);
+        setLocalBackendOnline(ok);
+        if (!ok) {
+          pushToastRef(
+            "info",
+            "Start your local PC backend first: uvicorn viralcut.api.app:app --host 127.0.0.1 --port 8000"
+          );
+          return;
+        }
+      }
+      setComputeTarget(target);
+      setComputeTargetState(target);
+      setAuthLoading(true);
+      const nextUser = await refreshAuth();
+      if (target === "local" && nextUser && !nextUser.is_admin) {
+        setComputeTarget("cloud");
+        setComputeTargetState("cloud");
+        await refreshAuth();
+        pushToastRef("error", "Local PC acceleration is restricted to Admin accounts.");
+        return;
+      }
+      pushToastRef(
+        "success",
+        target === "local"
+          ? nextUser
+            ? "Switched to Local PC Engine (GPU accelerated)."
+            : "Local PC Engine connected — sign in with your Admin account."
+          : "Switched back to Cloud (Render)."
+      );
+    },
+    [pushToastRef, refreshAuth, user?.is_admin]
+  );
+
   const logout = useCallback(async () => {
     try {
       await api.logout();
     } catch {
       // ignore
     }
+    setComputeTarget("cloud");
+    setComputeTargetState("cloud");
     setUser(null);
   }, []);
 
   useEffect(() => {
+    setHostedFrontend(isHostedFrontend());
+    setComputeTargetState(getComputeTarget());
     try {
       const m = document.cookie.match(/(?:^|; )clipcat-theme=([^;]+)/);
       const fromCookie = m ? decodeURIComponent(m[1]) : null;
@@ -87,6 +158,34 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     refreshAuth();
   }, [refreshAuth]);
+
+  useEffect(() => {
+    if (!hostedFrontend || !user?.is_admin) {
+      setLocalBackendOnline(false);
+      return;
+    }
+    let cancelled = false;
+    const checkLocal = async () => {
+      const ok = await probeLocalBackend(1800);
+      if (!cancelled) setLocalBackendOnline(ok);
+    };
+    checkLocal();
+    const timer = window.setInterval(checkLocal, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hostedFrontend, user?.is_admin]);
+
+  useEffect(() => {
+    if (!hostedFrontend || !user || computeTarget !== "cloud") return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        pingCloudHealth();
+      }
+    }, 9 * 60_000);
+    return () => window.clearInterval(timer);
+  }, [hostedFrontend, user, computeTarget]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -128,11 +227,28 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       user,
       authLoading,
       googleOAuthEnabled,
+      computeTarget,
+      hostedFrontend,
+      localBackendOnline,
+      switchComputeTarget,
       refreshAuth,
       logout,
       toast,
     }),
-    [theme, toggleTheme, user, authLoading, googleOAuthEnabled, refreshAuth, logout, toast]
+    [
+      theme,
+      toggleTheme,
+      user,
+      authLoading,
+      googleOAuthEnabled,
+      computeTarget,
+      hostedFrontend,
+      localBackendOnline,
+      switchComputeTarget,
+      refreshAuth,
+      logout,
+      toast,
+    ]
   );
 
   return (

@@ -37,11 +37,85 @@ import {
 } from "@/types";
 
 const RAW_API_ORIGIN = (process.env.NEXT_PUBLIC_API_BASE_URL || "").trim().replace(/\/+$/, "");
-const API_BASE = RAW_API_ORIGIN
+const CLOUD_API_BASE = RAW_API_ORIGIN
   ? RAW_API_ORIGIN.endsWith("/api/v1")
     ? RAW_API_ORIGIN
     : `${RAW_API_ORIGIN}/api/v1`
   : "/api/v1";
+
+const RAW_LOCAL_ORIGIN = (process.env.NEXT_PUBLIC_LOCAL_API_URL || "http://127.0.0.1:8000")
+  .trim()
+  .replace(/\/+$/, "");
+const LOCAL_API_BASE = RAW_LOCAL_ORIGIN.endsWith("/api/v1")
+  ? RAW_LOCAL_ORIGIN
+  : `${RAW_LOCAL_ORIGIN}/api/v1`;
+
+export type ComputeTarget = "cloud" | "local";
+
+const COMPUTE_TARGET_KEY = "clipcat_compute_target";
+
+export function isHostedFrontend(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  return host !== "localhost" && host !== "127.0.0.1" && host !== "::1";
+}
+
+export function getComputeTarget(): ComputeTarget {
+  if (typeof window === "undefined") return "cloud";
+  if (!isHostedFrontend()) return "cloud";
+  try {
+    return window.localStorage.getItem(COMPUTE_TARGET_KEY) === "local" ? "local" : "cloud";
+  } catch {
+    return "cloud";
+  }
+}
+
+export function setComputeTarget(target: ComputeTarget): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (target === "local" && isHostedFrontend()) {
+      window.localStorage.setItem(COMPUTE_TARGET_KEY, "local");
+    } else {
+      window.localStorage.removeItem(COMPUTE_TARGET_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getLocalApiBase(): string {
+  return LOCAL_API_BASE;
+}
+
+export function getActiveApiBase(): string {
+  return getComputeTarget() === "local" ? LOCAL_API_BASE : CLOUD_API_BASE;
+}
+
+export async function probeLocalBackend(timeoutMs = 2000): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${LOCAL_API_BASE}/health`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function pingCloudHealth(): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    await fetch(`${CLOUD_API_BASE}/health`, { method: "GET" });
+  } catch {
+    // ignore keep-alive ping failures
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -56,29 +130,38 @@ export class ApiError extends Error {
   }
 }
 
-const SESSION_TOKEN_KEY = "clipcat_session_token";
-let inMemorySessionToken: string | null = null;
+const inMemorySessionTokens: Record<ComputeTarget, string | null> = {
+  cloud: null,
+  local: null,
+};
 
-function getStoredSessionToken(): string | null {
-  if (inMemorySessionToken) return inMemorySessionToken;
+function tokenStorageKey(target: ComputeTarget): string {
+  return `clipcat_session_token_${target}`;
+}
+
+function getStoredSessionToken(target: ComputeTarget = getComputeTarget()): string | null {
+  if (inMemorySessionTokens[target]) return inMemorySessionTokens[target];
   if (typeof window === "undefined") return null;
   try {
-    const tok = window.sessionStorage.getItem(SESSION_TOKEN_KEY);
-    if (tok) inMemorySessionToken = tok;
+    const tok = window.sessionStorage.getItem(tokenStorageKey(target));
+    if (tok) inMemorySessionTokens[target] = tok;
     return tok;
   } catch {
     return null;
   }
 }
 
-function setStoredSessionToken(token?: string | null): void {
-  inMemorySessionToken = token || null;
+function setStoredSessionToken(
+  token?: string | null,
+  target: ComputeTarget = getComputeTarget()
+): void {
+  inMemorySessionTokens[target] = token || null;
   if (typeof window === "undefined") return;
   try {
     if (token) {
-      window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+      window.sessionStorage.setItem(tokenStorageKey(target), token);
     } else {
-      window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      window.sessionStorage.removeItem(tokenStorageKey(target));
     }
   } catch {
     // ignore storage errors
@@ -86,8 +169,9 @@ function setStoredSessionToken(token?: string | null): void {
 }
 
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
-  const url = `${API_BASE}${endpoint}`;
-  const bearer = getStoredSessionToken();
+  const target = getComputeTarget();
+  const url = `${getActiveApiBase()}${endpoint}`;
+  const bearer = getStoredSessionToken(target);
   const res = await fetch(url, {
     ...options,
     credentials: "include",
@@ -99,7 +183,7 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
   });
 
   if (res.status === 401 && bearer) {
-    setStoredSessionToken(null);
+    setStoredSessionToken(null, target);
   }
 
   if (!res.ok) {
@@ -170,7 +254,7 @@ export const api = {
     }
     return new Promise<Project>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${API_BASE}/projects/${projectId}/assets`);
+      xhr.open("POST", `${getActiveApiBase()}/projects/${projectId}/assets`);
       xhr.withCredentials = true;
       xhr.setRequestHeader("Accept", "application/json");
       const bearer = getStoredSessionToken();
@@ -230,7 +314,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getCharacterThumbnailUrl: (projectId: string, characterId: string) =>
-    `${API_BASE}/projects/${projectId}/characters/${encodeURIComponent(characterId)}/thumbnail`,
+    `${getActiveApiBase()}/projects/${projectId}/characters/${encodeURIComponent(characterId)}/thumbnail`,
   detectFrameFaces: (projectId: string, t: number) =>
     request<FrameFacesResponse>(`/projects/${projectId}/characters/frame-faces`, {
       method: "POST",
@@ -268,7 +352,7 @@ export const api = {
       body: formData,
     });
   },
-  getLogoUrl: (projectId: string) => `${API_BASE}/projects/${projectId}/branding/logo`,
+  getLogoUrl: (projectId: string) => `${getActiveApiBase()}/projects/${projectId}/branding/logo`,
   uploadCustomMusic: async (projectId: string, file: File): Promise<ProjectBranding> => {
     const formData = new FormData();
     formData.append("file", file);
@@ -280,7 +364,7 @@ export const api = {
 
   // Audio Library
   getAudioLibrary: () => request<{ tracks: MusicTrack[] }>("/audio/library"),
-  getAudioTrackUrl: (trackId: string) => `${API_BASE}/audio/library/${trackId}`,
+  getAudioTrackUrl: (trackId: string) => `${getActiveApiBase()}/audio/library/${trackId}`,
 
   // Clips & Suggestions
   getClips: (projectId: string) => request<CandidateClip[]>(`/projects/${projectId}/clips`),
@@ -299,7 +383,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getClipThumbnailUrl: (projectId: string, clipId: string) =>
-    `${API_BASE}/projects/${projectId}/clips/${clipId}/thumbnail`,
+    `${getActiveApiBase()}/projects/${projectId}/clips/${clipId}/thumbnail`,
   getClipMetadata: (projectId: string, clipId: string, model?: string, provider?: string) => {
     const params = new URLSearchParams();
     if (model) params.set("model", model);
@@ -335,7 +419,7 @@ export const api = {
     return request<CropPreviewResponse>(`/projects/${projectId}/clips/${clipId}/crop-preview?${params.toString()}`);
   },
   getCropDebugVideoUrl: (projectId: string, clipId: string, platform = "tiktok") =>
-    `${API_BASE}/projects/${projectId}/clips/${clipId}/crop-debug-video?platform=${encodeURIComponent(platform)}`,
+    `${getActiveApiBase()}/projects/${projectId}/clips/${clipId}/crop-debug-video?platform=${encodeURIComponent(platform)}`,
   saveCropOverride: (projectId: string, clipId: string, override: CropOverride) =>
     request<{ clip_id: string; override: CropOverride }>(`/projects/${projectId}/clips/${clipId}/crop-override`, {
       method: "PUT",
@@ -487,8 +571,8 @@ export const api = {
   getJobManifest: (jobId: string) => request<{ job_id: string; status: string; stage_message?: string; manifest: Record<string, unknown> }>(`/renders/${jobId}/manifest`),
   cancelJob: (jobId: string) => request<RenderJob>(`/renders/${jobId}/cancel`, { method: "POST" }),
   retryJob: (jobId: string) => request<RenderJob>(`/renders/${jobId}/retry`, { method: "POST" }),
-  getDownloadUrl: (jobId: string, index = 0) => `${API_BASE}/renders/${jobId}/download?index=${index}`,
-  getExportZipUrl: (jobId: string) => `${API_BASE}/renders/${jobId}/export-zip`,
+  getDownloadUrl: (jobId: string, index = 0) => `${getActiveApiBase()}/renders/${jobId}/download?index=${index}`,
+  getExportZipUrl: (jobId: string) => `${getActiveApiBase()}/renders/${jobId}/export-zip`,
 
   getFxPreview: (
     projectId: string,
@@ -504,7 +588,7 @@ export const api = {
 
   // Proxy Video
   createProxy: (projectId: string) => request<{ project_id: string; proxy_path: string }>(`/projects/${projectId}/proxy`, { method: "POST" }),
-  getProxyUrl: (projectId: string) => `${API_BASE}/projects/${projectId}/proxy`,
+  getProxyUrl: (projectId: string) => `${getActiveApiBase()}/projects/${projectId}/proxy`,
 
   // System & Presets
   getProviderStatus: () => request<ProviderStatus>("/providers/status"),
@@ -614,7 +698,7 @@ export const api = {
     return res;
   },
   getGoogleAuthUrl: (next = "/studio") =>
-    `${API_BASE}/auth/google/start?next=${encodeURIComponent(next)}`,
+    `${getActiveApiBase()}/auth/google/start?next=${encodeURIComponent(next)}`,
 
   // Billing & Subscriptions
   getPlans: () => request<SubscriptionPlan[]>("/billing/plans"),
@@ -787,5 +871,5 @@ export const api = {
       }
     ),
   getClipExactPreviewUrl: (projectId: string, clipId: string, mode: "before" | "after" = "after") =>
-    `${API_BASE}/projects/${projectId}/clips/${clipId}/preview-render?mode=${mode}`,
+    `${getActiveApiBase()}/projects/${projectId}/clips/${clipId}/preview-render?mode=${mode}`,
 };

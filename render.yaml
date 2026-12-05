@@ -16,6 +16,8 @@ services:
         value: "true"
       - key: VIRALCUT_MAX_CONCURRENT_RENDERS
         value: "1"
+      - key: VIRALCUT_FAST_CPU_ENCODE
+        value: "true"
       - key: VIRALCUT_WHISPER_MODEL_SIZE
         value: tiny
       - key: VIRALCUT_WHISPER_COMPUTE_TYPE

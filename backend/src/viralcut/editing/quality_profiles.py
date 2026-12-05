@@ -95,10 +95,17 @@ def resolve_quality_tier(
     video_codec: str = "h264",
 ) -> QualityTierSpec:
     """Return a validated :class:`QualityTierSpec` defaulting to ``high``."""
+    from dataclasses import replace
+    from viralcut.core.config import get_settings
+
     key = (quality_level or "high").strip().lower()
     if key not in QUALITY_TIERS:
         key = "high"
-    return QUALITY_TIERS[key]  # type: ignore[index]
+    spec = QUALITY_TIERS[key]  # type: ignore[index]
+    if getattr(get_settings(), "fast_cpu_encode", False):
+        fast_preset = "fast" if key == "maximum" else "veryfast"
+        return replace(spec, cpu_preset=fast_preset)
+    return spec
 
 
 def _even(n: int) -> int:

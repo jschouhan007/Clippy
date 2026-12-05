@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from viralcut.core.ffmpeg import run_ffmpeg
+from viralcut.core.ffmpeg import detect_hw_encoder, run_ffmpeg
 from viralcut.core.logging import get_logger
 
 __all__ = ["generate_proxy_video"]
@@ -65,44 +65,70 @@ def generate_proxy_video(
         maxrate = f"{int(kbps * 1.35)}k"
         bufsize = f"{int(kbps * 2.5)}k"
 
-    cmd = [
-        "-y",
-        "-i",
-        str(src),
-        "-vf",
-        f"scale=-2:min(ih\\,{target_height})",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "28",
-        "-maxrate",
-        maxrate,
-        "-bufsize",
-        bufsize,
-        "-g",
-        "60",
-        "-threads",
-        "0",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        audio_bitrate,
-        "-ac",
-        "2",
-        "-movflags",
-        "+faststart",
-        "-f",
-        "mp4",
-        str(part_dst),
+    def _build_proxy_cmd(video_args: list[str]) -> list[str]:
+        return [
+            "-y",
+            "-i",
+            str(src),
+            "-vf",
+            f"scale=-2:min(ih\\,{target_height})",
+            *video_args,
+            "-g",
+            "60",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            audio_bitrate,
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            str(part_dst),
+        ]
+
+    hw_enc = "libx264"
+    try:
+        hw_enc = detect_hw_encoder()
+    except Exception:
+        hw_enc = "libx264"
+
+    if hw_enc == "h264_amf":
+        hw_video_args = [
+            "-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "26", "-qp_p", "26",
+            "-maxrate", maxrate, "-bufsize", bufsize,
+        ]
+    elif hw_enc == "h264_nvenc":
+        hw_video_args = [
+            "-c:v", "h264_nvenc", "-preset", "p2", "-rc", "vbr", "-cq", "26",
+            "-maxrate", maxrate, "-bufsize", bufsize,
+        ]
+    elif hw_enc == "h264_qsv":
+        hw_video_args = [
+            "-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "26",
+            "-maxrate", maxrate, "-bufsize", bufsize,
+        ]
+    else:
+        hw_video_args = []
+
+    cpu_video_args = [
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+        "-maxrate", maxrate, "-bufsize", bufsize, "-threads", "0",
     ]
 
-    _logger.info("Generating proxy video: %s -> %s", src.name, dst.name)
+    _logger.info("Generating proxy video: %s -> %s (encoder=%s)", src.name, dst.name, hw_enc)
     try:
-        run_ffmpeg(cmd)
+        if hw_video_args:
+            try:
+                run_ffmpeg(_build_proxy_cmd(hw_video_args))
+            except Exception as exc:
+                _logger.warning("Hardware proxy encode (%s) failed, falling back to libx264: %s", hw_enc, exc)
+                run_ffmpeg(_build_proxy_cmd(cpu_video_args))
+        else:
+            run_ffmpeg(_build_proxy_cmd(cpu_video_args))
         if not part_dst.is_file() or part_dst.stat().st_size == 0:
             raise RuntimeError(f"FFmpeg produced an empty proxy file: {part_dst}")
         os.replace(part_dst, dst)

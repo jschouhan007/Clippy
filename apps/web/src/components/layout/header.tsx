@@ -20,6 +20,8 @@ import {
   CreditCard,
   LogOut,
   LogIn,
+  Laptop,
+  Cloud,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { ProviderStatus } from "@/types";
@@ -28,7 +30,17 @@ import { useStudio } from "@/components/providers/StudioProvider";
 export const Header: React.FC = () => {
   const pathname = usePathname();
   const router = useRouter();
-  const { theme, toggleTheme, user, authLoading, logout } = useStudio();
+  const {
+    theme,
+    toggleTheme,
+    user,
+    authLoading,
+    logout,
+    computeTarget,
+    hostedFrontend,
+    localBackendOnline,
+    switchComputeTarget,
+  } = useStudio();
   const [status, setStatus] = useState<ProviderStatus | null>(null);
   const [showDiag, setShowDiag] = useState(false);
   const [diag, setDiag] = useState<Record<string, unknown> | null>(null);
@@ -39,8 +51,9 @@ export const Header: React.FC = () => {
       setStatus(null);
       return;
     }
+    setDiag(null);
     api.getProviderStatus().then(setStatus).catch(() => {});
-  }, [user?.id]);
+  }, [user?.id, computeTarget]);
 
   const openDiagnostics = async () => {
     if (!user?.is_admin) return;
@@ -146,6 +159,39 @@ export const Header: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {user?.is_admin && !isLanding && hostedFrontend && (
+            <button
+              type="button"
+              onClick={() => switchComputeTarget(computeTarget === "local" ? "cloud" : "local")}
+              title={
+                computeTarget === "local"
+                  ? "Using your Local PC Engine (click to switch back to Render Cloud)"
+                  : localBackendOnline
+                  ? "Local PC Engine detected on 127.0.0.1:8000 — click to accelerate renders on your PC + GPU"
+                  : "Using Render Cloud — run your local backend on 127.0.0.1:8000 then click to accelerate"
+              }
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium border cursor-pointer transition-colors ${
+                computeTarget === "local"
+                  ? "bg-cf-moss text-cf-accent border-cf-accent/45 hover:border-cf-accent"
+                  : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text hover:bg-cf-raised"
+              }`}
+            >
+              {computeTarget === "local" ? (
+                <>
+                  <Laptop className="w-3 h-3 text-cf-accent" />
+                  <span>Local PC</span>
+                </>
+              ) : (
+                <>
+                  <Cloud className="w-3 h-3 text-cf-dim" />
+                  <span>Cloud</span>
+                  {localBackendOnline && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-cf-accent" title="Local PC ready" />
+                  )}
+                </>
+              )}
+            </button>
+          )}
           {user?.is_admin && !isLanding && status && (
             <button
               type="button"

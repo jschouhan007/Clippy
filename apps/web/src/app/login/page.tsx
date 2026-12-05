@@ -15,7 +15,14 @@ function LoginForm() {
   const nextParam = params.get("next");
   const oauthErr = params.get("error");
 
-  const { refreshAuth, googleOAuthEnabled, toast } = useStudio();
+  const {
+    refreshAuth,
+    googleOAuthEnabled,
+    toast,
+    computeTarget,
+    hostedFrontend,
+    switchComputeTarget,
+  } = useStudio();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -57,6 +64,19 @@ function LoginForm() {
             Sign in to access Creator Studio and your video projects.
           </p>
         </div>
+
+        {hostedFrontend && computeTarget === "local" && (
+          <div className="p-2.5 rounded-lg bg-cf-moss/40 border border-cf-accent/35 text-[11px] font-mono text-cf-text flex items-center justify-between gap-2">
+            <span>Local PC Engine (127.0.0.1:8000 · GPU)</span>
+            <button
+              type="button"
+              onClick={() => switchComputeTarget("cloud")}
+              className="text-cf-accent hover:underline shrink-0"
+            >
+              Use Cloud
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-3 rounded-lg bg-cf-error/10 border border-cf-error/40 text-xs text-cf-error flex items-start gap-2">
