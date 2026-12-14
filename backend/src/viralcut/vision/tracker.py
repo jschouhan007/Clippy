@@ -434,7 +434,7 @@ def _detect_faces_multi_base(
     # 1. Fast neural YuNet detector (primary on real footage)
     yn_dets: list[Detection] = []
     if cascade_override is None and _YUNET_MODEL_PATH.is_file():
-        max_yn_w = 1280.0 if high_res else 800.0
+        max_yn_w = 880.0 if high_res else 640.0
         yn_scale = min(1.0, max_yn_w / max(1, ww))
         yn_w = max(32, int(round(ww * yn_scale)))
         yn_h = max(32, int(round(wh * yn_scale)))
@@ -455,9 +455,10 @@ def _detect_faces_multi_base(
             src_tag=src_tag,
         )
 
-        # In high_res mode, fuse CLAHE (shadow/contrast rescue) + 0.55x coarse scale (close-up rescue)
-        # so multi-face shots never drop one face due to single-scale or lighting extremes.
-        if high_res:
+        # In high_res mode, ONLY run CLAHE / 0.55x coarse rescue when primary YuNet missed
+        # or produced low-confidence (< 0.52) hits — avoids 3x neural cost on clear talking heads.
+        primary_conf = max((d.confidence for d in yn_dets), default=0.0)
+        if high_res and (not yn_dets or primary_conf < 0.52):
             lab = cv2.cvtColor(scan_bgr, cv2.COLOR_BGR2LAB)
             l_ch, a_ch, b_ch = cv2.split(lab)
             clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
@@ -472,7 +473,7 @@ def _detect_faces_multi_base(
                     src_tag="yunet_hr",
                 )
             )
-            if yn_w >= 720 and yn_h >= 400:
+            if not yn_dets and yn_w >= 640 and yn_h >= 360:
                 c_scale = 0.55
                 cw_s = max(64, int(round(yn_w * c_scale)))
                 ch_s = max(64, int(round(yn_h * c_scale)))
@@ -547,9 +548,8 @@ def _detect_faces_multi_base(
                     break
 
         max_yn_conf = max((d.confidence for d in yn_dets), default=0.0)
-        # Keep complementary Haar off on fast non-high-res passes when a clear neural face is present,
-        # but when high_res=True & allow_haar=True, still run complementary Haar to catch co-hosts / profiles.
-        if yn_dets and ((not allow_haar) or ((not high_res) and max_yn_conf >= 0.58)):
+        # Stop immediately when YuNet already found confident face(s) instead of stacking 3 slow Haar passes.
+        if yn_dets and (not allow_haar or max_yn_conf >= 0.45):
             return _nms_detections(yn_dets, iou_thresh=0.35)
 
     # 2. Haar frontal / alt2 / side-profile fallback & low-conf complement
@@ -560,7 +560,7 @@ def _detect_faces_multi_base(
     gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY) if len(work.shape) == 3 else work
     gh, gw = gray.shape[:2]
 
-    max_scan_w = 960.0 if high_res else 640.0
+    max_scan_w = 560.0 if high_res else 480.0
     scale = min(1.0, max_scan_w / max(1, gw))
     if scale < 1.0:
         gray_scan = cv2.resize(gray, (max(1, int(gw * scale)), max(1, int(gh * scale))), interpolation=cv2.INTER_LINEAR)
@@ -573,8 +573,8 @@ def _detect_faces_multi_base(
 
     cascades = _load_cascades()
     frontal = cascade_override or cascades.get("frontal")
-    alt2 = cascades.get("alt2") if cascade_override is None else None
-    profile = cascades.get("profile") if cascade_override is None else None
+    alt2 = cascades.get("alt2") if (cascade_override is None and high_res) else None
+    profile = cascades.get("profile") if (cascade_override is None and high_res) else None
 
     min_neighbors = (
         4
@@ -583,8 +583,8 @@ def _detect_faces_multi_base(
     )
     if cascade_override is not None:
         min_neighbors = 4
-    scale_factor = 1.08
-    min_sz = (22, 22)
+    scale_factor = 1.12
+    min_sz = (20, 20)
 
     raw_dets: list[Detection] = list(yn_dets)
     scan_h, scan_w = gray_scan.shape[:2]

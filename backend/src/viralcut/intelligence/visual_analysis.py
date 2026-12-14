@@ -107,6 +107,8 @@ class VisualAnalysisArtifact(BaseModel):
     source_hash: str = ""
     frames_sent: int = 0
     frames_skipped_privacy: int = 0
+    batches_completed: int = 0
+    batches_total: int = 0
     summary: str = Field(default="", max_length=600)
     limitations: list[str] = Field(default_factory=list, max_length=10)
     frames: list[AnalyzedFrameResult] = Field(default_factory=list)
@@ -187,9 +189,9 @@ def extract_safe_visual_frames(
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         duration = (total_frames / fps) if total_frames > 0 else 60.0
 
-        # Sample evenly across timeline (~max 48 probes) using grab/retrieve to avoid RAM spikes
-        max_probes = min(max(budget * 2, 16), 48)
-        step_frames = max(1, total_frames // max_probes) if total_frames > max_probes else max(1, int(round(fps * 2.0)))
+        # Sample evenly across timeline (~max 28 probes) using grab/retrieve to avoid RAM spikes
+        max_probes = min(max(budget * 2, 12), 28)
+        step_frames = max(1, total_frames // max_probes) if total_frames > max_probes else max(1, int(round(fps * 2.5)))
 
         cut_detector = HardCutDetector()
         last_hist: Any = None
@@ -226,7 +228,7 @@ def extract_safe_visual_frames(
             is_cut = bool(cut_dec.is_cut)
             del tiny, hsv
 
-            if last_hist is not None and not is_cut and diff < 0.14 and len(selected) > 0:
+            if last_hist is not None and not is_cut and diff < 0.16 and len(selected) > 0:
                 f_idx += 1
                 del frame
                 continue

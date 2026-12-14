@@ -145,6 +145,8 @@ export interface ProjectVisualConsentInfo {
     model?: string;
     frames_sent?: number;
     frames_skipped_privacy?: number;
+    batches_completed?: number;
+    batches_total?: number;
     summary?: string;
     source_hash?: string;
   } | null;

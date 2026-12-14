@@ -118,8 +118,9 @@ class Settings(BaseSettings):
     visual_model: str = "nvidia/nemotron-3.5-super-vl:free"
     cloud_visual_enabled: bool = False
     cloud_visual_require_project_consent: bool = True
-    visual_max_frames_per_request: int = 20
-    visual_max_image_edge: int = 1024
+    visual_max_frames_per_request: int = 12
+    visual_batch_size: int = 4
+    visual_max_image_edge: int = 768
     visual_request_timeout_seconds: float = 90.0
     #: Feature-flagged candidate ranking signal weight (default 0.0 until evaluated).
     visual_ranking_weight: float = 0.0

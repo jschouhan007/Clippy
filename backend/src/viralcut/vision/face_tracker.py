@@ -577,7 +577,7 @@ def _prepare_sample(
     rotation: int,
     cut_is_change: bool,
     scene_id: int,
-    max_det_width: int = 1280,
+    max_det_width: int = 960,
 ) -> _DecodedSample:
     """Orient and downscale large (>=1 MP) decoded frames once on unified-memory iGPU UMat."""
     oriented = normalize_frame_orientation(raw_frame, source_width, source_height, rotation=rotation)
@@ -624,7 +624,7 @@ def _stream_clip_frames_with_pts(
     cut_detector = HardCutDetector()
     next_keep_t = -1.0
     next_cut_check_t = -1.0
-    cut_check_step = 0.085  # ~12 Hz cut scan avoids expensive YUV->BGR swscale on every 30-60fps frame
+    cut_check_step = 0.16  # ~6 Hz cut scan halves full-frame YUV->BGR decodes vs 12 Hz without missing cuts
     last_pts_abs = -1.0
     frame_idx = 0
     seen_pos_msec_advancing = False
@@ -1244,7 +1244,7 @@ def inspect_clip_framing(
     source_height: int,
     target_width: int = 1080,
     target_height: int = 1920,
-    sample_rate_fps: float = 6.0,
+    sample_rate_fps: float = 3.0,
     smoothing: float = 0.80,
     override: CropOverride | None = None,
     rotation: int = 0,
@@ -1452,10 +1452,11 @@ def inspect_clip_framing(
         prev_shot_gray: Any = None
         yunet_hit_count = 0
         shot_haar_confirmed = False
+        shot_empty_streak = 0
         cur_shot_scene_id = 0
 
         def _flush_cur_shot(next_t_rel: float | None) -> None:
-            nonlocal prev_shot_gray, yunet_hit_count, shot_haar_confirmed
+            nonlocal prev_shot_gray, yunet_hit_count, shot_haar_confirmed, shot_empty_streak
             if not cur_samples:
                 return
             streamed_shots.append(
@@ -1480,6 +1481,7 @@ def inspect_clip_framing(
             prev_shot_gray = None
             yunet_hit_count = 0
             shot_haar_confirmed = False
+            shot_empty_streak = 0
 
         while True:
             item = frame_q.get()
@@ -1501,13 +1503,13 @@ def inspect_clip_framing(
 
             local_i = len(cur_samples)
             is_cut_first = (local_i == 0)
-            periodic_hr = (local_i % 3 == 0)
+            periodic_hr = (local_i % 4 == 0) and (shot_empty_streak < 2 or bool(tracker.active_tracks))
             raw_dets = detect_faces_multi(
                 smp.frame,
                 source_width=source_width,
                 source_height=source_height,
                 high_res=(is_cut_first or periodic_hr),
-                allow_haar=(is_cut_first or periodic_hr),
+                allow_haar=(is_cut_first or (periodic_hr and yunet_hit_count == 0)),
             )
 
             # Recover ANY active missing tracks (co-hosts / turned heads), even if another person was detected
@@ -1542,7 +1544,7 @@ def inspect_clip_framing(
                         allow_haar=True,
                         score_threshold=0.28,
                     )
-                    if not rec_dets:
+                    if not rec_dets and local_i % 3 == 0:
                         ub_cands = detect_upper_bodies(
                             smp.frame,
                             source_width=source_width,
@@ -1559,17 +1561,17 @@ def inspect_clip_framing(
                     raw_dets = _nms_detections(raw_dets, iou_thresh=0.35)
 
             if not raw_dets:
-                if not (is_cut_first or periodic_hr):
+                if not (is_cut_first or periodic_hr) and (shot_empty_streak < 2 or tracker.active_tracks):
                     raw_dets = detect_faces_multi(
                         smp.frame,
                         source_width=source_width,
                         source_height=source_height,
-                        high_res=True,
+                        high_res=False,
                         allow_haar=False,
                         score_threshold=0.30,
                     )
                 strong_yunet_confirmed = yunet_hit_count >= 2
-                if not raw_dets and (not strong_yunet_confirmed or recovery_tracks or local_i <= 2 or shot_haar_confirmed):
+                if not raw_dets and shot_empty_streak < 2 and (not strong_yunet_confirmed or recovery_tracks or local_i <= 1 or shot_haar_confirmed):
                     raw_dets = detect_faces_multi(
                         smp.frame,
                         source_width=source_width,
@@ -1579,7 +1581,7 @@ def inspect_clip_framing(
                     )
                     if raw_dets:
                         shot_haar_confirmed = True
-                if not raw_dets and not tracker.active_tracks and not strong_yunet_confirmed and (local_i == 0 or local_i % 4 == 0):
+                if not raw_dets and not tracker.active_tracks and not strong_yunet_confirmed and local_i == 0:
                     ub_dets = detect_upper_bodies(
                         smp.frame,
                         source_width=source_width,
@@ -1587,6 +1589,8 @@ def inspect_clip_framing(
                         include_hog=False,
                     )
                     raw_dets.extend(ub_dets)
+
+            shot_empty_streak = 0 if raw_dets else (shot_empty_streak + 1)
 
             if any(d.source.startswith("yunet") and d.confidence >= 0.55 for d in raw_dets):
                 yunet_hit_count += 2
@@ -2265,7 +2269,7 @@ def track_face_crop_keyframes(
     source_height: int,
     target_width: int = 1080,
     target_height: int = 1920,
-    sample_rate_fps: float = 6.0,
+    sample_rate_fps: float = 3.0,
     smoothing: float = 0.80,
 ) -> list[CropKeyframe]:
     """Return shot-planned smooth crop keyframes for [in_point, out_point]."""
@@ -2301,7 +2305,7 @@ def keyframes_for_framing(
     framing_policy: Any,
     target_width: int = 1080,
     target_height: int = 1920,
-    sample_rate_fps: float = 6.0,
+    sample_rate_fps: float = 3.0,
     smoothing: float = 0.80,
 ) -> list[CropKeyframe]:
     """Return crop keyframes consistent with a chosen :class:`FramingPolicy`."""

@@ -87,8 +87,10 @@ class OpenRouterNemotronVisionClient:
         transcript_excerpt: str = "",
         skipped_privacy_count: int = 0,
         cancel_check: Any = None,
+        progress_callback: Any = None,
     ) -> VisualAnalysisArtifact:
-        import httpx
+        """Analyze permitted non-face frames sequentially in bounded mini-batches."""
+        import time
 
         if settings.local_only:
             raise ProviderConfigError("local_only=True blocks OpenRouter Nemotron visual requests", provider_id=self.provider_id)
@@ -100,17 +102,115 @@ class OpenRouterNemotronVisionClient:
             raise ProviderConfigError("VIRALCUT_OPENROUTER_API_KEY is not configured", provider_id=self.provider_id)
 
         model = settings.visual_model or settings.openrouter_model or DEFAULT_NEMOTRON_MODEL
+        batch_size = max(1, min(8, int(getattr(settings, "visual_batch_size", 4) or 4)))
+        batches = [frames[i : i + batch_size] for i in range(0, len(frames), batch_size)]
+        total_batches = len(batches)
+
+        all_out_frames: list[AnalyzedFrameResult] = []
+        batch_summaries: list[str] = []
+        all_limitations: list[str] = []
+        batches_done = 0
+        last_req_id: str | None = None
+        total_sent = 0
+
+        for b_idx, chunk in enumerate(batches):
+            if cancel_check and cancel_check():
+                raise ProviderCancelledError(provider_id=self.provider_id)
+            if b_idx > 0:
+                time.sleep(0.35)
+
+            prior_summary = batch_summaries[-1][:220] if batch_summaries else ""
+            try:
+                out_f, b_sum, b_lim, req_id = self._analyze_single_batch(
+                    chunk,
+                    batch_num=b_idx + 1,
+                    total_batches=total_batches,
+                    prior_summary=prior_summary,
+                    settings=settings,
+                    api_key=api_key,
+                    model=model,
+                    transcript_excerpt=transcript_excerpt,
+                    cancel_check=cancel_check,
+                )
+            except ProviderCancelledError:
+                raise
+            except Exception as exc:
+                # If earlier batches already succeeded, return partial verified observations rather than discarding them
+                if batches_done > 0:
+                    all_limitations.append(
+                        redact_secrets(f"Batch {b_idx + 1}/{total_batches} stopped early ({exc}); kept prior {batches_done} batch(es).")[:160]
+                    )
+                    break
+                raise
+
+            all_out_frames.extend(out_f)
+            if b_sum:
+                batch_summaries.append(b_sum)
+            all_limitations.extend(b_lim)
+            if req_id:
+                last_req_id = req_id
+            batches_done += 1
+            total_sent += len(chunk)
+
+            if progress_callback:
+                try:
+                    progress_callback(batches_done, total_batches, total_sent)
+                except Exception:
+                    pass
+
+        joined_summary = " ".join(batch_summaries).strip()[:600]
+        if contains_prohibited_identity_claim(joined_summary):
+            joined_summary = "Visual sequence observations summarized without identity claims."
+
+        record_provider_outcome(
+            self.provider_id,
+            ProviderState.AVAILABLE,
+            reason=f"Analyzed {total_sent} non-face frames in {batches_done}/{total_batches} batch(es) via {model}",
+        )
+        return VisualAnalysisArtifact(
+            status="completed",
+            skip_reason=None,
+            provider=self.provider_id,
+            model=model,
+            prompt_version=VISUAL_PROMPT_VERSION,
+            analysis_version=VISUAL_ANALYSIS_VERSION,
+            source_hash=source_hash,
+            frames_sent=total_sent,
+            frames_skipped_privacy=skipped_privacy_count,
+            batches_completed=batches_done,
+            batches_total=total_batches,
+            summary=joined_summary,
+            limitations=all_limitations[:10],
+            frames=all_out_frames,
+            request_id=last_req_id,
+        )
+
+    def _analyze_single_batch(
+        self,
+        frames: list[SampledVisualFrame],
+        *,
+        batch_num: int,
+        total_batches: int,
+        prior_summary: str,
+        settings: Settings,
+        api_key: str,
+        model: str,
+        transcript_excerpt: str,
+        cancel_check: Any = None,
+    ) -> tuple[list[AnalyzedFrameResult], str, list[str], str | None]:
+        import httpx
+
         base_url = (settings.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
         timeout = max(10.0, float(settings.visual_request_timeout_seconds or 90.0))
 
-        # Build multimodal message content with explicit local frame_index tags
         valid_indices = {f.frame_index: f for f in frames}
+        prior_ctx = f"\nPrevious batch summary: {prior_summary}" if prior_summary else ""
         content_parts: list[dict[str, Any]] = [
             {
                 "type": "text",
                 "text": (
-                    "Analyze these sampled frames strictly by integer frame_index. "
-                    f"Transcript context excerpt (text only): {transcript_excerpt[:1000] or '(none)'}\n"
+                    f"Analyze batch {batch_num}/{total_batches} ({len(frames)} frames) strictly by integer frame_index. "
+                    f"Transcript context excerpt (text only): {transcript_excerpt[:800] or '(none)'}{prior_ctx}\n"
                     "Return JSON exactly matching:\n"
                     '{"frames":[{"frame_index":0,"observations":[{"description":"...","category":"action_or_scene","confidence":0.5}],'
                     '"composition":"medium shot","salient_objects":["..."],"visual_continuity_notes":[]}],'
@@ -189,7 +289,6 @@ class OpenRouterNemotronVisionClient:
         out_frames: list[AnalyzedFrameResult] = []
         seen_idx: set[int] = set()
         for rf in validated.frames:
-            # Strict contract: reject/fail if model emits hallucinated unknown frame_index
             if rf.frame_index not in valid_indices:
                 raise ProviderMalformedResponseError(
                     f"Nemotron returned unknown frame_index={rf.frame_index} outside sent set",
@@ -216,7 +315,7 @@ class OpenRouterNemotronVisionClient:
             out_frames.append(
                 AnalyzedFrameResult(
                     frame_index=rf.frame_index,
-                    t_sec=local_frame.t_sec,  # Grounded strictly in local extraction timestamp
+                    t_sec=local_frame.t_sec,
                     observations=obs_items,
                     composition=rf.composition.strip()[:80],
                     salient_objects=[str(x).strip()[:48] for x in rf.salient_objects if str(x).strip()][:12],
@@ -230,25 +329,6 @@ class OpenRouterNemotronVisionClient:
 
         summary_clean = validated.summary.strip()[:600]
         if contains_prohibited_identity_claim(summary_clean):
-            summary_clean = "Visual sequence observations summarized without identity claims."
-
-        record_provider_outcome(
-            self.provider_id,
-            ProviderState.AVAILABLE,
-            reason=f"Analyzed {len(frames)} non-face frames via {model}",
-        )
-        return VisualAnalysisArtifact(
-            status="completed",
-            skip_reason=None,
-            provider=self.provider_id,
-            model=model,
-            prompt_version=VISUAL_PROMPT_VERSION,
-            analysis_version=VISUAL_ANALYSIS_VERSION,
-            source_hash=source_hash,
-            frames_sent=len(frames),
-            frames_skipped_privacy=skipped_privacy_count,
-            summary=summary_clean,
-            limitations=[str(x).strip()[:160] for x in validated.limitations if str(x).strip()][:10],
-            frames=out_frames,
-            request_id=req_id,
-        )
+            summary_clean = ""
+        limitations = [str(x).strip()[:160] for x in validated.limitations if str(x).strip()][:6]
+        return out_frames, summary_clean, limitations, req_id

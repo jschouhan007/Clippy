@@ -2235,7 +2235,11 @@ function ProjectStudioContent() {
                     <div>
                       Stage: <strong className="text-cf-text">{visualConsent.visual_analysis_status.status}</strong>
                       {typeof visualConsent.visual_analysis_status.frames_sent === "number" &&
-                        ` · Sent ${visualConsent.visual_analysis_status.frames_sent} non-face frames (${visualConsent.visual_analysis_status.frames_skipped_privacy || 0} skipped)`}
+                        ` · Sent ${visualConsent.visual_analysis_status.frames_sent} non-face frames` +
+                        (visualConsent.visual_analysis_status.batches_total
+                          ? ` (${visualConsent.visual_analysis_status.batches_completed || 0}/${visualConsent.visual_analysis_status.batches_total} batches)`
+                          : "") +
+                        ` (${visualConsent.visual_analysis_status.frames_skipped_privacy || 0} skipped)`}
                     </div>
                     {visualConsent.visual_analysis_status.skip_reason && (
                       <div className="text-cf-dim">{visualConsent.visual_analysis_status.skip_reason}</div>

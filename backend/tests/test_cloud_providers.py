@@ -413,6 +413,103 @@ def test_nemotron_vision_client_validates_indices_and_rejects_bad_output(monkeyp
     assert res.frames[0].t_sec == 4.5
     assert res.frames[0].salient_objects == ["laptop", "desk"]
     assert res.request_id == "req-42"
+    assert res.batches_completed == 1
+    assert res.batches_total == 1
+
+
+def test_nemotron_vision_batches_one_by_one_and_preserves_partial_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = [
+        SampledVisualFrame(
+            frame_index=i,
+            t_sec=float(i * 3.0),
+            image_hash=f"h{i}",
+            width=320,
+            height=240,
+            jpeg_b64=base64.b64encode(b"\xff\xd8\xff").decode("ascii"),
+        )
+        for i in range(5)
+    ]
+    settings = Settings(
+        local_only=False,
+        cloud_visual_enabled=True,
+        openrouter_api_key="sk-or-v1-test1234567890",
+        visual_batch_size=2,
+    )
+    client = OpenRouterNemotronVisionClient()
+    batch_payload_sizes: list[int] = []
+    progress_events: list[tuple[int, int, int]] = []
+
+    class BatchedMockClient:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> BatchedMockClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, json: dict[str, Any], headers: dict[str, str]) -> Any:
+            import re as _re
+
+            parts = json["messages"][1]["content"]
+            idxs = [
+                int(m.group(1))
+                for p in parts
+                if p.get("type") == "text"
+                for m in [_re.match(r"Frame index (\d+):", p.get("text", ""))]
+                if m
+            ]
+            batch_payload_sizes.append(len(idxs))
+
+            class R:
+                def __init__(self, code: int, body: dict[str, Any]) -> None:
+                    self.status_code = code
+                    self._body = body
+                    self.text = "rate limit"
+                    self.headers = {"x-request-id": f"b-{len(batch_payload_sizes)}"}
+
+                def json(self) -> dict[str, Any]:
+                    return self._body
+
+            # Fail 3rd batch with 429 -> should keep first 2 batches (4 frames) intact!
+            if len(batch_payload_sizes) == 3:
+                return R(429, {"error": "rate limit"})
+
+            return R(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"frames": ['
+                                    + ",".join(
+                                        f'{{"frame_index": {fi}, "observations": [{{"description": "Scene {fi}", "category": "action_or_scene", "confidence": 0.7}}], "composition": "wide", "salient_objects": ["obj{fi}"], "visual_continuity_notes": []}}'
+                                        for fi in idxs
+                                    )
+                                    + f'], "summary": "Batch {len(batch_payload_sizes)} ok.", "limitations": []}}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr(httpx, "Client", BatchedMockClient)
+    res = client.analyze_frames(
+        frames,
+        settings=settings,
+        source_hash="sh-batch",
+        progress_callback=lambda done, tot, fdone: progress_events.append((done, tot, fdone)),
+    )
+    assert batch_payload_sizes == [2, 2, 1]
+    assert res.batches_total == 3
+    assert res.batches_completed == 2
+    assert res.frames_sent == 4
+    assert [f.frame_index for f in res.frames] == [0, 1, 2, 3]
+    assert progress_events == [(1, 3, 2), (2, 3, 4)]
+    assert any("stopped early" in lim.lower() for lim in res.limitations)
 
 
 # ---------------------------------------------------------------------------

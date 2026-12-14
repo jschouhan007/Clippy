@@ -73,6 +73,8 @@ def _persist_visual_status(
                     "model": artifact.model,
                     "frames_sent": artifact.frames_sent,
                     "frames_skipped_privacy": artifact.frames_skipped_privacy,
+                    "batches_completed": artifact.batches_completed,
+                    "batches_total": artifact.batches_total,
                     "summary": artifact.summary,
                     "source_hash": artifact.source_hash,
                 }
@@ -131,6 +133,7 @@ class VisualAnalysisStage(PipelineStage):
             "privacy_policy": PRIVACY_POLICY_VERSION,
             "cloud_visual_enabled": bool(not settings.local_only and settings.cloud_visual_enabled),
             "max_frames": int(settings.visual_max_frames_per_request),
+            "batch_size": int(getattr(settings, "visual_batch_size", 4) or 4),
             "max_edge": int(settings.visual_max_image_edge),
             "consent_approved": approved,
             "consent_source_hash": consent_hash,
