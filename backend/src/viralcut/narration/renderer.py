@@ -440,6 +440,7 @@ def render_narrated_clip(
                 speed=config.voice_speed,
                 cache_dir=cache_dir,
                 settings=settings,
+                preferred_provider=getattr(config, "tts_provider", "auto"),
                 cancel_check=is_render_job_cancelled,
             )
             used_providers.append(syn.provider_id)

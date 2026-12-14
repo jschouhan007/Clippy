@@ -42,7 +42,9 @@ import {
   Project,
   ProviderStatus,
   RenderJob,
+  Studio2EngineSpec,
   TransitionPack,
+  TTSEngineChoice,
 } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -124,16 +126,23 @@ export default function ProjectStudio2Page() {
   const paceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [project, setProject] = useState<Project | null>(null);
+  const [engines, setEngines] = useState<Studio2EngineSpec[]>([]);
   const [voices, setVoices] = useState<NarratorVoiceSpec[]>([]);
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [voiceGenderFilter, setVoiceGenderFilter] = useState<"all" | "male" | "female">("all");
+  const [lastPreviewMeta, setLastPreviewMeta] = useState<{
+    provider?: string;
+    model?: string;
+    timingKind?: string;
+  } | null>(null);
 
   // Script & Voice Controls
   const [plan, setPlan] = useState<NarrationPlan | null>(null);
   const [narrationStyle, setNarrationStyle] = useState<NarrationStyle>("viral_storyteller");
   const [targetDuration, setTargetDuration] = useState<number>(45);
+  const [ttsProvider, setTtsProvider] = useState<TTSEngineChoice>("auto");
   const [voiceId, setVoiceId] = useState<NarratorVoiceId>("male_deep");
   const [voiceSpeed, setVoiceSpeed] = useState<number>(1.06);
   const [originalAudioMode, setOriginalAudioMode] = useState<OriginalAudioMode>("duck_low");
@@ -176,14 +185,16 @@ export default function ProjectStudio2Page() {
   useEffect(() => {
     Promise.all([
       api.getProject(projectId),
+      api.getStudio2Engines().catch(() => []),
       api.getStudio2Voices().catch(() => []),
       api.getStudio2Plan(projectId).catch(() => ({ available: false, plan: null })),
       api.getAudioLibrary().catch(() => ({ tracks: [] })),
       api.getLatestJob(projectId).catch(() => null),
       api.getProviderStatus().catch(() => null),
     ])
-      .then(([proj, vList, pRes, audioRes, job, pStat]) => {
+      .then(([proj, eList, vList, pRes, audioRes, job, pStat]) => {
         setProject(proj);
+        setEngines(eList);
         setVoices(vList);
         if (pStat) setProviderStatus(pStat);
         if (pRes.available && pRes.plan) {
@@ -248,7 +259,14 @@ export default function ProjectStudio2Page() {
     try {
       const sampleText = customText || plan?.beats?.[0]?.narration_text;
       const spd = speedOverride ?? voiceSpeed;
-      const url = await api.previewStudio2Voice(vId, sampleText, spd, controller.signal);
+      const url = await api.previewStudio2Voice(
+        vId,
+        sampleText,
+        spd,
+        controller.signal,
+        ttsProvider,
+        (meta) => setLastPreviewMeta(meta)
+      );
       if (controller.signal.aborted) {
         URL.revokeObjectURL(url);
         return;
@@ -331,6 +349,7 @@ export default function ProjectStudio2Page() {
       const job = await api.startStudio2Render(projectId, {
         plan: syncedPlan,
         voice_id: voiceId,
+        tts_provider: ttsProvider,
         voice_speed: voiceSpeed,
         original_audio_mode: originalAudioMode,
         platform,
@@ -478,7 +497,8 @@ export default function ProjectStudio2Page() {
             </span>
             {activeVoice && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cf-moss/60 border border-cf-accent/35 text-cf-text">
-                Voice: <strong>{activeVoice.name}</strong> ({voiceSpeed.toFixed(2)}x)
+                Voice: <strong>{activeVoice.name}</strong> ({voiceSpeed.toFixed(2)}x) · Engine:{" "}
+                <strong>{engines.find((e) => e.id === ttsProvider)?.name || ttsProvider}</strong>
               </span>
             )}
           </div>
@@ -492,8 +512,8 @@ export default function ProjectStudio2Page() {
         </Link>
       </div>
 
-      {/* STEP 1 HERO: Prominent AI Voice Models & Speech Pace (Easy to find, no nested scrollbox) */}
-      <Card id="s2-voices" className="p-4 sm:p-5 space-y-4 scroll-mt-20 border-cf-accent/30">
+      {/* STEP 1 HERO: AI Voice Model Engines (Fish S3 Pro, HeyGen Voice Turbo, Local) + Speaker Profiles + Pace */}
+      <Card id="s2-voices" className="p-4 sm:p-5 space-y-5 scroll-mt-20 border-cf-accent/30">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cf-border">
           <div>
             <div className="flex items-center gap-2">
@@ -501,40 +521,109 @@ export default function ProjectStudio2Page() {
                 STEP 1
               </span>
               <h2 className="text-base font-bold text-cf-text">
-                Choose AI Voice Model &amp; Speech Pace
+                Choose AI Voice Engine Model &amp; Narrator Voice
               </h2>
             </div>
             <p className="text-xs text-cf-muted mt-0.5">
-              Click any voice card to select it, or press <strong>Test Audio</strong> to audition how it sounds at your chosen pace.
+              Pick <strong>Fish Audio S3 Pro (free)</strong>, <strong>HeyGen Voice Turbo (free)</strong>, <strong>Auto Chain</strong>, or <strong>Local Offline</strong>, then choose your speaker style and speed below.
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-cf-deep p-1 rounded-lg border border-cf-border text-xs">
-            {(
-              [
-                { id: "all", label: `All (${voices.length})` },
-                { id: "male", label: `Male (${voices.filter((v) => v.gender === "male").length})` },
-                { id: "female", label: `Female (${voices.filter((v) => v.gender === "female").length})` },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setVoiceGenderFilter(tab.id)}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                  voiceGenderFilter === tab.id
-                    ? "bg-cf-raised text-cf-accent border border-cf-accent/35"
-                    : "text-cf-muted hover:text-cf-text"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          {lastPreviewMeta?.provider && (
+            <div className="px-2.5 py-1 rounded-lg bg-cf-deep border border-cf-accent/35 text-[11px] font-mono text-cf-text">
+              Last Test: <strong className="text-cf-accent">{lastPreviewMeta.provider}</strong>{" "}
+              <span className="text-cf-muted">({lastPreviewMeta.model})</span>
+            </div>
+          )}
+        </div>
+
+        {/* 1A: Explicit Voice Engine / AI Model Selector (Fish S3 Pro, HeyGen Voice Turbo, Local) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
+              1A · AI Voice Model / API Engine
+            </span>
+            <span className="text-[11px] font-mono text-cf-dim">
+              Automatic fallback keeps renders working even if a free tier rate-limits
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            {engines.map((eng) => {
+              const selected = ttsProvider === eng.id;
+              return (
+                <button
+                  key={eng.id}
+                  type="button"
+                  onClick={() => setTtsProvider(eng.id)}
+                  className={`text-left p-3 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                    selected
+                      ? "bg-cf-moss border-cf-accent ring-1 ring-cf-accent/55"
+                      : "bg-cf-deep border-cf-border hover:border-cf-accent/45"
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-bold text-cf-text flex items-center gap-1 truncate">
+                        {selected && <Check className="w-3.5 h-3.5 text-cf-accent shrink-0" />}
+                        <span className="truncate">{eng.name}</span>
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-mono text-cf-accent truncate" title={eng.model_id}>
+                      {eng.model_id}
+                    </div>
+                    <p className="text-[10px] text-cf-muted line-clamp-2 leading-snug">{eng.tagline}</p>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 pt-1 border-t border-cf-border/40 text-[10px] font-mono">
+                    <span className="text-cf-dim">{eng.is_remote ? "Cloud Free" : "100% Local"}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded uppercase border ${
+                        eng.state === "available" || eng.state === "configured"
+                          ? "text-cf-accent border-cf-accent/40 bg-cf-panel"
+                          : eng.state === "rate-limited" || eng.state === "error"
+                          ? "text-cf-warn border-cf-warn/40 bg-cf-warn/10"
+                          : "text-cf-dim border-cf-border bg-cf-panel"
+                      }`}
+                    >
+                      {eng.state}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Full Open Grid of Voices (No hidden max-h-72 inner scroll trap!) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {/* 1B: Speaker Voice Profiles Filter + Grid */}
+        <div className="space-y-2.5 pt-2 border-t border-cf-border/60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
+              1B · Narrator Persona &amp; Accent
+            </span>
+            <div className="flex items-center gap-1.5 bg-cf-deep p-1 rounded-lg border border-cf-border text-xs">
+              {(
+                [
+                  { id: "all", label: `All (${voices.length})` },
+                  { id: "male", label: `Male (${voices.filter((v) => v.gender === "male").length})` },
+                  { id: "female", label: `Female (${voices.filter((v) => v.gender === "female").length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setVoiceGenderFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                    voiceGenderFilter === tab.id
+                      ? "bg-cf-raised text-cf-accent border border-cf-accent/35"
+                      : "text-cf-muted hover:text-cf-text"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {filteredVoices.map((v) => {
             const active = voiceId === v.id;
             return (
@@ -594,6 +683,7 @@ export default function ProjectStudio2Page() {
               </div>
             );
           })}
+          </div>
         </div>
 
         {/* Clean Horizontal Speech Pace + Source Audio Mix Bar */}

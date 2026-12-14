@@ -34,6 +34,7 @@ from viralcut.narration.schemas import (
     NarratedRenderConfig,
     NarratorVoiceId,
     NarratorVoiceSpec,
+    TTSEngineChoice,
 )
 from viralcut.narration.scriptwriter import generate_narration_plan
 from viralcut.narration.tts import (
@@ -66,9 +67,71 @@ class Studio2RenderRequest(NarratedRenderConfig):
     plan: NarrationPlan | None = None
 
 
+@router.get("/studio2/engines")
+def get_studio2_engines(
+    settings: Settings = Depends(get_current_settings),
+) -> list[dict[str, Any]]:
+    """List selectable AI TTS voice model engines (Auto, Fish S3 Pro, HeyGen Voice Turbo, Local) without secrets."""
+    from viralcut.providers.health import build_provider_registry
+
+    reg = build_provider_registry(settings)
+    fish = reg["fish_audio"].as_dict()
+    heygen = reg["heygen_openrouter"].as_dict()
+    kokoro = reg["kokoro_local"].as_dict()
+    win = reg["windows_local"].as_dict()
+
+    return [
+        {
+            "id": "auto",
+            "name": "Auto Priority Chain",
+            "model_id": "Fish S3 Pro → HeyGen Turbo → Local",
+            "tagline": "Automatically uses fastest available free cloud voice with local fallback",
+            "is_remote": not settings.local_only,
+            "configured": True,
+            "state": "available" if not settings.local_only else "configured",
+        },
+        {
+            "id": "fish_audio",
+            "name": "Fish Audio · S3 Pro (free)",
+            "model_id": fish["model_id"],
+            "tagline": "Flagship low-latency neural speech via Fish / OpenRouter free tier",
+            "is_remote": True,
+            "configured": fish["configured"],
+            "state": fish["state"],
+        },
+        {
+            "id": "heygen_openrouter",
+            "name": "HeyGen · Voice Turbo (free)",
+            "model_id": heygen["model_id"],
+            "tagline": "Expressive natural voice via OpenRouter with exact word timestamps",
+            "is_remote": True,
+            "configured": heygen["configured"],
+            "state": heygen["state"],
+        },
+        {
+            "id": "kokoro_local",
+            "name": "Kokoro-82M Neural (Offline)",
+            "model_id": kokoro["model_id"],
+            "tagline": "100% local CPU ONNX voice (if installed)",
+            "is_remote": False,
+            "configured": kokoro["configured"],
+            "state": kokoro["state"],
+        },
+        {
+            "id": "windows_local",
+            "name": "Windows Speech (Offline)",
+            "model_id": win["model_id"],
+            "tagline": "Built-in Windows WinRT / SAPI5 offline voice",
+            "is_remote": False,
+            "configured": win["configured"],
+            "state": win["state"],
+        },
+    ]
+
+
 @router.get("/studio2/voices", response_model=list[NarratorVoiceSpec])
 def get_studio2_voices() -> list[NarratorVoiceSpec]:
-    """List the 3 built-in offline narrator voices (2 male, 1 female)."""
+    """List the 6 built-in narrator speaker profiles (4 male, 2 female)."""
     return list_narrator_voices()
 
 
@@ -77,9 +140,10 @@ def preview_studio2_voice(
     voice_id: NarratorVoiceId,
     text: str | None = Query(default=None, max_length=280),
     speed: float = Query(default=1.06, ge=0.75, le=1.50),
+    tts_provider: TTSEngineChoice = Query(default="auto"),
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
-    """Synthesize and return a cached WAV sample for one of the 3 narrator voices."""
+    """Synthesize and return a cached WAV sample for one of the narrator voices."""
     spec = NARRATOR_VOICES.get(voice_id)
     if not spec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown narrator voice")
@@ -87,8 +151,11 @@ def preview_studio2_voice(
     cache_dir = settings.resolved_cache_dir()
     preview_dir = cache_dir / "tts_previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
-    key = short_hash(hash_dict({"voice": voice_id, "text": sample, "speed": round(speed, 2), "ver": "tts-v2"}), length=10)
-    wav_path = preview_dir / f"preview_v2_{voice_id}_{key}.wav"
+    key = short_hash(
+        hash_dict({"voice": voice_id, "text": sample, "speed": round(speed, 2), "eng": tts_provider, "ver": "tts-v4"}),
+        length=10,
+    )
+    wav_path = preview_dir / f"preview_v4_{tts_provider}_{voice_id}_{key}.wav"
 
     syn = synthesize_speech_with_timings(
         sample,
@@ -97,6 +164,7 @@ def preview_studio2_voice(
         speed=speed,
         cache_dir=cache_dir,
         settings=settings,
+        preferred_provider=tts_provider,
     )
     if not syn.wav_path.is_file():
         raise HTTPException(status_code=500, detail="Failed to synthesize voice preview")
@@ -108,6 +176,7 @@ def preview_studio2_voice(
             "X-Clippy-TTS-Provider": syn.provider_id,
             "X-Clippy-TTS-Model": syn.model_id,
             "X-Clippy-Timing-Kind": syn.timing_kind,
+            "Access-Control-Expose-Headers": "X-Clippy-TTS-Provider, X-Clippy-TTS-Model, X-Clippy-Timing-Kind",
         },
     )
 

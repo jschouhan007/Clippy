@@ -850,6 +850,22 @@ export type NarratorVoiceId =
   | "male_british"
   | "female_story"
   | "female_warm";
+export type TTSEngineChoice =
+  | "auto"
+  | "fish_audio"
+  | "heygen_openrouter"
+  | "kokoro_local"
+  | "windows_local";
+
+export interface Studio2EngineSpec {
+  id: TTSEngineChoice;
+  name: string;
+  model_id: string;
+  tagline: string;
+  is_remote: boolean;
+  configured: boolean;
+  state: "configured" | "available" | "disabled" | "rate-limited" | "error" | "not checked";
+}
 export type NarrationStyle = "viral_storyteller" | "dramatic_doc" | "fast_recap" | "hot_take";
 export type TransitionPack = "viral_max" | "story_cinematic" | "chaotic_memes" | "clean_recap";
 export type CaptionAnimStyle = "bounce" | "pop" | "wiggle" | "glitch_reveal" | "pulse";
@@ -900,6 +916,7 @@ export interface NarrationPlan {
 export interface NarratedRenderConfigPayload {
   plan?: NarrationPlan;
   voice_id: NarratorVoiceId;
+  tts_provider?: TTSEngineChoice;
   voice_speed: number;
   original_audio_mode: OriginalAudioMode;
   platform: string;

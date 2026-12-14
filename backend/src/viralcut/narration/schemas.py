@@ -15,6 +15,13 @@ NarratorVoiceId = Literal[
     "female_warm",
 ]
 TimingKind = Literal["provider_exact", "estimated", "none"]
+TTSEngineChoice = Literal[
+    "auto",
+    "fish_audio",
+    "heygen_openrouter",
+    "kokoro_local",
+    "windows_local",
+]
 NarrationStyle = Literal["viral_storyteller", "dramatic_doc", "fast_recap", "hot_take"]
 TransitionPack = Literal["viral_max", "story_cinematic", "chaotic_memes", "clean_recap"]
 CaptionAnimStyle = Literal["bounce", "pop", "wiggle", "glitch_reveal", "pulse"]
@@ -84,6 +91,7 @@ class NarratedRenderConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     voice_id: NarratorVoiceId = "male_deep"
+    tts_provider: TTSEngineChoice = "auto"
     voice_speed: float = Field(default=1.06, ge=0.75, le=1.50)
     original_audio_mode: OriginalAudioMode = "duck_low"
     platform: str = "tiktok"

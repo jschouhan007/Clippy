@@ -571,15 +571,18 @@ export const api = {
   getClipExactPreviewUrl: (projectId: string, clipId: string, mode: "before" | "after" = "after") =>
     `${API_BASE}/projects/${projectId}/clips/${clipId}/preview-render?mode=${mode}`,
 
-  // Creator Studio No. 2 — AI Narration, 3-Voice TTS & Trending Reels
+  // Creator Studio No. 2 — AI Narration, Voice Models & Trending Reels
+  getStudio2Engines: () => request<import("@/types").Studio2EngineSpec[]>("/studio2/engines"),
   getStudio2Voices: () => request<import("@/types").NarratorVoiceSpec[]>("/studio2/voices"),
   previewStudio2Voice: async (
     voiceId: import("@/types").NarratorVoiceId,
     text?: string,
     speed = 1.06,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    ttsProvider: import("@/types").TTSEngineChoice = "auto",
+    onMeta?: (meta: { provider?: string; model?: string; timingKind?: string }) => void
   ): Promise<string> => {
-    const params = new URLSearchParams({ speed: speed.toString() });
+    const params = new URLSearchParams({ speed: speed.toString(), tts_provider: ttsProvider });
     if (text) params.set("text", text);
     const res = await fetch(`${API_BASE}/studio2/voices/${voiceId}/preview?${params.toString()}`, {
       method: "POST",
@@ -587,6 +590,13 @@ export const api = {
     });
     if (!res.ok) {
       throw new Error(`Voice preview failed (${res.status})`);
+    }
+    if (onMeta) {
+      onMeta({
+        provider: res.headers.get("X-Clippy-TTS-Provider") || undefined,
+        model: res.headers.get("X-Clippy-TTS-Model") || undefined,
+        timingKind: res.headers.get("X-Clippy-Timing-Kind") || undefined,
+      });
     }
     const blob = await res.blob();
     return URL.createObjectURL(blob);

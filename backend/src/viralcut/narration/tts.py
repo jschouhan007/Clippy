@@ -746,8 +746,12 @@ def synthesize_diagnostic_tone_wav(
     )
 
 
-def resolve_tts_providers(settings: Settings) -> list[Any]:
-    """Build the ordered TTS provider chain: Fish -> HeyGen -> Kokoro -> Windows."""
+def resolve_tts_providers(
+    settings: Settings,
+    *,
+    preferred_provider: str | None = None,
+) -> list[Any]:
+    """Build the ordered TTS provider chain, honoring optional explicit engine override."""
     from viralcut.narration.providers import (
         FishAudioTTSProvider,
         HeyGenOpenRouterTTSProvider,
@@ -762,8 +766,12 @@ def resolve_tts_providers(settings: Settings) -> list[Any]:
         "windows_local": WindowsLocalTTSProvider,
     }
     ordered_ids: list[str] = []
+    pref = (preferred_provider or "auto").strip().lower()
+    if pref != "auto" and pref in factories:
+        if not settings.local_only or pref in ("kokoro_local", "windows_local"):
+            ordered_ids.append(pref)
     if not settings.local_only:
-        if settings.tts_primary in factories:
+        if settings.tts_primary in factories and settings.tts_primary not in ordered_ids:
             ordered_ids.append(settings.tts_primary)
         if settings.tts_secondary in factories and settings.tts_secondary not in ordered_ids:
             ordered_ids.append(settings.tts_secondary)
@@ -853,6 +861,7 @@ def synthesize_speech_with_timings(
     cache_dir: Path | None = None,
     settings: Settings | None = None,
     providers: list[Any] | None = None,
+    preferred_provider: str | None = None,
     cancel_check: Any = None,
 ) -> SynthesizedSpeech:
     """Synthesize ``text`` to stereo 48kHz PCM WAV via Fish -> HeyGen -> Kokoro -> Windows.
@@ -875,7 +884,11 @@ def synthesize_speech_with_timings(
     profile = _VOICE_PROFILES.get(voice_id, _VOICE_PROFILES["male_deep"])
     out_wav.parent.mkdir(parents=True, exist_ok=True)
 
-    chain = list(providers) if providers is not None else resolve_tts_providers(resolved_settings)
+    chain = (
+        list(providers)
+        if providers is not None
+        else resolve_tts_providers(resolved_settings, preferred_provider=preferred_provider)
+    )
     if resolved_settings.local_only:
         chain = [p for p in chain if not getattr(p, "is_remote", False)]
 

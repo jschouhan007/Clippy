@@ -731,6 +731,110 @@ def test_project_visual_consent_api_roundtrip(tmp_path: Path, monkeypatch: pytes
         assert rev.json()["consent"]["approved"] is False
 
 
+def test_tts_explicit_provider_override_and_studio2_engines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reset_provider_runtime_states()
+
+    pcm_bytes = _make_pcm_bytes(duration_sec=0.4, sample_rate=44100)
+    urls_called: list[str] = []
+
+    class HeyGenFirstClient:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> HeyGenFirstClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, json: dict[str, Any], headers: dict[str, str]) -> Any:
+            urls_called.append(url)
+
+            class R:
+                status_code = 200
+                headers = {"content-type": "application/json", "x-request-id": "hg-pref-1"}
+
+                def json(self) -> Any:
+                    return {
+                        "audio_base64": base64.b64encode(pcm_bytes).decode("ascii"),
+                        "sample_rate": 44100,
+                        "channels": 1,
+                        "words": [
+                            {"word": "HeyGen", "start": 0.0, "end": 0.18},
+                            {"word": "works", "start": 0.2, "end": 0.38},
+                        ],
+                    }
+
+                @property
+                def content(self) -> bytes:
+                    return b"{}"
+
+                @property
+                def text(self) -> str:
+                    return "{}"
+
+            return R()
+
+    monkeypatch.setattr(httpx, "Client", HeyGenFirstClient)
+
+    settings = Settings(
+        local_only=False,
+        fish_api_key="fish-test-secret-0001",
+        openrouter_api_key="sk-or-v1-test1234567890",
+        app_data_dir=tmp_path,
+        cache_dir=tmp_path / "cache",
+    )
+
+    assert resolve_tts_providers(settings, preferred_provider="heygen_openrouter")[0].provider_id == "heygen_openrouter"
+    assert resolve_tts_providers(settings, preferred_provider="fish_audio")[0].provider_id == "fish_audio"
+
+    syn = synthesize_speech_with_timings(
+        "HeyGen works.",
+        tmp_path / "heygen_pref.wav",
+        voice_id="male_deep",
+        speed=1.0,
+        settings=settings,
+        preferred_provider="heygen_openrouter",
+    )
+    assert syn.provider_id == "heygen_openrouter"
+    assert urls_called == ["https://openrouter.ai/api/v1/audio/speech"]
+
+    monkeypatch.setenv("VIRALCUT_LOCAL_ONLY", "false")
+    monkeypatch.setenv("VIRALCUT_OPENROUTER_API_KEY", "sk-or-v1-test1234567890")
+    monkeypatch.setenv("VIRALCUT_FISH_API_KEY", "fish-test-secret-0001")
+    monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("VIRALCUT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("VIRALCUT_DB_URL", f"sqlite:///{(tmp_path / 'vc.db').as_posix()}")
+    monkeypatch.setenv("VIRALCUT_WORKER_ENABLED", "false")
+    reset_settings_cache()
+    db_ops.reset_engine()
+    try:
+        with TestClient(create_app()) as client:
+            eng_res = client.get("/api/v1/studio2/engines")
+            assert eng_res.status_code == 200
+            assert "sk-or-v1" not in eng_res.text
+            assert "fish-test-secret" not in eng_res.text
+            engines = {e["id"]: e for e in eng_res.json()}
+            assert {"auto", "fish_audio", "heygen_openrouter", "kokoro_local", "windows_local"} <= set(engines)
+            assert engines["heygen_openrouter"]["configured"] is True
+            assert engines["fish_audio"]["configured"] is True
+
+            urls_called.clear()
+            prev_res = client.post(
+                "/api/v1/studio2/voices/male_deep/preview?tts_provider=heygen_openrouter&speed=1.0"
+            )
+            assert prev_res.status_code == 200
+            assert prev_res.headers.get("content-type", "").startswith("audio/wav")
+            assert prev_res.headers.get("x-clippy-tts-provider") == "heygen_openrouter"
+            assert "heygen-voice-1-turbo" in prev_res.headers.get("x-clippy-tts-model", "")
+            assert urls_called == ["https://openrouter.ai/api/v1/audio/speech"]
+    finally:
+        reset_settings_cache()
+        db_ops.reset_engine()
+
+
 # ---------------------------------------------------------------------------
 # 10.6 Opt-In Live Provider Smoke Test (Skipped unless CLIPPY_LIVE_PROVIDER_TESTS=1)
 # ---------------------------------------------------------------------------
