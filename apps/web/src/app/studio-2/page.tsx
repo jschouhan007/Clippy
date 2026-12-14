@@ -12,6 +12,7 @@ import {
   Loader2,
   Volume2,
   Wand2,
+  Square,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { NarratorVoiceSpec, Project } from "@/types";
@@ -74,58 +75,76 @@ export default function Studio2HubPage() {
   );
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-cf-border">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cf-moss border border-cf-accent/35 text-[11px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
-            <Mic className="w-3 h-3" />
-            Creator Studio No. 2
+    <div className="space-y-7 cf-animate-enter">
+      {/* Studio 2 Hero */}
+      <div className="relative overflow-hidden rounded-3xl border border-cf-border/90 bg-gradient-to-br from-cf-panel via-cf-panel to-cf-moss/50 p-6 sm:p-7 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.65)]">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-2 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/35 text-[11px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
+              <Mic className="w-3 h-3" />
+              Creator Studio No. 2
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text">
+              AI High-Retention Narrator Studio
+            </h1>
+            <p className="text-sm text-cf-muted leading-relaxed">
+              Reads spoken video dialogues, authors a gripping retention storytelling script, voices it with 6 neural personas powered by Fish S3 Pro, HeyGen Voice Turbo, Kokoro or Windows Speech, and cuts trending visuals with jumpy TTS captions.
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-[-0.025em] text-cf-text">
-            AI High-Retention Narrator Studio
-          </h1>
-          <p className="text-sm text-cf-muted max-w-2xl">
-            Reads spoken video dialogues, authors a gripping retention storytelling script, voices it with 6 offline neural AI voices (4 Male, 2 Female), and cuts fast trending visuals with transitions, VFX, and jumpy TTS-synced captions.
-          </p>
-        </div>
 
-        <Link href="/projects/new">
-          <Button size="lg">
-            <Plus className="w-4 h-4" />
-            Import New Video
-          </Button>
-        </Link>
+          <Link href="/projects/new" className="shrink-0">
+            <Button size="lg">
+              <Plus className="w-4 h-4" />
+              Import New Video
+            </Button>
+          </Link>
+        </div>
       </div>
 
-      {/* 6 Built-in Offline Neural Voices Preview Bar */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-        {voices.map((v) => (
-          <Card key={v.id} className="p-4 flex flex-col justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-cf-text">{v.name}</span>
-                <span className="cf-badge-mono text-[10px] uppercase bg-cf-deep border-cf-border text-cf-accent">
-                  {v.gender}
-                </span>
-              </div>
-              <p className="text-xs text-cf-muted">{v.tagline}</p>
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => playVoiceSample(v)}
-              disabled={previewingId === v.id}
-              className="w-full"
-            >
-              {previewingId === v.id ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-cf-accent" />
-              ) : (
-                <Volume2 className="w-3.5 h-3.5 text-cf-accent" />
-              )}
-              Audition {v.gender === "male" ? "Male" : "Female"} Voice
-            </Button>
-          </Card>
-        ))}
+      {/* 6 Built-in Neural Voices Audition Bar */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-cf-muted flex items-center gap-2">
+            <Volume2 className="w-4 h-4 text-cf-accent" />
+            Narrator Personas ({voices.length})
+          </h2>
+          <span className="text-[11px] font-mono text-cf-dim">
+            Switch API voice engine inside any Studio 2 workspace
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {voices.map((v) => {
+            const playing = previewingId === v.id;
+            return (
+              <Card key={v.id} className="p-4 flex flex-col justify-between gap-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-cf-text">{v.name}</span>
+                    <span className="cf-badge-mono text-[10px] uppercase bg-cf-deep border-cf-border text-cf-accent">
+                      {v.gender}
+                    </span>
+                  </div>
+                  <p className="text-xs text-cf-muted leading-relaxed">{v.tagline}</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant={playing ? "primary" : "secondary"}
+                  onClick={() => playVoiceSample(v)}
+                  disabled={playing}
+                  className="w-full"
+                >
+                  {playing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-cf-accent" />
+                  )}
+                  Audition {v.gender === "male" ? "Male" : "Female"} Voice
+                </Button>
+              </Card>
+            );
+          })}
+        </div>
       </div>
 
       {/* Project Selection Grid */}
@@ -135,7 +154,7 @@ export default function Studio2HubPage() {
             <Wand2 className="w-4 h-4 text-cf-accent" />
             Choose a Video Project for Studio 2 ({readyProjects.length})
           </h2>
-          <Link href="/" className="text-xs text-cf-accent hover:underline">
+          <Link href="/" className="text-xs font-medium text-cf-accent hover:underline">
             Back to Studio 1 Projects
           </Link>
         </div>
@@ -164,11 +183,11 @@ export default function Studio2HubPage() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {readyProjects.map((proj) => (
-              <Link key={proj.id} href={`/projects/${proj.id}/studio-2`}>
-                <Card className="p-4 h-full flex flex-col justify-between gap-3 hover:border-cf-accent/55 transition-colors cursor-pointer group">
-                  <div className="space-y-2">
+              <Link key={proj.id} href={`/projects/${proj.id}/studio-2`} className="group block">
+                <Card hover className="p-5 h-full flex flex-col justify-between gap-4">
+                  <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-cf-dim">
-                      <span className="inline-flex items-center gap-1">
+                      <span className="inline-flex items-center gap-1.5">
                         <Video className="w-3.5 h-3.5 text-cf-accent" />
                         {proj.width && proj.height ? `${proj.width}×${proj.height}` : "Ready"}
                       </span>
@@ -177,14 +196,14 @@ export default function Studio2HubPage() {
                         {fmtDur(proj.duration)}
                       </span>
                     </div>
-                    <h3 className="text-sm font-semibold text-cf-text group-hover:text-cf-accent transition-colors line-clamp-2">
+                    <h3 className="text-sm font-bold text-cf-text group-hover:text-cf-accent transition-colors line-clamp-2">
                       {proj.name}
                     </h3>
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-cf-border/60 text-xs font-semibold text-cf-accent">
+                  <div className="flex items-center justify-between pt-3 border-t border-cf-border/70 text-xs font-semibold text-cf-accent">
                     <span>Open in Creator Studio 2</span>
-                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
                   </div>
                 </Card>
               </Link>

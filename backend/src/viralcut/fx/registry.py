@@ -420,10 +420,11 @@ def _build_registry() -> dict[str, EffectDefinition]:
         ("color_custom_eq", "Manual Color Controls", "Fine-tune brightness, contrast, saturation, temperature & vignette."),
     ]
     for eid, name, desc in color_specs:
+        is_custom = eid == "color_custom_eq"
         c_params = [
             EffectParamSpec(name="brightness", label="Brightness", type="float", default=0.0, min=-0.35, max=0.35, step=0.02),
-            EffectParamSpec(name="contrast", label="Contrast", type="float", default=1.06, min=0.6, max=1.8, step=0.04),
-            EffectParamSpec(name="saturation", label="Saturation", type="float", default=1.08, min=0.0, max=2.0, step=0.05),
+            EffectParamSpec(name="contrast", label="Contrast", type="float", default=1.06 if is_custom else 1.0, min=0.6, max=1.8, step=0.04),
+            EffectParamSpec(name="saturation", label="Saturation", type="float", default=1.08 if is_custom else 1.0, min=0.0, max=2.0, step=0.05),
             EffectParamSpec(name="temperature", label="Temperature (K)", type="float", default=6500.0, min=3200.0, max=10000.0, step=100.0),
             EffectParamSpec(name="vignette", label="Vignette", type="float", default=0.0, min=0.0, max=0.8, step=0.05),
         ]
@@ -435,7 +436,7 @@ def _build_registry() -> dict[str, EffectDefinition]:
                 description=desc,
                 min_duration=0.5,
                 max_duration=180.0,
-                default_duration=15.0,
+                default_duration=60.0,
                 preview_mode="css_canvas",
                 render_backend="color_grade",
                 parameters=c_params,

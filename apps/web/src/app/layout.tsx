@@ -27,7 +27,7 @@ export default function RootLayout({
       <body className="bg-cf-bg text-cf-text min-h-screen flex flex-col antialiased selection:bg-cf-accent/30 selection:text-cf-text transition-colors duration-150">
         <StudioProvider>
           <Header />
-          <main className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-7">
             {children}
           </main>
         </StudioProvider>

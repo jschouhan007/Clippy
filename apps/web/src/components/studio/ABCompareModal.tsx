@@ -174,12 +174,12 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
   const isDone = job?.status === "done" && (job.output_paths?.length || 0) > 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-cf-panel border border-cf-border rounded-xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+      <div className="cf-animate-enter bg-cf-panel border border-cf-border rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-cf-border bg-cf-deep/75 flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-cf-border bg-cf-deep/85 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-cf-raised border border-cf-border text-cf-accent">
+            <div className="p-2.5 rounded-xl bg-cf-moss border border-cf-accent/35 text-cf-accent">
               <Trophy className="w-5 h-5" />
             </div>
             <div>
@@ -195,7 +195,7 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-cf-dim hover:text-cf-text hover:bg-cf-raised transition-colors"
+            className="p-2 rounded-full text-cf-dim hover:text-cf-text hover:bg-cf-raised transition-colors"
             aria-label="Close modal"
           >
             <X className="w-5 h-5" />

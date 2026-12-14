@@ -213,25 +213,33 @@ export interface VisualEffectMeta {
   id: string;
   label: string;
   group: "Trending" | "Standard";
+  swatch?: string;
+  previewCss?: string;
 }
 
 export const VISUAL_EFFECT_OPTIONS: VisualEffectMeta[] = [
-  { id: "none", label: "Clean Original", group: "Standard" },
-  { id: "vibrant", label: "Vibrant Pop", group: "Trending" },
-  { id: "neon_punch", label: "Neon Cyber Punch", group: "Trending" },
-  { id: "teal_orange", label: "Blockbuster Teal & Orange", group: "Trending" },
-  { id: "golden_hour", label: "Golden Hour Glow", group: "Trending" },
-  { id: "high_contrast", label: "Punchy Crisp Contrast", group: "Trending" },
-  { id: "kodak_film", label: "35mm Kodak Film", group: "Trending" },
-  { id: "dreamy_soft", label: "Dreamy Editorial Soft", group: "Trending" },
-  { id: "cinematic", label: "Cinematic LUT", group: "Standard" },
-  { id: "cinematic_vignette", label: "Cinema Vignette", group: "Standard" },
-  { id: "warm_vintage", label: "Warm Vintage", group: "Standard" },
-  { id: "cool_blue", label: "Cool Blue", group: "Standard" },
-  { id: "vignette", label: "Soft Vignette", group: "Standard" },
-  { id: "sharpen", label: "Crisp Sharpen", group: "Standard" },
-  { id: "noir", label: "Moody Noir B&W", group: "Standard" },
+  { id: "none", label: "Clean Original", group: "Standard", swatch: "#94A3B8", previewCss: "none" },
+  { id: "vibrant", label: "Vibrant Pop", group: "Trending", swatch: "#22C55E", previewCss: "brightness(1.02) contrast(1.09) saturate(1.28)" },
+  { id: "neon_punch", label: "Neon Cyber Punch", group: "Trending", swatch: "#D946EF", previewCss: "brightness(1.01) contrast(1.16) saturate(1.36)" },
+  { id: "teal_orange", label: "Blockbuster Teal & Orange", group: "Trending", swatch: "#06B6D4", previewCss: "contrast(1.12) saturate(1.16) sepia(0.08) hue-rotate(-6deg)" },
+  { id: "golden_hour", label: "Golden Hour Glow", group: "Trending", swatch: "#F59E0B", previewCss: "brightness(1.03) contrast(1.07) saturate(1.20) sepia(0.14)" },
+  { id: "high_contrast", label: "Punchy Crisp Contrast", group: "Trending", swatch: "#F8FAFC", previewCss: "contrast(1.22) saturate(1.10)" },
+  { id: "kodak_film", label: "35mm Kodak Film", group: "Trending", swatch: "#EA580C", previewCss: "brightness(1.02) contrast(1.08) saturate(0.92) sepia(0.12)" },
+  { id: "dreamy_soft", label: "Dreamy Editorial Soft", group: "Trending", swatch: "#F472B6", previewCss: "brightness(1.03) contrast(1.03) saturate(1.10)" },
+  { id: "cinematic", label: "Cinematic LUT", group: "Standard", swatch: "#10B981", previewCss: "brightness(1.01) contrast(1.10) saturate(1.08)" },
+  { id: "cinematic_vignette", label: "Cinema Vignette", group: "Standard", swatch: "#059669", previewCss: "contrast(1.10) saturate(1.18)" },
+  { id: "warm_vintage", label: "Warm Vintage", group: "Standard", swatch: "#D97706", previewCss: "brightness(1.02) contrast(1.04) saturate(0.95) sepia(0.18)" },
+  { id: "cool_blue", label: "Cool Blue", group: "Standard", swatch: "#3B82F6", previewCss: "contrast(1.10) saturate(1.15) hue-rotate(8deg)" },
+  { id: "vignette", label: "Soft Vignette", group: "Standard", swatch: "#64748B", previewCss: "contrast(1.03)" },
+  { id: "sharpen", label: "Crisp Sharpen", group: "Standard", swatch: "#38BDF8", previewCss: "contrast(1.08) saturate(1.04)" },
+  { id: "noir", label: "Moody Noir B&W", group: "Standard", swatch: "#18181B", previewCss: "grayscale(1) contrast(1.24) brightness(0.98)" },
 ];
+
+export function getVisualEffectCss(id: string | null | undefined): string {
+  const key = (id || "none").trim().toLowerCase();
+  const found = VISUAL_EFFECT_OPTIONS.find((v) => v.id === key);
+  return found?.previewCss || "none";
+}
 
 export function getCaptionStyleMeta(id: string): CaptionStyleMeta | undefined {
   return CAPTION_STYLE_OPTIONS.find((item) => item.id === id);

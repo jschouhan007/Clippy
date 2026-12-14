@@ -52,6 +52,7 @@ from viralcut.editing.captions import escape_ffmpeg_filter_path
 from viralcut.editing.fx_render import build_ffmpeg_complex
 from viralcut.editing.punch_in import PunchInConfig, build_punch_in_crop_filter
 from viralcut.fx.audio_bus import LOUDNESS_TARGET
+from viralcut.fx.color_grading import COLOR_LOOKS, resolve_color_look_name
 from viralcut.fx.contracts import FxScene
 
 __all__ = [
@@ -79,20 +80,26 @@ _logger = get_logger("editing.render")
 
 VISUAL_EFFECTS: dict[str, str] = {
     "none": "",
-    "cinematic": "eq=contrast=1.12:brightness=0.01:saturation=1.1,colorbalance=rs=0.04:gs=0.01:bs=-0.04:rm=0.04:gm=0.01:bm=-0.03",
-    "vibrant": "eq=contrast=1.1:saturation=1.35:brightness=0.02",
-    "warm_vintage": "colorbalance=rs=0.08:gs=0.04:bs=-0.06:rh=0.05:gh=0.02:bh=-0.05,eq=saturation=1.05",
-    "cinematic_vignette": "eq=contrast=1.1:saturation=1.2,unsharp=3:3:0.5:3:3:0.0,vignette=angle=PI/5",
-    "vignette": "vignette=angle=PI/5",
-    "sharpen": "unsharp=5:5:0.8:5:5:0.0",
-    "cool_blue": "colorbalance=rs=-0.05:gs=0.0:bs=0.1:rh=-0.03:gh=0.0:bh=0.08,eq=contrast=1.1:saturation=1.15",
-    "noir": "hue=s=0,eq=contrast=1.25:brightness=-0.02",
-    "neon_punch": "eq=contrast=1.18:saturation=1.42:brightness=0.01,colorbalance=rs=0.05:gs=-0.04:bs=0.10:rh=-0.04:gh=0.02:bh=0.10",
-    "teal_orange": "eq=contrast=1.14:saturation=1.18,colorbalance=rs=-0.07:gs=0.02:bs=0.09:rh=0.09:gh=0.02:bh=-0.07",
-    "golden_hour": "eq=contrast=1.08:brightness=0.03:saturation=1.22,colorbalance=rs=0.10:gs=0.05:bs=-0.08:rh=0.08:gh=0.04:bh=-0.06",
-    "dreamy_soft": "eq=contrast=1.04:brightness=0.03:saturation=1.12,unsharp=3:3:-0.4:3:3:0.0,vignette=angle=PI/6",
-    "high_contrast": "eq=contrast=1.24:saturation=1.12,unsharp=5:5:0.7:5:5:0.0",
-    "kodak_film": "eq=contrast=1.08:brightness=0.02:saturation=0.92,colorbalance=rs=0.06:gs=0.02:bs=-0.04:rm=0.04:gm=0.01:bm=-0.03,vignette=angle=PI/5",
+    "cinematic": COLOR_LOOKS["cinematic"],
+    "vibrant": COLOR_LOOKS["vibrant"],
+    "warm_vintage": COLOR_LOOKS["warm_vintage"],
+    "cinematic_vignette": COLOR_LOOKS["cinematic_vignette"],
+    "vignette": COLOR_LOOKS["vignette"],
+    "sharpen": COLOR_LOOKS["sharpen"],
+    "cool_blue": COLOR_LOOKS["cool_blue"],
+    "noir": COLOR_LOOKS["noir"],
+    "noir_bw": COLOR_LOOKS["noir_bw"],
+    "vintage": COLOR_LOOKS["vintage"],
+    "warm_sunset": COLOR_LOOKS["warm_sunset"],
+    "cool_cyber": COLOR_LOOKS["cool_cyber"],
+    "neon_punch": COLOR_LOOKS["neon_punch"],
+    "teal_orange": COLOR_LOOKS["teal_orange"],
+    "golden_hour": COLOR_LOOKS["golden_hour"],
+    "dreamy_soft": COLOR_LOOKS["dreamy_soft"],
+    "high_contrast": COLOR_LOOKS["high_contrast"],
+    "kodak_film": COLOR_LOOKS["kodak_film"],
+    "moody_dark": COLOR_LOOKS["moody_dark"],
+    "pastel_clean": COLOR_LOOKS["pastel_clean"],
 }
 
 #: Output dimensions for each supported social platform.
@@ -680,14 +687,17 @@ def _post_framing_filters(
     punch_in_config: PunchInConfig | None = None,
     visual_effect: str | None = None,
 ) -> list[str]:
-    """Return shared punch-in zoom and visual colour-grade filter fragments."""
+    """Return shared punch-in zoom and normalized visual colour-grade filter fragments."""
     frags: list[str] = []
     if punch_in_config is not None or config.punch_in:
         p_cfg = punch_in_config or config.punch_in_config or PunchInConfig()
         frags.append(build_punch_in_crop_filter(p_cfg, config.width, config.height))
-    eff = visual_effect or config.visual_effect or "none"
-    if eff in VISUAL_EFFECTS and VISUAL_EFFECTS[eff]:
-        frags.append(VISUAL_EFFECTS[eff])
+    eff_raw = (visual_effect or config.visual_effect or "none").strip().lower()
+    grade_str = VISUAL_EFFECTS.get(eff_raw)
+    if grade_str is None:
+        grade_str = VISUAL_EFFECTS.get(resolve_color_look_name(eff_raw), "")
+    if grade_str:
+        frags.append(f"format=yuv420p,{grade_str},format=yuv420p")
     return frags
 
 

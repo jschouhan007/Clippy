@@ -189,15 +189,21 @@ export function EffectsMotionStudio({
     [catalog, selectedDefId]
   );
   useEffect(() => {
-    if (!selectedDef) return;
+    if (!selectedDef || !clip) return;
     const defaults: Record<string, unknown> = {};
     for (const p of selectedDef.parameters) {
       defaults[p.name] = p.default;
     }
     setParamValues(defaults);
-    setAddDuration(selectedDef.default_duration);
-    setAddStart(Math.max(0, Number(clipTime.toFixed(2))));
-  }, [selectedDef?.id]);
+    if (selectedDef.category === "color_grade") {
+      // Whole-clip color grades cover the entire clip cleanly by default
+      setAddStart(0);
+      setAddDuration(Number(Math.max(selectedDef.min_duration, Math.min(selectedDef.max_duration, clip.duration)).toFixed(2)));
+    } else {
+      setAddDuration(selectedDef.default_duration);
+      setAddStart(Math.max(0, Number(clipTime.toFixed(2))));
+    }
+  }, [selectedDef?.id, clip?.id]);
 
   // Sync proxy preview playback window strictly to [clip.start, clip.end]
   useEffect(() => {
@@ -458,9 +464,9 @@ export function EffectsMotionStudio({
       : { transform: "scale(1)", filter: "none", vignetteOpacity: 0, activeBadges: [], hasProgressBar: false };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 cf-animate-enter">
       {/* Top Toolbar: Clip Picker + 15 Content Profile + AI Auto-Direct + Undo/Redo + Save */}
-      <Card className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-cf-accent/30">
+      <Card className="p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-cf-accent/30 bg-gradient-to-r from-cf-panel via-cf-panel to-cf-moss/35">
         <div className="flex flex-wrap items-center gap-2.5">
           <div>
             <label className="cf-label">Editing Clip</label>
@@ -577,9 +583,9 @@ export function EffectsMotionStudio({
                   <button
                     type="button"
                     onClick={() => setPreviewMode("live_before")}
-                    className={`px-2 py-1 rounded text-[11px] font-mono border ${
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-mono border transition-all ${
                       previewMode === "live_before"
-                        ? "bg-cf-raised text-cf-text border-cf-accent/40"
+                        ? "bg-cf-raised text-cf-text border-cf-accent/45 font-semibold"
                         : "border-cf-border text-cf-dim hover:text-cf-text"
                     }`}
                   >
@@ -588,9 +594,9 @@ export function EffectsMotionStudio({
                   <button
                     type="button"
                     onClick={() => setPreviewMode("live_after")}
-                    className={`px-2 py-1 rounded text-[11px] font-mono border ${
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-mono border transition-all ${
                       previewMode === "live_after"
-                        ? "bg-cf-moss text-cf-accent border-cf-accent/40"
+                        ? "bg-cf-moss text-cf-accent border-cf-accent/45 font-semibold"
                         : "border-cf-border text-cf-dim hover:text-cf-text"
                     }`}
                   >
@@ -999,17 +1005,17 @@ export function EffectsMotionStudio({
                   <button
                     type="button"
                     onClick={() => setFavoritesOnly((f) => !f)}
-                    className={`px-2 py-1 rounded text-[11px] border ${
-                      favoritesOnly ? "bg-cf-moss text-cf-accent border-cf-accent/40" : "border-cf-border text-cf-dim"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all ${
+                      favoritesOnly ? "bg-cf-moss text-cf-accent border-cf-accent/45" : "border-cf-border text-cf-dim hover:text-cf-text"
                     }`}
                   >
-                    ★ Favorites
+                    <Star className="w-3 h-3" fill={favoritesOnly ? "currentColor" : "none"} /> Favorites
                   </button>
                   <button
                     type="button"
                     onClick={() => setAiOnlyFilter((a) => !a)}
-                    className={`px-2 py-1 rounded text-[11px] border ${
-                      aiOnlyFilter ? "bg-cf-moss text-cf-accent border-cf-accent/40" : "border-cf-border text-cf-dim"
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all ${
+                      aiOnlyFilter ? "bg-cf-moss text-cf-accent border-cf-accent/45" : "border-cf-border text-cf-dim hover:text-cf-text"
                     }`}
                   >
                     AI-Safe
@@ -1028,15 +1034,15 @@ export function EffectsMotionStudio({
                 />
               </div>
 
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1.5">
                 {CATEGORY_LABELS.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
                     onClick={() => setSelectedCategory(cat.id)}
-                    className={`px-2 py-1 rounded text-[11px] border transition-colors ${
+                    className={`px-2.5 py-1 rounded-full text-[11px] border transition-all ${
                       selectedCategory === cat.id
-                        ? "bg-cf-raised text-cf-accent border-cf-accent/40 font-semibold"
+                        ? "bg-cf-raised text-cf-accent border-cf-accent/45 font-semibold"
                         : "bg-cf-deep border-cf-border text-cf-muted hover:text-cf-text"
                     }`}
                   >
@@ -1063,10 +1069,10 @@ export function EffectsMotionStudio({
                     <div
                       key={item.id}
                       onClick={() => setSelectedDefId(item.id)}
-                      className={`p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                      className={`p-3 rounded-xl border cursor-pointer transition-all ${
                         active
-                          ? "bg-cf-moss/55 border-cf-accent/50"
-                          : "bg-cf-deep border-cf-border hover:border-cf-accent/30"
+                          ? "bg-cf-moss/65 border-cf-accent/55 shadow-sm"
+                          : "bg-cf-deep/90 border-cf-border hover:border-cf-accent/35"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1109,6 +1115,24 @@ export function EffectsMotionStudio({
                   )}
                 </div>
                 <p className="text-xs text-cf-muted">{selectedDef.description}</p>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono text-cf-dim">
+                    {selectedDef.category === "color_grade"
+                      ? "Applies stably across full clip range"
+                      : "Target timeline span"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddStart(0);
+                      setAddDuration(Number(Math.min(selectedDef.max_duration, clip.duration).toFixed(2)));
+                    }}
+                    className="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-cf-raised border border-cf-border text-cf-accent hover:border-cf-accent/60 transition-colors"
+                  >
+                    Whole Clip ({clip.duration.toFixed(1)}s)
+                  </button>
+                </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>

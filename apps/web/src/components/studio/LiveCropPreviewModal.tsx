@@ -517,7 +517,7 @@ export const LiveCropPreviewModal: React.FC<LiveCropPreviewModalProps> = ({
 
             {/* Frame Scrubber & Real-Time Playback */}
             {obsList.length > 0 && (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-cf-muted">
                   <div className="flex items-center gap-2">
                     <Button size="sm" variant="secondary" onClick={togglePlay}>

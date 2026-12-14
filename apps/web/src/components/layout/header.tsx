@@ -19,6 +19,7 @@ import {
   HardDrive,
   Mic,
   ScanFace,
+  ShieldCheck,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { ProviderStatus } from "@/types";
@@ -30,7 +31,11 @@ export const Header: React.FC = () => {
   const [status, setStatus] = useState<ProviderStatus | null>(null);
   const [showDiag, setShowDiag] = useState(false);
   const [diag, setDiag] = useState<Record<string, unknown> | null>(null);
-  const [transCap, setTransCap] = useState<{ argos_installed: boolean; installed_pairs: string[]; llm_available: boolean } | null>(null);
+  const [transCap, setTransCap] = useState<{
+    argos_installed: boolean;
+    installed_pairs: string[];
+    llm_available: boolean;
+  } | null>(null);
 
   useEffect(() => {
     api.getProviderStatus().then(setStatus).catch(() => {});
@@ -68,47 +73,56 @@ export const Header: React.FC = () => {
       href === "/"
         ? pathname === "/" ||
           pathname === "/studio" ||
-          (pathname?.startsWith("/projects") && !pathname?.includes("/studio-2"))
+          (pathname?.startsWith("/projects") &&
+            !pathname?.includes("/studio-2") &&
+            !pathname?.startsWith("/projects/new"))
         : href === "/studio-2"
         ? pathname === "/studio-2" || Boolean(pathname?.includes("/studio-2"))
         : pathname?.startsWith(href);
     return (
       <Link
         href={href}
-        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium border transition-colors ${
+        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-[13px] font-medium transition-all duration-150 ${
           active
-            ? "bg-cf-raised text-cf-accent border-cf-accent/35"
-            : "border-transparent text-cf-muted hover:text-cf-text hover:bg-cf-raised/60"
+            ? "bg-cf-raised text-cf-accent border border-cf-accent/40 shadow-[0_0_16px_-6px_rgb(var(--cf-accent)/0.45)] font-semibold"
+            : "border border-transparent text-cf-muted hover:text-cf-text hover:bg-cf-raised/60"
         }`}
       >
-        <Icon className="w-4 h-4" />
-        <span className="hidden sm:inline">{label}</span>
+        <Icon className="w-3.5 h-3.5 shrink-0" />
+        <span className="hidden md:inline">{label}</span>
       </Link>
     );
   };
 
+  const isHybrid = status?.active_tier === "hybrid" && !status.local_only;
+
   return (
     <>
-      <header className="border-b border-cf-border bg-cf-bg/92 backdrop-blur-md sticky top-0 z-50">
-        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-5 sm:gap-6 min-w-0">
+      <header className="border-b border-cf-border/80 bg-cf-bg/85 backdrop-blur-xl sticky top-0 z-50">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4 lg:gap-6 min-w-0">
             <Link href="/" className="flex items-center gap-2.5 group shrink-0">
-              <div className="w-8 h-8 rounded-lg bg-cf-raised border border-cf-accent/35 flex items-center justify-center transition-colors group-hover:border-cf-accent/70">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cf-moss to-cf-raised border border-cf-accent/45 flex items-center justify-center transition-all duration-200 group-hover:border-cf-accent/80 group-hover:shadow-[0_0_20px_-6px_rgb(var(--cf-accent)/0.6)]">
                 <Sparkles className="w-4 h-4 text-cf-accent" />
               </div>
-              <div className="leading-none flex items-baseline gap-1.5">
-                <span className="font-bold text-base sm:text-lg tracking-[-0.025em] text-cf-text">
-                  ClipCat
-                </span>
-                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-cf-accent">
-                  {status?.active_tier === "hybrid" && !status.local_only ? "HYBRID AI" : "OFFLINE"}
+              <div className="leading-none flex flex-col gap-0.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-base sm:text-[17px] tracking-[-0.03em] text-cf-text">
+                    ClipCat
+                  </span>
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-cf-moss border border-cf-accent/35 text-cf-accent">
+                    {isHybrid ? "HYBRID AI" : "OFFLINE"}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono text-cf-dim hidden sm:block">
+                  Local-First Shorts Studio
                 </span>
               </div>
             </Link>
 
-            <nav className="flex items-center gap-1">
+            <nav className="flex items-center gap-1 p-1 rounded-full bg-cf-panel/80 border border-cf-border/80">
               {navLink("/", "Studio 1", Video)}
-              {navLink("/studio-2", "Studio 2 · AI Narrator", Mic)}
+              {navLink("/studio-2", "Studio 2", Mic)}
               {navLink("/face-trainer", "Face Trainer", ScanFace)}
               {navLink("/presets", "Presets", Palette)}
               {navLink("/analytics", "Analytics", BarChart3)}
@@ -119,24 +133,29 @@ export const Header: React.FC = () => {
             <button
               type="button"
               onClick={openDiagnostics}
-              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono bg-cf-panel border border-cf-border text-cf-muted hover:text-cf-text transition-colors cursor-pointer"
+              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono bg-cf-panel/90 border border-cf-border/90 text-cf-muted hover:text-cf-text hover:border-cf-accent/40 transition-all cursor-pointer"
               title="Inspect local and cloud AI provider status"
             >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isHybrid ? "bg-cf-accent shadow-[0_0_8px_rgb(var(--cf-accent))]" : "bg-emerald-400"
+                }`}
+              />
               <HardDrive className="w-3 h-3 text-cf-accent" />
-              <span>
-                {status?.active_tier === "hybrid" && !status.local_only ? "Hybrid Cloud+Local" : "100% Local"}
-              </span>
+              <span>{isHybrid ? "Hybrid Cloud+Local" : "100% Local"}</span>
             </button>
 
             {status && (
               <button
                 type="button"
                 onClick={openDiagnostics}
-                title={`Encoder: ${status.hw_encoder || "libx264"} | Decoder: ${status.hw_decoder || "CPU"} | CPU Cap: ${status.cpu_thread_budget || 4} threads | Click for Engine Diagnostics`}
-                className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono tabular-nums font-medium border cursor-pointer transition-colors ${
+                title={`Encoder: ${status.hw_encoder || "libx264"} | Decoder: ${
+                  status.hw_decoder || "CPU"
+                } | CPU Cap: ${status.cpu_thread_budget || 4} threads | Click for Engine Diagnostics`}
+                className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono tabular-nums font-medium border cursor-pointer transition-all ${
                   status.gpu_accelerated
-                    ? "bg-cf-moss text-cf-accent border-cf-accent/35 hover:border-cf-accent/65"
-                    : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text hover:bg-cf-raised"
+                    ? "bg-cf-moss/90 text-cf-accent border-cf-accent/40 hover:border-cf-accent/70 shadow-sm"
+                    : "bg-cf-panel/90 text-cf-muted border-cf-border hover:text-cf-text hover:bg-cf-raised"
                 }`}
               >
                 {status.gpu_accelerated ? (
@@ -157,7 +176,7 @@ export const Header: React.FC = () => {
               type="button"
               onClick={toggleTheme}
               aria-label="Toggle theme"
-              className="p-2 rounded-lg border border-cf-border bg-cf-panel hover:bg-cf-raised text-cf-muted hover:text-cf-text transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/40"
+              className="p-2 rounded-full border border-cf-border/90 bg-cf-panel/90 hover:bg-cf-raised hover:border-cf-accent/40 text-cf-muted hover:text-cf-text transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/40"
               title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
             >
               {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -165,7 +184,7 @@ export const Header: React.FC = () => {
 
             <Link
               href="/projects/new"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 active:bg-cf-accent/80 text-cf-accent-ink text-xs sm:text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/55"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-cf-accent hover:bg-cf-accent/90 active:scale-[0.98] text-cf-accent-ink text-xs sm:text-[13px] font-semibold shadow-[0_1px_0_0_rgba(255,255,255,0.28)_inset,0_6px_18px_-6px_rgb(var(--cf-accent)/0.55)] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/55"
             >
               <Plus className="w-4 h-4" />
               <span className="hidden sm:inline">Import Video</span>
@@ -176,24 +195,34 @@ export const Header: React.FC = () => {
 
       {showDiag && (
         <div
-          className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
           onClick={() => setShowDiag(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Offline Hardware and Engine Diagnostics"
         >
           <div
-            className="bg-cf-panel border border-cf-border rounded-xl max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl"
+            className="cf-animate-enter bg-cf-panel border border-cf-border rounded-2xl max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-3.5 border-b border-cf-border bg-cf-deep/75 flex items-center justify-between shrink-0">
-              <h3 className="text-sm font-semibold tracking-tight text-cf-text">
-                Offline Hardware &amp; Engine Diagnostics
-              </h3>
+            <div className="px-5 py-4 border-b border-cf-border bg-cf-deep/85 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-cf-moss border border-cf-accent/35 text-cf-accent">
+                  <ShieldCheck className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold tracking-tight text-cf-text">
+                    Hardware &amp; AI Engine Diagnostics
+                  </h3>
+                  <p className="text-[11px] text-cf-dim">
+                    Live GPU encode, CPU anti-freeze caps &amp; AI provider health
+                  </p>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowDiag(false)}
-                className="p-1.5 rounded-md text-cf-muted hover:text-cf-text hover:bg-cf-raised transition-colors cursor-pointer"
+                className="p-1.5 rounded-full text-cf-muted hover:text-cf-text hover:bg-cf-raised transition-colors cursor-pointer"
                 aria-label="Close diagnostics"
                 title="Close (Esc)"
               >
@@ -204,19 +233,19 @@ export const Header: React.FC = () => {
               {diag ? (
                 <>
                   <div className="grid grid-cols-2 gap-2.5 font-mono">
-                    <div className="p-2.5 rounded-lg bg-cf-deep border border-cf-border">
+                    <div className="p-3 rounded-xl bg-cf-deep border border-cf-border">
                       <div className="text-cf-dim text-[10px] uppercase">GPU Encoder</div>
                       <div className="text-cf-text font-semibold mt-0.5">{String(diag.hw_encoder || "libx264")}</div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-cf-deep border border-cf-border">
+                    <div className="p-3 rounded-xl bg-cf-deep border border-cf-border">
                       <div className="text-cf-dim text-[10px] uppercase">GPU Decoder</div>
                       <div className="text-cf-text font-semibold mt-0.5">{String(diag.hw_decoder || "CPU fallback")}</div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-cf-deep border border-cf-border">
+                    <div className="p-3 rounded-xl bg-cf-deep border border-cf-border">
                       <div className="text-cf-dim text-[10px] uppercase">Whisper ASR</div>
                       <div className="text-cf-text font-semibold mt-0.5">{status?.whisper_model || "small"} (offline)</div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-cf-deep border border-cf-border">
+                    <div className="p-3 rounded-xl bg-cf-deep border border-cf-border">
                       <div className="text-cf-dim text-[10px] uppercase">CPU Safety Cap</div>
                       <div className="text-cf-text font-semibold mt-0.5">
                         {String(diag.cpu_thread_budget || 4)} threads · Below-Normal
@@ -224,21 +253,27 @@ export const Header: React.FC = () => {
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-mono uppercase text-cf-muted">Tools</div>
-                    {Array.isArray(diag.tools) && (diag.tools as { name: string; present: boolean; version?: string }[]).map((t) => (
-                      <div key={t.name} className="flex items-center justify-between px-3 py-1.5 rounded bg-cf-deep border border-cf-border font-mono">
-                        <span className="text-cf-text">{t.name}</span>
-                        {t.present ? (
-                          <span className="inline-flex items-center gap-1 text-cf-accent">
-                            <CheckCircle2 className="w-3 h-3" /> Ready
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-cf-warn">
-                            <AlertCircle className="w-3 h-3" /> Optional
-                          </span>
-                        )}
-                      </div>
-                    ))}
+                    <div className="text-[11px] font-mono uppercase text-cf-muted">Toolchain</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {Array.isArray(diag.tools) &&
+                        (diag.tools as { name: string; present: boolean; version?: string }[]).map((t) => (
+                          <div
+                            key={t.name}
+                            className="flex items-center justify-between px-3 py-2 rounded-xl bg-cf-deep border border-cf-border font-mono"
+                          >
+                            <span className="text-cf-text">{t.name}</span>
+                            {t.present ? (
+                              <span className="inline-flex items-center gap-1 text-cf-accent">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Ready
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-cf-warn">
+                                <AlertCircle className="w-3.5 h-3.5" /> Optional
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                    </div>
                   </div>
                   {status?.providers && (
                     <div className="space-y-1.5">
@@ -248,16 +283,18 @@ export const Header: React.FC = () => {
                       {Object.values(status.providers).map((p) => (
                         <div
                           key={p.provider_id}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded bg-cf-deep border border-cf-border font-mono text-[11px]"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-cf-deep border border-cf-border font-mono text-[11px]"
                         >
                           <div className="min-w-0">
                             <div className="text-cf-text truncate">{p.display_name}</div>
-                            <div className="text-[10px] text-cf-dim truncate">{p.model_id} · {p.reason}</div>
+                            <div className="text-[10px] text-cf-dim truncate">
+                              {p.model_id} · {p.reason}
+                            </div>
                           </div>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] uppercase shrink-0 border ${
+                            className={`px-2 py-0.5 rounded-full text-[10px] uppercase shrink-0 border ${
                               p.state === "available"
-                                ? "text-cf-accent border-cf-accent/40 bg-cf-moss/40"
+                                ? "text-cf-accent border-cf-accent/40 bg-cf-moss/50"
                                 : p.state === "configured" || p.state === "not checked"
                                 ? "text-cf-text border-cf-border bg-cf-panel"
                                 : p.state === "rate-limited" || p.state === "error"
@@ -272,20 +309,24 @@ export const Header: React.FC = () => {
                     </div>
                   )}
                   {transCap && (
-                    <div className="p-3 rounded-lg bg-cf-deep border border-cf-border font-mono text-[11px] text-cf-muted">
-                      Translation: Argos {transCap.argos_installed ? `installed (${transCap.installed_pairs.length} pairs)` : "not installed"} · Offline Mode: {diag.local_only ? "ON" : "OFF"}
+                    <div className="p-3 rounded-xl bg-cf-deep border border-cf-border font-mono text-[11px] text-cf-muted">
+                      Translation: Argos{" "}
+                      {transCap.argos_installed
+                        ? `installed (${transCap.installed_pairs.length} pairs)`
+                        : "not installed"}{" "}
+                      · Offline Mode: {diag.local_only ? "ON" : "OFF"}
                     </div>
                   )}
                 </>
               ) : (
-                <div className="py-6 text-center text-cf-muted font-mono">Loading diagnostics...</div>
+                <div className="py-8 text-center text-cf-muted font-mono">Loading diagnostics...</div>
               )}
             </div>
-            <div className="px-5 py-3 border-t border-cf-border bg-cf-deep/50 flex justify-end shrink-0">
+            <div className="px-5 py-3.5 border-t border-cf-border bg-cf-deep/65 flex justify-end shrink-0">
               <button
                 type="button"
                 onClick={() => setShowDiag(false)}
-                className="px-3.5 py-1.5 rounded-lg bg-cf-raised hover:bg-cf-border text-cf-text text-xs font-medium border border-cf-border transition-colors cursor-pointer"
+                className="px-4 py-1.5 rounded-full bg-cf-raised hover:bg-cf-border text-cf-text text-xs font-medium border border-cf-border transition-colors cursor-pointer"
               >
                 Close
               </button>

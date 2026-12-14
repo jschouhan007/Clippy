@@ -471,50 +471,54 @@ export default function ProjectStudio2Page() {
     .join(" → ");
 
   return (
-    <div className="space-y-6 pb-16">
-      {/* Studio 2 Top Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-cf-border">
-        <div className="space-y-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cf-dim">
-            <Link
-              href="/studio-2"
-              className="hover:text-cf-accent inline-flex items-center gap-1 font-sans font-medium text-cf-muted"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" /> Studio 2
-            </Link>
-            <span>/</span>
-            <span className="text-cf-accent font-semibold">AI Narrator Reels</span>
-            <span>·</span>
-            <span>{project.name}</span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-cf-text flex items-center gap-2">
-            <Mic className="w-5 h-5 text-cf-accent shrink-0" />
-            Creator Studio No. 2 — AI Narrated High-Retention Edits
-          </h1>
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-cf-muted">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cf-panel border border-cf-border text-cf-accent">
-              <Cpu className="w-3 h-3" /> TTS Chain: {ttsChainLabel}
-            </span>
-            {activeVoice && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cf-moss/60 border border-cf-accent/35 text-cf-text">
-                Voice: <strong>{activeVoice.name}</strong> ({voiceSpeed.toFixed(2)}x) · Engine:{" "}
-                <strong>{engines.find((e) => e.id === ttsProvider)?.name || ttsProvider}</strong>
+    <div className="space-y-6 pb-20 cf-animate-enter">
+      {/* Studio 2 Top Hero Bar */}
+      <div className="relative overflow-hidden rounded-3xl border border-cf-border/90 bg-gradient-to-br from-cf-panel via-cf-panel to-cf-moss/45 p-5 sm:p-6 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.65)]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cf-dim">
+              <Link
+                href="/studio-2"
+                className="hover:text-cf-accent inline-flex items-center gap-1 font-sans font-medium text-cf-muted transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Studio 2 Hub
+              </Link>
+              <span>/</span>
+              <span className="text-cf-accent font-semibold">AI Narrator Reels</span>
+              <span>·</span>
+              <span className="truncate">{project.name}</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.03em] text-cf-text flex items-center gap-2.5">
+              <span className="p-2 rounded-xl bg-cf-moss border border-cf-accent/35 text-cf-accent shrink-0">
+                <Mic className="w-4 h-4" />
               </span>
-            )}
+              Creator Studio No. 2 — AI Narrated High-Retention Edits
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-cf-muted">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cf-panel/90 border border-cf-border text-cf-accent">
+                <Cpu className="w-3 h-3" /> TTS Chain: {ttsChainLabel}
+              </span>
+              {activeVoice && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cf-moss/75 border border-cf-accent/35 text-cf-text">
+                  Voice: <strong>{activeVoice.name}</strong> ({voiceSpeed.toFixed(2)}x) · Engine:{" "}
+                  <strong className="text-cf-accent">{engines.find((e) => e.id === ttsProvider)?.name || ttsProvider}</strong>
+                </span>
+              )}
+            </div>
           </div>
-        </div>
 
-        <Link
-          href={`/projects/${projectId}`}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cf-panel border border-cf-border text-xs font-medium text-cf-text hover:border-cf-accent/45 transition-colors shrink-0"
-        >
-          Switch to Creator Studio 1 (Clipper)
-        </Link>
+          <Link
+            href={`/projects/${projectId}`}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-cf-raised/90 border border-cf-border text-xs font-semibold text-cf-text hover:border-cf-accent/55 hover:text-cf-accent transition-all shrink-0 shadow-sm"
+          >
+            Switch to Creator Studio 1 (Clipper)
+          </Link>
+        </div>
       </div>
 
       {/* STEP 1 HERO: AI Voice Model Engines (Fish S3 Pro, HeyGen Voice Turbo, Local) + Speaker Profiles + Pace */}
-      <Card id="s2-voices" className="p-4 sm:p-5 space-y-5 scroll-mt-20 border-cf-accent/30">
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cf-border">
+      <Card id="s2-voices" className="p-5 sm:p-6 space-y-5 scroll-mt-20 border-cf-accent/30">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-cf-border/80">
           <div>
             <div className="flex items-center gap-2">
               <span className="cf-badge-mono bg-cf-accent text-cf-accent-ink border-cf-accent font-bold">
@@ -524,13 +528,13 @@ export default function ProjectStudio2Page() {
                 Choose AI Voice Engine Model &amp; Narrator Voice
               </h2>
             </div>
-            <p className="text-xs text-cf-muted mt-0.5">
+            <p className="text-xs text-cf-muted mt-1">
               Pick <strong>Fish Audio S3 Pro (free)</strong>, <strong>HeyGen Voice Turbo (free)</strong>, <strong>Auto Chain</strong>, or <strong>Local Offline</strong>, then choose your speaker style and speed below.
             </p>
           </div>
 
           {lastPreviewMeta?.provider && (
-            <div className="px-2.5 py-1 rounded-lg bg-cf-deep border border-cf-accent/35 text-[11px] font-mono text-cf-text">
+            <div className="px-3 py-1 rounded-full bg-cf-deep border border-cf-accent/40 text-[11px] font-mono text-cf-text">
               Last Test: <strong className="text-cf-accent">{lastPreviewMeta.provider}</strong>{" "}
               <span className="text-cf-muted">({lastPreviewMeta.model})</span>
             </div>
@@ -538,8 +542,8 @@ export default function ProjectStudio2Page() {
         </div>
 
         {/* 1A: Explicit Voice Engine / AI Model Selector (Fish S3 Pro, HeyGen Voice Turbo, Local) */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
               1A · AI Voice Model / API Engine
             </span>
@@ -547,7 +551,7 @@ export default function ProjectStudio2Page() {
               Automatic fallback keeps renders working even if a free tier rate-limits
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {engines.map((eng) => {
               const selected = ttsProvider === eng.id;
               return (
@@ -555,15 +559,15 @@ export default function ProjectStudio2Page() {
                   key={eng.id}
                   type="button"
                   onClick={() => setTtsProvider(eng.id)}
-                  className={`text-left p-3 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                  className={`text-left p-3.5 rounded-2xl border transition-all duration-150 cursor-pointer flex flex-col justify-between gap-2.5 ${
                     selected
-                      ? "bg-cf-moss border-cf-accent ring-1 ring-cf-accent/55"
-                      : "bg-cf-deep border-cf-border hover:border-cf-accent/45"
+                      ? "bg-cf-moss border-cf-accent ring-1 ring-cf-accent/55 shadow-[0_0_24px_-10px_rgb(var(--cf-accent)/0.55)]"
+                      : "bg-cf-deep/90 border-cf-border hover:border-cf-accent/45 hover:bg-cf-raised/40"
                   }`}
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-cf-text flex items-center gap-1 truncate">
+                      <span className="text-xs font-bold text-cf-text flex items-center gap-1.5 truncate">
                         {selected && <Check className="w-3.5 h-3.5 text-cf-accent shrink-0" />}
                         <span className="truncate">{eng.name}</span>
                       </span>
@@ -573,10 +577,10 @@ export default function ProjectStudio2Page() {
                     </div>
                     <p className="text-[10px] text-cf-muted line-clamp-2 leading-snug">{eng.tagline}</p>
                   </div>
-                  <div className="flex items-center justify-between gap-1 pt-1 border-t border-cf-border/40 text-[10px] font-mono">
+                  <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-cf-border/40 text-[10px] font-mono">
                     <span className="text-cf-dim">{eng.is_remote ? "Cloud Free" : "100% Local"}</span>
                     <span
-                      className={`px-1.5 py-0.5 rounded uppercase border ${
+                      className={`px-2 py-0.5 rounded-full uppercase border ${
                         eng.state === "available" || eng.state === "configured"
                           ? "text-cf-accent border-cf-accent/40 bg-cf-panel"
                           : eng.state === "rate-limited" || eng.state === "error"
@@ -594,12 +598,12 @@ export default function ProjectStudio2Page() {
         </div>
 
         {/* 1B: Speaker Voice Profiles Filter + Grid */}
-        <div className="space-y-2.5 pt-2 border-t border-cf-border/60">
+        <div className="space-y-3 pt-3 border-t border-cf-border/60">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
               1B · Narrator Persona &amp; Accent
             </span>
-            <div className="flex items-center gap-1.5 bg-cf-deep p-1 rounded-lg border border-cf-border text-xs">
+            <div className="flex items-center gap-1 bg-cf-deep p-1 rounded-full border border-cf-border text-xs">
               {(
                 [
                   { id: "all", label: `All (${voices.length})` },
@@ -611,9 +615,9 @@ export default function ProjectStudio2Page() {
                   key={tab.id}
                   type="button"
                   onClick={() => setVoiceGenderFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  className={`px-3 py-1 rounded-full font-medium transition-all cursor-pointer ${
                     voiceGenderFilter === tab.id
-                      ? "bg-cf-raised text-cf-accent border border-cf-accent/35"
+                      ? "bg-cf-raised text-cf-accent border border-cf-accent/40 font-semibold"
                       : "text-cf-muted hover:text-cf-text"
                   }`}
                 >
@@ -638,10 +642,10 @@ export default function ProjectStudio2Page() {
                     setVoiceId(v.id);
                   }
                 }}
-                className={`p-3 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-2.5 ${
+                className={`p-3.5 rounded-2xl border cursor-pointer transition-all duration-150 flex flex-col justify-between gap-2.5 ${
                   active
-                    ? "bg-cf-moss border-cf-accent ring-1 ring-cf-accent/50"
-                    : "bg-cf-deep border-cf-border hover:border-cf-accent/45"
+                    ? "bg-cf-moss border-cf-accent ring-1 ring-cf-accent/55 shadow-sm"
+                    : "bg-cf-deep/90 border-cf-border hover:border-cf-accent/45 hover:bg-cf-raised/35"
                 }`}
               >
                 <div className="space-y-1">
@@ -687,7 +691,7 @@ export default function ProjectStudio2Page() {
         </div>
 
         {/* Clean Horizontal Speech Pace + Source Audio Mix Bar */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 p-3.5 rounded-xl bg-cf-deep border border-cf-border items-center">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 rounded-2xl bg-cf-deep/90 border border-cf-border items-center">
           <div className="lg:col-span-5 space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-cf-text">Speech Voice Pace (Live Audition)</span>
@@ -782,7 +786,7 @@ export default function ProjectStudio2Page() {
               <span className="font-semibold text-cf-text">Source Video Reference</span>
               <span className="font-mono">{fmtTime(project.duration || 0)}</span>
             </div>
-            <div className="bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[300px] flex items-center justify-center">
+            <div className="bg-black rounded-2xl overflow-hidden border border-cf-border aspect-video max-h-[300px] flex items-center justify-center shadow-inner">
               <video
                 ref={videoRef}
                 src={api.getProxyUrl(project.id)}
@@ -935,7 +939,7 @@ export default function ProjectStudio2Page() {
             </div>
 
             {/* Inline Style & Target Duration Controls */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-xl bg-cf-deep border border-cf-border">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-4 rounded-2xl bg-cf-deep/90 border border-cf-border">
               <div>
                 <label className="cf-label">Narrative Style (Whole Video Story)</label>
                 <select
@@ -1027,7 +1031,7 @@ export default function ProjectStudio2Page() {
                   {plan.beats.map((beat, idx) => (
                     <div
                       key={beat.id}
-                      className="p-3.5 rounded-xl bg-cf-deep border border-cf-border space-y-2.5"
+                      className="p-4 rounded-2xl bg-cf-deep/90 border border-cf-border space-y-3 hover:border-cf-border/100 transition-colors"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -1174,7 +1178,7 @@ export default function ProjectStudio2Page() {
             </div>
 
             {/* Jumpy TTS-Synced Captions */}
-            <div className="space-y-2.5 p-3 rounded-lg bg-cf-deep border border-cf-border">
+            <div className="space-y-3 p-3.5 rounded-2xl bg-cf-deep/90 border border-cf-border">
               <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
                 <span>Jumpy TTS Narration Captions</span>
                 <span>word-by-word</span>
@@ -1289,7 +1293,7 @@ export default function ProjectStudio2Page() {
                 </select>
               </div>
 
-              <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2 text-xs">
+              <div className="p-3.5 rounded-2xl bg-cf-deep/90 border border-cf-border space-y-2.5 text-xs">
                 <label className="flex items-center justify-between gap-2 cursor-pointer text-cf-text">
                   <span>Rapid 2–3s Pattern-Interrupt Visual Cuts</span>
                   <input

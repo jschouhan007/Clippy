@@ -18,10 +18,10 @@ export const Progress: React.FC<ProgressProps> = ({
 
   return (
     <div
-      className={`w-full bg-cf-deep border border-cf-border/70 rounded-full h-2 overflow-hidden ${className}`}
+      className={`w-full bg-cf-deep/90 border border-cf-border/80 rounded-full h-2.5 overflow-hidden p-[1px] ${className}`}
     >
       <div
-        className="bg-cf-accent h-full rounded-full transition-all duration-300"
+        className="bg-gradient-to-r from-cf-accent via-cf-accent-bright to-emerald-400 h-full rounded-full transition-all duration-300 ease-out shadow-[0_0_12px_rgb(var(--cf-accent)/0.55)]"
         style={{ width: `${percentage}%` }}
       />
     </div>

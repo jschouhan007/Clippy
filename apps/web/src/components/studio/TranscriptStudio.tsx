@@ -275,16 +275,16 @@ export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
   return (
     <div className="space-y-4">
       {/* Toolbar */}
-      <Card className="p-4 space-y-3">
+      <Card className="p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-4 h-4 text-cf-dim absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-cf-dim absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={`Search ${transcript.word_count} words in transcript...`}
-              className="cf-input pl-9 py-1.5 text-xs"
+              className="cf-input pl-10 py-2 rounded-full text-xs"
             />
           </div>
 

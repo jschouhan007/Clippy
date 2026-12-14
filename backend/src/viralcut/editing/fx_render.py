@@ -195,49 +195,16 @@ def _desaturate_filter(cue: FxCue) -> str:
     return f"hue=s=0:enable='between(t\\,{start:.3f}\\,{end:.3f})'"
 
 
+from viralcut.fx.color_grading import COLOR_LOOKS, resolve_color_look_name
+
 #: Visual effect presets applied to the whole clip for one or more grade cues.
-GRADE_EFFECTS: dict[str, str] = {
-    "cinematic": (
-        "eq=contrast=1.12:brightness=0.01:saturation=1.1,"
-        "colorbalance=rs=0.04:gs=0.01:bs=-0.04:rm=0.04:gm=0.01:bm=-0.03"
-    ),
-    "vibrant": "eq=contrast=1.1:saturation=1.35:brightness=0.02",
-    "warm_vintage": (
-        "colorbalance=rs=0.08:gs=0.04:bs=-0.06:rh=0.05:gh=0.02:bh=-0.05,"
-        "eq=saturation=1.05"
-    ),
-    "cool_blue": (
-        "colorbalance=rs=-0.05:gs=0.0:bs=0.1:rh=-0.03:gh=0.0:bh=0.08,"
-        "eq=contrast=1.1:saturation=1.15"
-    ),
-    "noir": "hue=s=0,eq=contrast=1.25:brightness=-0.02",
-    "vignette": "vignette=angle=PI/5",
-    "sharpen": "unsharp=5:5:0.8:5:5:0.0",
-    "neon_punch": (
-        "eq=contrast=1.18:saturation=1.42:brightness=0.01,"
-        "colorbalance=rs=0.05:gs=-0.04:bs=0.10:rh=-0.04:gh=0.02:bh=0.10"
-    ),
-    "teal_orange": (
-        "eq=contrast=1.14:saturation=1.18,"
-        "colorbalance=rs=-0.07:gs=0.02:bs=0.09:rh=0.09:gh=0.02:bh=-0.07"
-    ),
-    "golden_hour": (
-        "eq=contrast=1.08:brightness=0.03:saturation=1.22,"
-        "colorbalance=rs=0.10:gs=0.05:bs=-0.08:rh=0.08:gh=0.04:bh=-0.06"
-    ),
-    "dreamy_soft": "eq=contrast=1.04:brightness=0.03:saturation=1.12,unsharp=3:3:-0.4:3:3:0.0,vignette=angle=PI/6",
-    "high_contrast": "eq=contrast=1.24:saturation=1.12,unsharp=5:5:0.7:5:5:0.0",
-    "kodak_film": (
-        "eq=contrast=1.08:brightness=0.02:saturation=0.92,"
-        "colorbalance=rs=0.06:gs=0.02:bs=-0.04:rm=0.04:gm=0.01:bm=-0.03,"
-        "vignette=angle=PI/5"
-    ),
-}
+GRADE_EFFECTS: dict[str, str] = {k: v for k, v in COLOR_LOOKS.items() if v}
 
 
 def _preset_for_style(name: str, intensity: float) -> str:
     """Return the strongest matching grade preset for a generic ``GRADE`` cue."""
-    return GRADE_EFFECTS.get(name, GRADE_EFFECTS["cinematic"])
+    resolved = resolve_color_look_name(name)
+    return GRADE_EFFECTS.get(resolved, GRADE_EFFECTS["cinematic"])
 
 
 # ---------------------------------------------------------------------------
@@ -323,12 +290,13 @@ def _grade_filters(scene: FxScene) -> list[str]:
     seen: set[str] = set()
     for cue in scene.cues:
         params = cue.params or {}
-        preset = str(params.get("grade") or params.get("look") or "")
+        raw_preset = str(params.get("grade") or params.get("look") or "")
         if cue.kind == FxCueKind.ACCENT and params.get("purpose") == "grade":
-            preset = preset or scene.style.value
+            raw_preset = raw_preset or scene.style.value
+        preset = resolve_color_look_name(raw_preset) if raw_preset else ""
         if preset and preset in GRADE_EFFECTS and preset not in seen:
             seen.add(preset)
-            filters.append(GRADE_EFFECTS[preset])
+            filters.append(f"format=yuv420p,{GRADE_EFFECTS[preset]},format=yuv420p")
     return filters
 
 
@@ -671,6 +639,11 @@ def build_ffmpeg_complex(
     extra_inputs: list[str] = []
     next_input = 1  # 0 is the source video/audio
 
+    post_tail = [f for f in (post_video_filters or ()) if f]
+    _color_markers = ("eq=", "colorbalance=", "colortemperature=", "curves=", "vignette=", "hue=", "unsharp=", "lut3d=")
+    post_spatial = [f for f in post_tail if not any(m in f for m in _color_markers)]
+    post_color = [f for f in post_tail if any(m in f for m in _color_markers)]
+
     compiled_tl = None
     if timeline_plan is not None:
         from viralcut.fx.timeline_compiler import compile_timeline_plan
@@ -681,21 +654,40 @@ def build_ffmpeg_complex(
             width=width,
             height=height,
             cache_dir=cache_dir,
+            suppress_base_color_look=bool(post_color),
         )
 
-    # --- video: base framing (+ post_video_filters for alt layouts), then spatial FX ---
+    # --- video: base framing (+ punch-in spatial), then unified spatial & color FX ---
     spatial_tail: list[str] = []
     spatial_tail.extend(build_video_fx_filters(scene, width, height))
-    spatial_tail.extend(_grade_filters(scene))
-    if compiled_tl is not None:
+
+    # Apply one authoritative color-grade stack (never stack auto profile look + explicit Studio visual_effect):
+    # priority = explicit manual timeline color events > explicit Studio visual_effect > scene grade / auto look
+    has_manual_tl_color = bool(
+        timeline_plan is not None
+        and any(
+            getattr(ev, "enabled", False) and str(getattr(ev, "effect_id", "")).lower().startswith("color_")
+            for ev in (getattr(timeline_plan, "events", None) or ())
+        )
+    )
+    if has_manual_tl_color and compiled_tl and compiled_tl.color_filters:
         spatial_tail.extend(compiled_tl.color_filters)
+    elif post_color:
+        spatial_tail.extend(post_color)
+        if compiled_tl and compiled_tl.color_filters:
+            # Keyframed eq sliders (if any) without re-applying another color look
+            spatial_tail.extend(compiled_tl.color_filters)
+    elif compiled_tl and compiled_tl.color_filters:
+        spatial_tail.extend(compiled_tl.color_filters)
+    else:
+        spatial_tail.extend(_grade_filters(scene))
+
+    if compiled_tl is not None:
         spatial_tail.extend(compiled_tl.spatial_filters)
 
-    post_tail = [f for f in (post_video_filters or ()) if f]
-
-    # When tightening is active, scene.cues were already remapped onto post-tightening time
-    # by RenderStage._resolve_fx_scene, so spatial_tail applies AFTER tightener trim+concat!
-    pre_tighten_tail = post_tail if tighten_ranges else [*post_tail, *spatial_tail]
+    # When tightening is active, scene/timeline filters run cleanly AFTER tightener trim+concat
+    # so whole-clip color grading runs in one single normalized pass instead of splitting across trims.
+    pre_tighten_tail = post_spatial if tighten_ranges else [*post_spatial, *spatial_tail]
     reframe_target = "vpre" if tighten_ranges else "vfx"
     vpre_label = reframe_target
 

@@ -111,18 +111,28 @@ export function computeLivePreviewTransform(
   let vignetteOpacity = 0;
   let hasProgressBar = false;
 
-  // Color preset baseline approximation
+  // Color preset baseline aligned with backend COLOR_LOOKS + VISUAL_EFFECTS
   const lookMap: Record<string, [number, number, number, number]> = {
-    cinematic: [1.01, 1.1, 1.08, 0.12],
+    cinematic: [1.01, 1.1, 1.08, 0.1],
+    cinematic_vignette: [1.0, 1.1, 1.18, 0.25],
     teal_orange: [1.0, 1.12, 1.14, 0.1],
-    vintage: [1.02, 1.04, 0.88, 0.25],
-    noir_bw: [0.98, 1.24, 0.0, 0.35],
+    vintage: [1.02, 1.04, 0.88, 0.22],
+    warm_vintage: [1.02, 1.04, 0.96, 0.16],
+    noir_bw: [0.98, 1.24, 0.0, 0.32],
+    noir: [0.98, 1.24, 0.0, 0.2],
     warm_sunset: [1.03, 1.07, 1.16, 0.1],
     cool_cyber: [1.0, 1.12, 1.18, 0.12],
+    cool_blue: [1.0, 1.1, 1.15, 0.08],
     vibrant: [1.02, 1.09, 1.28, 0.0],
     high_contrast: [1.0, 1.22, 1.1, 0.05],
+    kodak_film: [1.02, 1.08, 0.92, 0.25],
+    dreamy_soft: [1.03, 1.03, 1.1, 0.2],
+    neon_punch: [1.01, 1.16, 1.35, 0.08],
     golden_hour: [1.02, 1.07, 1.18, 0.08],
-    moody_dark: [0.95, 1.16, 0.9, 0.45],
+    moody_dark: [0.95, 1.16, 0.9, 0.42],
+    pastel_clean: [1.04, 0.95, 0.92, 0.0],
+    vignette: [1.0, 1.0, 1.0, 0.3],
+    sharpen: [1.0, 1.08, 1.04, 0.0],
   };
   if (colorLook && lookMap[colorLook]) {
     const [b, c, s, v] = lookMap[colorLook];
@@ -140,13 +150,34 @@ export function computeLivePreviewTransform(
     if (ev.effect_id === "gfx_progress_bar") {
       hasProgressBar = true;
     }
-    if (ev.effect_id.startsWith("color_") && ev.effect_id === "color_custom_eq") {
-      brightness += Number(ev.params.brightness || 0);
-      contrast = Number(ev.params.contrast ?? contrast);
-      saturate = Number(ev.params.saturation ?? saturate);
-      vignetteOpacity = Math.max(vignetteOpacity, Number(ev.params.vignette || 0));
-    }
     if (t < ev.start || t > ev.end) continue;
+
+    if (ev.effect_id.startsWith("color_")) {
+      const lookKey = ev.effect_id.replace("color_", "");
+      const str = Math.max(0.05, Math.min(1.0, Number(ev.intensity ?? 1)));
+      if (lookKey !== "custom_eq" && lookMap[lookKey]) {
+        const [b, c, s, v] = lookMap[lookKey];
+        brightness = 1 + (b - 1) * str;
+        contrast = 1 + (c - 1) * str;
+        saturate = 1 + (s - 1) * str;
+        vignetteOpacity = Math.max(vignetteOpacity, v * str);
+      }
+      if (ev.params) {
+        const pb = Number(ev.params.brightness ?? 0);
+        const pc = Number(ev.params.contrast ?? 1);
+        const ps = Number(ev.params.saturation ?? 1);
+        const pv = Number(ev.params.vignette ?? 0);
+        if (Math.abs(pb) > 0.001) brightness += pb * str;
+        if (ev.effect_id === "color_custom_eq") {
+          contrast = 1 + (pc - 1) * str;
+          saturate = 1 + (ps - 1) * str;
+        } else {
+          if (Math.abs(pc - 1) > 0.001 && Math.abs(pc - 1.06) > 0.001) contrast *= 1 + (pc - 1) * str;
+          if (Math.abs(ps - 1) > 0.001 && Math.abs(ps - 1.08) > 0.001) saturate *= 1 + (ps - 1) * str;
+        }
+        if (pv > 0.01) vignetteOpacity = Math.max(vignetteOpacity, pv * str);
+      }
+    }
 
     if (ev.keyframes?.length) {
       tracks.push(...ev.keyframes);

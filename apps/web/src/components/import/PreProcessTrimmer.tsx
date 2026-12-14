@@ -170,14 +170,16 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
   const widthPct = duration > 0 ? Math.max(1, ((trimEnd - trimStart) / duration) * 100) : 100;
 
   return (
-    <div className="rounded-xl border border-cf-border bg-cf-deep/80 p-4 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="rounded-2xl border border-cf-border bg-cf-deep/85 p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-xs font-semibold text-cf-text">
-            <Scissors className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+            <span className="p-1.5 rounded-lg bg-cf-moss border border-cf-accent/35 text-cf-accent shrink-0">
+              <Scissors className="w-3.5 h-3.5" />
+            </span>
             <span className="truncate">{fileName}</span>
             {subtitle && (
-              <span className="font-mono text-[11px] text-cf-accent shrink-0">
+              <span className="cf-badge-mono text-[10px] bg-cf-panel border-cf-border text-cf-accent shrink-0">
                 {subtitle}
               </span>
             )}
@@ -187,7 +189,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
               </span>
             ) : null}
           </div>
-          <p className="text-[11px] text-cf-muted mt-0.5">
+          <p className="text-[11px] text-cf-muted mt-1">
             Select a specific time range before processing so downloading, transcription &amp; clipping only run on the portion you want.
           </p>
         </div>
@@ -235,7 +237,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
 
       {/* Video / Thumbnail Preview */}
       {videoSrc && !videoFailed ? (
-        <div className="relative bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[280px] flex items-center justify-center">
+        <div className="relative bg-black rounded-2xl overflow-hidden border border-cf-border aspect-video max-h-[290px] flex items-center justify-center shadow-inner">
           <video
             ref={videoRef}
             src={videoSrc}
@@ -259,10 +261,10 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
           />
         </div>
       ) : thumbnailUrl ? (
-        <div className="relative bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[240px] flex items-center justify-center">
+        <div className="relative bg-black rounded-2xl overflow-hidden border border-cf-border aspect-video max-h-[240px] flex items-center justify-center">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={thumbnailUrl} alt={fileName} className="w-full h-full object-cover opacity-85" />
-          <div className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/80 text-white font-mono text-[11px] border border-white/15">
+          <div className="absolute bottom-2.5 right-2.5 px-3 py-1 rounded-full bg-black/80 text-white font-mono text-[11px] border border-white/15">
             Duration: {formatTimecode(duration)}
           </div>
         </div>
@@ -276,13 +278,13 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
               <span>Playhead: {formatTimecode(currentTime)}</span>
               <span>Total: {formatTimecode(duration)}</span>
             </div>
-            <div className="relative h-3 rounded-full bg-cf-panel border border-cf-border overflow-hidden">
+            <div className="relative h-3.5 rounded-full bg-cf-panel border border-cf-border overflow-hidden">
               <div
-                className="absolute top-0 bottom-0 bg-cf-accent/35 border-x-2 border-cf-accent"
+                className="absolute top-0 bottom-0 bg-cf-accent/35 border-x-2 border-cf-accent transition-all duration-100"
                 style={{ left: `${startPct}%`, width: `${widthPct}%` }}
               />
               <div
-                className="absolute top-0 bottom-0 w-0.5 bg-white/85"
+                className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_6px_rgba(255,255,255,0.9)]"
                 style={{ left: `${(currentTime / duration) * 100}%` }}
               />
             </div>
@@ -290,7 +292,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
 
           {/* Start / End Sliders + Exact Time Inputs */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="p-3 rounded-lg bg-cf-panel border border-cf-border space-y-2">
+            <div className="p-3.5 rounded-2xl bg-cf-panel border border-cf-border space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[11px] font-mono uppercase font-semibold text-cf-muted">
                   Start Time (In)
@@ -299,7 +301,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
                   <button
                     type="button"
                     onClick={() => updateStart(currentTime)}
-                    className="px-2 py-0.5 rounded text-[10px] font-mono bg-cf-raised border border-cf-border text-cf-accent hover:border-cf-accent/60"
+                    className="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-cf-raised border border-cf-border text-cf-accent hover:border-cf-accent/60 transition-colors"
                   >
                     Use Playhead
                   </button>
@@ -320,7 +322,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
                       }
                     }}
                     aria-label="Trim start timecode"
-                    className="w-20 px-2 py-0.5 rounded bg-cf-deep border border-cf-border font-mono text-xs text-cf-text text-center"
+                    className="w-20 px-2 py-0.5 rounded-lg bg-cf-deep border border-cf-border font-mono text-xs text-cf-text text-center"
                   />
                 </div>
               </div>
@@ -340,7 +342,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
               />
             </div>
 
-            <div className="p-3 rounded-lg bg-cf-panel border border-cf-border space-y-2">
+            <div className="p-3.5 rounded-2xl bg-cf-panel border border-cf-border space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[11px] font-mono uppercase font-semibold text-cf-muted">
                   End Time (Out)
@@ -349,7 +351,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
                   <button
                     type="button"
                     onClick={() => updateEnd(currentTime)}
-                    className="px-2 py-0.5 rounded text-[10px] font-mono bg-cf-raised border border-cf-border text-cf-accent hover:border-cf-accent/60"
+                    className="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-cf-raised border border-cf-border text-cf-accent hover:border-cf-accent/60 transition-colors"
                   >
                     Use Playhead
                   </button>
@@ -370,7 +372,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
                       }
                     }}
                     aria-label="Trim end timecode"
-                    className="w-20 px-2 py-0.5 rounded bg-cf-deep border border-cf-border font-mono text-xs text-cf-text text-center"
+                    className="w-20 px-2 py-0.5 rounded-lg bg-cf-deep border border-cf-border font-mono text-xs text-cf-text text-center"
                   />
                 </div>
               </div>
@@ -393,9 +395,9 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
 
           {/* Selection Status Summary */}
           <div
-            className={`px-3.5 py-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+            className={`px-4 py-3 rounded-2xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
               isTrimmed
-                ? "bg-cf-moss/65 border-cf-accent/40 text-cf-text"
+                ? "bg-cf-moss/70 border-cf-accent/40 text-cf-text"
                 : "bg-cf-panel border-cf-border text-cf-muted"
             }`}
           >
@@ -423,7 +425,7 @@ export const PreProcessTrimmer: React.FC<PreProcessTrimmerProps> = ({
               </span>
             </div>
             {isTrimmed && savedPct > 0 && (
-              <span className="font-mono text-[11px] font-semibold text-cf-accent">
+              <span className="cf-badge-mono text-[11px] bg-cf-panel border-cf-accent/35 font-semibold text-cf-accent">
                 ~{savedPct}% less video to process
               </span>
             )}

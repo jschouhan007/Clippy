@@ -96,16 +96,16 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     <StudioContext.Provider value={contextValue}>
       {children}
 
-      {/* Floating Toast Stack */}
-      <div className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
+      {/* Floating Toast Stack (top-right below header so it never overlaps ScrollControls) */}
+      <div className="fixed top-20 right-5 z-[110] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0">
         {toasts.map((item) => (
           <div
             key={item.id}
-            className={`pointer-events-auto flex items-start gap-2.5 p-3.5 rounded-xl border shadow-2xl backdrop-blur-md text-xs font-medium transition-colors ${
+            className={`cf-animate-enter pointer-events-auto flex items-start gap-2.5 p-3.5 rounded-2xl border shadow-[0_16px_40px_-12px_rgba(0,0,0,0.65)] backdrop-blur-xl text-xs font-medium transition-all ${
               item.type === "success"
-                ? "bg-cf-moss/95 border-cf-accent/40 text-cf-text"
+                ? "bg-cf-moss/95 border-cf-accent/45 text-cf-text"
                 : item.type === "error"
-                ? "bg-cf-panel/95 border-cf-error/45 text-cf-text"
+                ? "bg-cf-panel/95 border-cf-error/50 text-cf-text"
                 : "bg-cf-panel/95 border-cf-border text-cf-text"
             }`}
           >

@@ -10,32 +10,89 @@ from viralcut.fx.keyframes import KeyframeTrack, compile_ffmpeg_expr
 
 __all__ = [
     "COLOR_LOOKS",
+    "COLOR_LOOK_ALIASES",
     "build_color_grade_filters",
+    "resolve_color_look_name",
 ]
 
-#: Curated FFmpeg color presets designed to preserve natural skin tones.
+#: Aliases unifying Studio 1 (`VISUAL_EFFECTS`), `GRADE_EFFECTS`, and `COLOR_LOOKS`.
+COLOR_LOOK_ALIASES: dict[str, str] = {
+    "noir": "noir_bw",
+    "bw": "noir_bw",
+    "warm_vintage": "vintage",
+    "cool_blue": "cool_cyber",
+    "cinematic_vignette": "kodak_film",
+}
+
+#: Curated FFmpeg color presets designed to preserve natural skin tones and TV/PC luma range.
+#: YUV filters (`eq`, `hue`, `unsharp`, `vignette`) and planar-RGB filters (`colorbalance`,
+#: `colortemperature`, `curves`) are ordered cleanly to minimize redundant swscale conversions.
 COLOR_LOOKS: dict[str, str] = {
     "none": "",
     "cinematic": "eq=contrast=1.10:brightness=0.01:saturation=1.08,colorbalance=rs=0.04:gs=0.01:bs=-0.04:rh=0.03:gh=0.01:bh=-0.03",
     "teal_orange": "eq=contrast=1.12:saturation=1.14,colorbalance=rs=-0.06:gs=0.02:bs=0.08:rh=0.07:gh=0.02:bh=-0.06",
     "vintage": "eq=contrast=1.04:brightness=0.02:saturation=0.88,colorbalance=rs=0.08:gs=0.04:bs=-0.06:rh=0.05:gh=0.02:bh=-0.05",
     "noir_bw": "hue=s=0,eq=contrast=1.24:brightness=-0.02,vignette=angle=PI/5",
-    "warm_sunset": "colortemperature=temperature=7800:mix=0.45,eq=contrast=1.07:saturation=1.16",
-    "cool_cyber": "colortemperature=temperature=5200:mix=0.45,eq=contrast=1.12:saturation=1.18,colorbalance=rs=-0.04:bs=0.08",
+    "warm_sunset": "eq=contrast=1.07:saturation=1.16,colortemperature=temperature=7800:mix=0.45",
+    "cool_cyber": "eq=contrast=1.12:saturation=1.18,colortemperature=temperature=5200:mix=0.45,colorbalance=rs=-0.04:bs=0.08",
     "vibrant": "eq=contrast=1.09:saturation=1.28:brightness=0.02",
     "high_contrast": "eq=contrast=1.22:saturation=1.10,unsharp=5:5:0.65:5:5:0.0",
-    "kodak_film": "eq=contrast=1.08:brightness=0.02:saturation=0.92,colorbalance=rs=0.06:gs=0.02:bs=-0.04,vignette=angle=PI/5",
+    "kodak_film": "eq=contrast=1.08:brightness=0.02:saturation=0.92,vignette=angle=PI/5,colorbalance=rs=0.06:gs=0.02:bs=-0.04",
     "dreamy_soft": "eq=contrast=1.03:brightness=0.03:saturation=1.10,unsharp=3:3:-0.35:3:3:0.0,vignette=angle=PI/6",
     "neon_punch": "eq=contrast=1.16:saturation=1.35:brightness=0.01,colorbalance=rs=0.04:gs=-0.03:bs=0.08:rh=-0.03:gh=0.02:bh=0.08",
     "golden_hour": "eq=contrast=1.07:brightness=0.02:saturation=1.18,colorbalance=rs=0.09:gs=0.04:bs=-0.07",
     "moody_dark": "eq=contrast=1.16:brightness=-0.05:saturation=0.90,vignette=angle=PI/4.5",
     "pastel_clean": "eq=contrast=0.95:brightness=0.04:saturation=0.92,curves=all='0/0.04 0.5/0.54 1/0.96'",
+    "cinematic_vignette": "eq=contrast=1.10:saturation=1.18,unsharp=3:3:0.45:3:3:0.0,vignette=angle=PI/5",
+    "vignette": "vignette=angle=PI/5",
+    "sharpen": "unsharp=5:5:0.8:5:5:0.0",
+    "noir": "hue=s=0,eq=contrast=1.24:brightness=-0.02",
+    "warm_vintage": "eq=saturation=1.05,colorbalance=rs=0.08:gs=0.04:bs=-0.06:rh=0.05:gh=0.02:bh=-0.05",
+    "cool_blue": "eq=contrast=1.10:saturation=1.15,colorbalance=rs=-0.05:gs=0.0:bs=0.10:rh=-0.03:gh=0.0:bh=0.08",
 }
+
+
+def resolve_color_look_name(look: str | None) -> str:
+    """Resolve an external look/visual-effect slug into a canonical :data:`COLOR_LOOKS` key."""
+    raw = (look or "none").strip().lower()
+    if raw in COLOR_LOOKS:
+        return raw
+    return COLOR_LOOK_ALIASES.get(raw, "none")
+
+
+def _append_enable(filter_chain: str, enable_clause: str) -> str:
+    """Attach an FFmpeg timeline ``:enable=...`` expression to every filter atom in ``filter_chain``."""
+    if not enable_clause or not filter_chain:
+        return filter_chain
+    atoms: list[str] = []
+    # Split safely on top-level commas outside single-quoted filter args
+    buf: list[str] = []
+    in_quotes = False
+    for ch in filter_chain:
+        if ch == "'":
+            in_quotes = not in_quotes
+        if ch == "," and not in_quotes:
+            atoms.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    if buf:
+        atoms.append("".join(buf).strip())
+    gated: list[str] = []
+    for atom in atoms:
+        if not atom or atom.startswith("format="):
+            continue
+        if "enable=" in atom:
+            gated.append(atom)
+        else:
+            gated.append(f"{atom}:{enable_clause}")
+    return ",".join(gated)
 
 
 def build_color_grade_filters(
     *,
     look: str | None = None,
+    intensity: float = 1.0,
     brightness: float = 0.0,
     contrast: float = 1.0,
     saturation: float = 1.0,
@@ -48,27 +105,36 @@ def build_color_grade_filters(
     vignette_strength: float = 0.0,
     lut_path: str | Path | None = None,
     keyframe_tracks: list[KeyframeTrack] | None = None,
+    start: float | None = None,
+    end: float | None = None,
+    normalize_pix_fmt: bool = True,
 ) -> list[str]:
-    """Compile parameterized + keyframed color adjustments into FFmpeg filters."""
-    filters: list[str] = []
+    """Compile parameterized + keyframed color adjustments into stable FFmpeg filters."""
+    raw_filters: list[str] = []
+    strength = max(0.05, min(1.0, float(intensity)))
+    enable_clause = ""
+    if start is not None and end is not None and float(end) > float(start):
+        enable_clause = f"enable='between(t\\,{max(0.0, float(start)):.3f}\\,{float(end):.3f})'"
 
-    look_key = (look or "none").strip().lower()
+    look_key = resolve_color_look_name(look)
     if look_key in COLOR_LOOKS and COLOR_LOOKS[look_key]:
-        filters.append(COLOR_LOOKS[look_key])
+        look_chain = COLOR_LOOKS[look_key]
+        raw_filters.append(_append_enable(look_chain, enable_clause) if enable_clause else look_chain)
 
     # Optional .cube / .3dl LUT file when present on disk
     if lut_path:
         lp = Path(lut_path)
         if lp.is_file() and lp.suffix.lower() in (".cube", ".3dl"):
-            filters.append(f"lut3d=file={escape_ffmpeg_filter_path(lp)}")
+            lut_f = f"lut3d=file={escape_ffmpeg_filter_path(lp)}"
+            raw_filters.append(f"{lut_f}:{enable_clause}" if enable_clause else lut_f)
 
     track_by_prop: dict[str, KeyframeTrack] = {
         t.property: t for t in (keyframe_tracks or ()) if t.enabled and t.keyframes
     }
 
-    eff_bright = max(-0.5, min(0.5, float(brightness) + float(exposure) * 0.25))
-    eff_contrast = max(0.5, min(2.0, float(contrast)))
-    eff_sat = max(0.0, min(2.5, float(saturation)))
+    eff_bright = max(-0.5, min(0.5, (float(brightness) + float(exposure) * 0.25) * strength))
+    eff_contrast = max(0.5, min(2.0, 1.0 + (float(contrast) - 1.0) * strength))
+    eff_sat = max(0.0, min(2.5, 1.0 + (float(saturation) - 1.0) * strength))
 
     eq_parts: list[str] = []
     if "brightness" in track_by_prop:
@@ -90,27 +156,39 @@ def build_color_grade_filters(
         eq_str = "eq=" + ":".join(eq_parts)
         if any(k in track_by_prop for k in ("brightness", "contrast", "saturation")):
             eq_str += ":eval=frame"
-        filters.append(eq_str)
+        elif enable_clause:
+            eq_str += f":{enable_clause}"
+        raw_filters.append(eq_str)
 
     temp = max(2000.0, min(14000.0, float(temperature)))
     if abs(temp - 6500.0) > 120.0:
-        filters.append(f"colortemperature=temperature={temp:.0f}:mix=0.6")
+        f_temp = f"colortemperature=temperature={temp:.0f}:mix={0.6 * strength:.2f}"
+        raw_filters.append(f"{f_temp}:{enable_clause}" if enable_clause else f_temp)
 
     if abs(tint) > 0.01:
-        t_val = max(-0.3, min(0.3, float(tint)))
-        filters.append(f"colorbalance=gm={t_val:.3f}:rm={-t_val*0.5:.3f}:bm={t_val*0.3:.3f}")
+        t_val = max(-0.3, min(0.3, float(tint) * strength))
+        f_tint = f"colorbalance=gm={t_val:.3f}:rm={-t_val*0.5:.3f}:bm={t_val*0.3:.3f}"
+        raw_filters.append(f"{f_tint}:{enable_clause}" if enable_clause else f_tint)
 
     if abs(highlights) > 0.02 or abs(shadows) > 0.02:
-        sh_y = max(0.05, min(0.45, 0.25 + float(shadows) * 0.12))
-        hi_y = max(0.55, min(0.95, 0.75 + float(highlights) * 0.12))
-        filters.append(f"curves=all='0/0 0.25/{sh_y:.3f} 0.75/{hi_y:.3f} 1/1'")
+        sh_y = max(0.05, min(0.45, 0.25 + float(shadows) * 0.12 * strength))
+        hi_y = max(0.55, min(0.95, 0.75 + float(highlights) * 0.12 * strength))
+        f_curv = f"curves=all='0/0 0.25/{sh_y:.3f} 0.75/{hi_y:.3f} 1/1'"
+        raw_filters.append(f"{f_curv}:{enable_clause}" if enable_clause else f_curv)
 
     if abs(hue_deg) > 1.0:
-        filters.append(f"hue=h={float(hue_deg):.2f}")
+        f_hue = f"hue=h={float(hue_deg) * strength:.2f}"
+        raw_filters.append(f"{f_hue}:{enable_clause}" if enable_clause else f_hue)
 
     if vignette_strength > 0.01:
-        vig = max(0.05, min(1.0, float(vignette_strength)))
-        angle = 1.5708 / (1.0 + vig * 2.8)  # tighter angle = stronger vignette
-        filters.append(f"vignette=angle={angle:.4f}")
+        vig = max(0.05, min(1.0, float(vignette_strength) * strength))
+        angle = 1.5708 / (1.0 + vig * 2.8)
+        f_vig = f"vignette=angle={angle:.4f}"
+        raw_filters.append(f"{f_vig}:{enable_clause}" if enable_clause else f_vig)
 
-    return filters
+    if not raw_filters or not normalize_pix_fmt:
+        return raw_filters
+
+    # Lock D3D11VA (`nv12`) / full-range (`yuvj420p`) inputs into deterministic TV-range `yuv420p`
+    # before color grading and restore `yuv420p` once cleanly afterward (no range drift / flickering).
+    return ["format=yuv420p", *raw_filters, "format=yuv420p"]

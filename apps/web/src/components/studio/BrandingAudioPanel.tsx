@@ -186,15 +186,15 @@ export const BrandingAudioPanel: React.FC<BrandingAudioPanelProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {/* None Option */}
             <button
               type="button"
               onClick={() => setBranding((b) => ({ ...b, music_track: null }))}
-              className={`w-full text-left p-3 rounded-lg border transition-colors flex items-center justify-between ${
+              className={`w-full text-left p-3.5 rounded-2xl border transition-all flex items-center justify-between ${
                 !branding.music_track
-                  ? "border-cf-accent/55 bg-cf-moss/65"
-                  : "border-cf-border bg-cf-deep/50 hover:bg-cf-raised/40"
+                  ? "border-cf-accent/55 bg-cf-moss/65 shadow-sm"
+                  : "border-cf-border bg-cf-deep/60 hover:bg-cf-raised/40"
               }`}
             >
               <div>
@@ -215,10 +215,10 @@ export const BrandingAudioPanel: React.FC<BrandingAudioPanelProps> = ({
               return (
                 <div
                   key={track.id}
-                  className={`p-3 rounded-lg border transition-colors flex items-center justify-between gap-3 ${
+                  className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
                     selected
-                      ? "border-cf-accent/55 bg-cf-moss/65"
-                      : "border-cf-border bg-cf-deep/50 hover:bg-cf-raised/40"
+                      ? "border-cf-accent/55 bg-cf-moss/65 shadow-sm"
+                      : "border-cf-border bg-cf-deep/60 hover:bg-cf-raised/40"
                   }`}
                 >
                   <button

@@ -11,6 +11,7 @@ import {
   Link2,
   Search,
   Zap,
+  CheckCircle2,
 } from "lucide-react";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -90,13 +91,11 @@ export default function NewProjectPage() {
     try {
       const info = await api.probeVideoUrl(clean);
       setProbedInfo(info);
-      setMaxHeightCap(null); // always default to highest quality available
+      setMaxHeightCap(null);
       if (!projectName.trim() && info.title) {
         setProjectName(info.title);
       }
-      toast.success(
-        `Ready to trim & download (${info.best_quality_label})`
-      );
+      toast.success(`Ready to trim & download (${info.best_quality_label})`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not inspect video URL");
     } finally {
@@ -139,7 +138,6 @@ export default function NewProjectPage() {
         });
         setActiveCreatedAt(proj.created_at || null);
 
-        // Poll download + optional trim right here until ready before opening Studio
         while (true) {
           await new Promise((r) => setTimeout(r, 1200));
           const latest = await api.getProject(proj.id);
@@ -252,55 +250,67 @@ export default function NewProjectPage() {
     sourceMode === "file" ? Boolean(file) : Boolean(probedInfo);
 
   return (
-    <div className="max-w-3xl mx-auto py-3 space-y-6">
+    <div className="max-w-4xl mx-auto py-2 space-y-6 cf-animate-enter">
       <Link
         href="/"
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-cf-muted hover:text-cf-text transition-colors"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cf-panel border border-cf-border text-xs font-medium text-cf-muted hover:text-cf-text hover:border-cf-accent/40 transition-all"
       >
         <ArrowLeft className="w-3.5 h-3.5" /> Back to Studio
       </Link>
 
-      <div className="space-y-1.5">
-        <h1 className="text-2xl sm:text-[26px] font-bold tracking-[-0.025em] text-cf-text">
-          Import &amp; Trim Video
-        </h1>
-        <p className="text-sm text-cf-muted">
-          Load a local file or paste a YouTube link at highest quality — pre-trim to the exact range you want before entering Creator Studio.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cf-moss border border-cf-accent/35 text-[10px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
+            <Scissors className="w-3 h-3" />
+            Zero-Loss Ingest Pipeline
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text">
+            Import &amp; Pre-Trim Video
+          </h1>
+          <p className="text-sm text-cf-muted max-w-2xl">
+            Load a local file or paste a YouTube link at highest quality — optionally select a narrower time window before transcription and clipping run.
+          </p>
+        </div>
       </div>
 
-      {/* Workflow Strip */}
-      <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+      {/* Interactive Stepper */}
+      <div className="grid grid-cols-3 gap-2.5 text-xs font-mono">
         {[
-          { step: "01", text: sourceMode === "url" ? "Fetch YouTube link" : "Choose local video", active: true },
-          { step: "02", text: "Trim range (optional)", active: hasReadySource },
-          { step: "03", text: "GPU Clip Studio", active: false },
+          { step: "01", text: sourceMode === "url" ? "Fetch YouTube Link" : "Choose Local File", active: true, done: hasReadySource },
+          { step: "02", text: "Pre-Trim Range", active: hasReadySource, done: Boolean(trimRange?.isTrimmed) },
+          { step: "03", text: "Open Creator Studio", active: submitting, done: false },
         ].map((item) => (
           <div
             key={item.step}
-            className={`px-3 py-2 rounded-lg border flex items-center gap-2 ${
-              item.active
-                ? "bg-cf-moss/60 border-cf-accent/25 text-cf-text"
-                : "bg-cf-panel border-cf-border text-cf-dim"
+            className={`px-3.5 py-2.5 rounded-2xl border flex items-center gap-2 transition-all ${
+              item.done
+                ? "bg-cf-moss/75 border-cf-accent/45 text-cf-text"
+                : item.active
+                ? "bg-cf-panel border-cf-accent/30 text-cf-text shadow-sm"
+                : "bg-cf-panel/60 border-cf-border text-cf-dim"
             }`}
           >
-            <span className="font-bold text-cf-accent">{item.step}</span>
+            {item.done ? (
+              <CheckCircle2 className="w-4 h-4 text-cf-accent shrink-0" />
+            ) : (
+              <span className="font-bold text-cf-accent">{item.step}</span>
+            )}
             <span className="truncate">{item.text}</span>
           </div>
         ))}
       </div>
 
-      <Card className="p-5 sm:p-6 space-y-5">
-        {/* Source Type Switcher */}
-        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-cf-deep border border-cf-border">
+      <Card className="p-5 sm:p-7 space-y-6">
+        {/* Source Type Segmented Switcher */}
+        <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-cf-deep border border-cf-border">
           <button
             type="button"
             disabled={submitting}
             onClick={() => handleModeSwitch("file")}
-            className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs sm:text-sm font-medium border transition-colors ${
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-medium transition-all ${
               sourceMode === "file"
-                ? "bg-cf-raised text-cf-accent border-cf-accent/35 font-semibold"
-                : "border-transparent text-cf-muted hover:text-cf-text"
+                ? "bg-cf-raised text-cf-accent border border-cf-accent/40 font-semibold shadow-sm"
+                : "border border-transparent text-cf-muted hover:text-cf-text"
             }`}
           >
             <UploadCloud className="w-4 h-4" />
@@ -310,10 +320,10 @@ export default function NewProjectPage() {
             type="button"
             disabled={submitting}
             onClick={() => handleModeSwitch("url")}
-            className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs sm:text-sm font-medium border transition-colors ${
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-medium transition-all ${
               sourceMode === "url"
-                ? "bg-cf-raised text-cf-accent border-cf-accent/35 font-semibold"
-                : "border-transparent text-cf-muted hover:text-cf-text"
+                ? "bg-cf-raised text-cf-accent border border-cf-accent/40 font-semibold shadow-sm"
+                : "border border-transparent text-cf-muted hover:text-cf-text"
             }`}
           >
             <Link2 className="w-4 h-4" />
@@ -330,7 +340,7 @@ export default function NewProjectPage() {
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
               disabled={submitting}
-              className="cf-input py-2.5"
+              className="cf-input"
             />
           </div>
 
@@ -339,26 +349,32 @@ export default function NewProjectPage() {
               <div>
                 <label className="cf-label">Local Video File</label>
                 <label
-                  className={`flex flex-col items-center justify-center w-full border-2 border-dashed rounded-xl cursor-pointer transition-colors p-5 text-center ${
+                  className={`flex flex-col items-center justify-center w-full border-2 border-dashed rounded-2xl cursor-pointer transition-all p-6 text-center ${
                     file
-                      ? "border-cf-accent/60 bg-cf-moss/40 py-3.5"
-                      : "h-40 border-cf-border hover:border-cf-accent/60 bg-cf-deep"
+                      ? "border-cf-accent/60 bg-cf-moss/40 py-4"
+                      : "h-44 border-cf-border hover:border-cf-accent/60 hover:bg-cf-moss/20 bg-cf-deep/80"
                   }`}
                 >
                   {file ? (
-                    <div className="flex items-center gap-3 text-xs">
-                      <UploadCloud className="w-5 h-5 text-cf-accent shrink-0" />
+                    <div className="flex flex-wrap items-center justify-center gap-3 text-xs">
+                      <div className="p-2 rounded-xl bg-cf-moss text-cf-accent border border-cf-accent/35">
+                        <UploadCloud className="w-5 h-5" />
+                      </div>
                       <span className="font-semibold text-cf-text">{file.name}</span>
-                      <span className="text-cf-accent underline">Choose a different file</span>
+                      <span className="px-2.5 py-1 rounded-full bg-cf-raised border border-cf-border text-cf-accent text-[11px] font-medium">
+                        Change file
+                      </span>
                     </div>
                   ) : (
-                    <div className="space-y-2">
-                      <UploadCloud className="w-9 h-9 text-cf-dim mx-auto" />
-                      <div className="text-sm font-medium text-cf-text">
-                        Click or drop a local MP4, MOV, MKV, WebM, or AVI file
+                    <div className="space-y-2.5">
+                      <div className="w-12 h-12 rounded-2xl bg-cf-raised border border-cf-border flex items-center justify-center mx-auto text-cf-accent">
+                        <UploadCloud className="w-6 h-6" />
+                      </div>
+                      <div className="text-sm font-semibold text-cf-text">
+                        Click or drop an MP4, MOV, MKV, WebM, or AVI file
                       </div>
                       <div className="text-xs font-mono text-cf-dim">
-                        Preview &amp; trim before processing · Original file untouched
+                        Instant preview &amp; non-destructive range trim · Original untouched
                       </div>
                     </div>
                   )}
@@ -385,7 +401,7 @@ export default function NewProjectPage() {
             <div className="space-y-4">
               <div>
                 <label className="cf-label">YouTube or Video URL</label>
-                <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex flex-col sm:flex-row gap-2.5">
                   <input
                     type="url"
                     placeholder="https://www.youtube.com/watch?v=... or youtu.be/..."
@@ -398,7 +414,7 @@ export default function NewProjectPage() {
                       }
                     }}
                     disabled={submitting || probingUrl}
-                    className="cf-input py-2.5 flex-1"
+                    className="cf-input flex-1"
                   />
                   <Button
                     type="button"
@@ -410,22 +426,23 @@ export default function NewProjectPage() {
                     {probingUrl ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <Search className="w-4 h-4" />
+                      <Search className="w-4 h-4 text-cf-accent" />
                     )}
                     {probingUrl ? "Checking Video..." : "Load Video & Trim Range"}
                   </Button>
                 </div>
                 <p className="text-[11px] text-cf-dim mt-1.5 font-mono">
-                  Downloads via local yt-dlp + FFmpeg in the highest resolution available (up to 4K/2160p).
+                  Section-only download via local yt-dlp + FFmpeg in highest resolution (up to 4K/2160p).
                 </p>
               </div>
 
               {probedInfo && (
                 <div className="space-y-4">
-                  {/* Highest Quality Selector Bar */}
-                  <div className="p-3.5 rounded-xl bg-cf-panel border border-cf-border flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-xs">
-                      <Zap className="w-4 h-4 text-cf-accent shrink-0" />
+                  <div className="p-4 rounded-2xl bg-cf-deep/90 border border-cf-border flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-xs">
+                      <span className="p-2 rounded-xl bg-cf-moss border border-cf-accent/35 text-cf-accent shrink-0">
+                        <Zap className="w-4 h-4" />
+                      </span>
                       <div>
                         <div className="font-semibold text-cf-text">
                           Highest Detected: <span className="font-mono text-cf-accent">{probedInfo.best_quality_label}</span>
@@ -451,7 +468,7 @@ export default function NewProjectPage() {
                           )
                         }
                         disabled={submitting}
-                        className="cf-select py-1 px-2.5 text-xs font-mono"
+                        className="cf-select py-1.5 px-3 text-xs font-mono"
                       >
                         <option value="highest">
                           Highest Available ({probedInfo.best_quality_label})
@@ -467,7 +484,6 @@ export default function NewProjectPage() {
                     </div>
                   </div>
 
-                  {/* Interactive Pre-Download Trimmer */}
                   <PreProcessTrimmer
                     videoSrc={probedInfo.preview_url || null}
                     fileName={probedInfo.title}
@@ -482,12 +498,12 @@ export default function NewProjectPage() {
           )}
 
           {submitting && uploadProgress !== null && (
-            <div className="p-3.5 rounded-xl bg-cf-moss/65 border border-cf-accent/30 space-y-2">
+            <div className="p-4 rounded-2xl bg-cf-moss/65 border border-cf-accent/35 space-y-2.5">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-cf-text truncate">
                   {uploadStage || "Importing source video..."}
                 </span>
-                <span className="font-mono tabular-nums font-semibold text-cf-accent shrink-0">
+                <span className="font-mono tabular-nums font-bold text-cf-accent shrink-0">
                   {Math.round(uploadProgress)}%
                 </span>
               </div>
@@ -501,7 +517,7 @@ export default function NewProjectPage() {
             </div>
           )}
 
-          <div className="flex justify-end pt-2 border-t border-cf-border">
+          <div className="flex justify-end pt-3 border-t border-cf-border">
             {sourceMode === "url" ? (
               <Button
                 type="submit"

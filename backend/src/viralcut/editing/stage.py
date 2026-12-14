@@ -920,7 +920,10 @@ class RenderStage(PipelineStage):
 
             resolved_media = self._resolve_media(ctx, cache)
             has_audio = resolved_media.has_audio if resolved_media is not None else True
-            tl_plan = self._resolve_timeline_plan(ctx, cache, instruction, keep_ranges=keep_ranges)
+            resolved_ve = getattr(instruction, "visual_effect", "none") or render_config.visual_effect
+            tl_plan = self._resolve_timeline_plan(
+                ctx, cache, instruction, keep_ranges=keep_ranges, visual_effect=resolved_ve
+            )
             request = ClipRenderRequest(
                 clip_id=instruction.clip_id,
                 index=index,
@@ -934,7 +937,7 @@ class RenderStage(PipelineStage):
                 output_path=video_path,
                 thumbnail_path=thumbnail_path,
                 has_audio=has_audio,
-                visual_effect=getattr(instruction, "visual_effect", "none") or render_config.visual_effect,
+                visual_effect=resolved_ve,
                 fx_scene=fx_scene,
                 select_expression=select_expression,
                 keep_ranges=keep_ranges,
@@ -1016,6 +1019,7 @@ class RenderStage(PipelineStage):
         instruction: Any,
         *,
         keep_ranges: list[tuple[float, float]] | None = None,
+        visual_effect: str = "none",
     ) -> Any | None:
         """Resolve an explicit saved :class:`ClipTimelinePlan` or run the AI Director."""
         from viralcut.fx.ai_director import ClipTimelinePlan, ai_direct_clip
@@ -1051,7 +1055,7 @@ class RenderStage(PipelineStage):
             except Exception:
                 audio_analysis = None
 
-        return ai_direct_clip(
+        plan = ai_direct_clip(
             clip_id=instruction.clip_id,
             clip_start=in_pt,
             clip_end=out_pt,
@@ -1060,6 +1064,11 @@ class RenderStage(PipelineStage):
             audio_analysis=audio_analysis,
             profile_override=self._profile_id,
         )
+        eff_ve = (visual_effect or "none").strip().lower()
+        explicit_profile = bool(self._profile_id and self._profile_id.strip().lower() != "auto")
+        if eff_ve != "none" or (self._edit_style(ctx) == EditStyle.CLEAN and not explicit_profile):
+            plan = plan.model_copy(update={"color_look": "none"})
+        return plan
 
     def _render_one(
         self,
@@ -1085,7 +1094,10 @@ class RenderStage(PipelineStage):
         framing_mode = getattr(instruction, "framing_mode", "single_speaker")
         shot_plans = getattr(instruction, "shot_plans", None)
         cache = self._cache_for(ctx)
-        tl_plan = self._resolve_timeline_plan(ctx, cache, instruction, keep_ranges=keep_ranges)
+        resolved_ve = getattr(instruction, "visual_effect", "none") or render_config.visual_effect
+        tl_plan = self._resolve_timeline_plan(
+            ctx, cache, instruction, keep_ranges=keep_ranges, visual_effect=resolved_ve
+        )
 
         request = ClipRenderRequest(
             clip_id=instruction.clip_id,
@@ -1100,7 +1112,7 @@ class RenderStage(PipelineStage):
             output_path=video_path,
             thumbnail_path=thumbnail_path,
             has_audio=has_audio,
-            visual_effect=getattr(instruction, "visual_effect", "none") or render_config.visual_effect,
+            visual_effect=resolved_ve,
             fx_scene=fx_scene,
             select_expression=select_expression,
             keep_ranges=keep_ranges,

@@ -232,7 +232,7 @@ def build_audio_reactive_filter_chains(
             ]
         peak = round(0.32 * s, 3)
         return [
-            f"[{in_video}]eq=brightness='if(({en_expr})\\,{peak}\\,0)'[{out_video}]"
+            f"[{in_video}]eq=brightness='if(({en_expr})\\,{peak}\\,0)':eval=frame[{out_video}]"
         ]
 
     if eid in ("aud_waveform_bar", "aud_spectrum_viz") and in_audio:

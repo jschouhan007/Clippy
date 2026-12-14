@@ -57,11 +57,11 @@ export default function PresetsPage() {
   const entries = Object.values(presets);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-cf-border">
+    <div className="space-y-6 cf-animate-enter">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-cf-border/80">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-[-0.025em] text-cf-text flex items-center gap-2.5">
-            <span className="p-2 rounded-lg bg-cf-raised border border-cf-border text-cf-accent">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text flex items-center gap-3">
+            <span className="p-2.5 rounded-2xl bg-cf-moss border border-cf-accent/35 text-cf-accent">
               <Palette className="w-5 h-5" />
             </span>
             Creator Style Presets
@@ -71,7 +71,7 @@ export default function PresetsPage() {
           </p>
         </div>
 
-        <Button onClick={() => setShowModal(true)} className="self-start">
+        <Button onClick={() => setShowModal(true)} size="lg" className="self-start">
           <Plus className="w-4 h-4" />
           New / Import Preset
         </Button>
@@ -106,7 +106,7 @@ export default function PresetsPage() {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 text-xs bg-cf-deep p-3 rounded-lg border border-cf-border">
+                <div className="grid grid-cols-2 gap-2.5 text-xs bg-cf-deep/90 p-3.5 rounded-2xl border border-cf-border">
                   <div>
                     <span className="text-[10px] font-mono uppercase tracking-wider text-cf-dim block">
                       Platform

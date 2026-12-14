@@ -22,19 +22,19 @@ export const ViralityBreakdown: React.FC<ViralityBreakdownProps> = ({ scores }) 
   if (!present.length) return null;
 
   return (
-    <div className="grid grid-cols-3 gap-x-3 gap-y-1.5 pt-1">
+    <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3.5 gap-y-2 pt-1.5">
       {present.map((m) => {
         const val = Math.max(0, Math.min(1, scores[m.key] || 0));
         const pct = Math.round(val * 100);
         return (
-          <div key={m.key} className="space-y-0.5">
+          <div key={m.key} className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-cf-dim">
-              <span>{m.label}</span>
-              <span className="font-mono tabular-nums text-cf-muted">{pct}%</span>
+              <span className="font-medium">{m.label}</span>
+              <span className="font-mono tabular-nums text-cf-muted font-semibold">{pct}%</span>
             </div>
-            <div className="h-1 rounded-full bg-cf-deep border border-cf-border/50 overflow-hidden">
+            <div className="h-1.5 rounded-full bg-cf-deep border border-cf-border/60 overflow-hidden">
               <div
-                className={`h-full rounded-full ${m.color}`}
+                className={`h-full rounded-full ${m.color} transition-all duration-300`}
                 style={{ width: `${pct}%` }}
               />
             </div>

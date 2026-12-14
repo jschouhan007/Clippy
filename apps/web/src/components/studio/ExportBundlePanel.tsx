@@ -41,7 +41,7 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
   return (
     <div className="space-y-6">
       {/* Offline ZIP Bundle */}
-      <Card className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-cf-accent/35 bg-cf-moss/45">
+      <Card className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-cf-accent/35 bg-gradient-to-br from-cf-moss/60 to-cf-panel">
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-sm font-bold text-cf-text">
             <Archive className="w-4 h-4 text-cf-accent" />
@@ -80,7 +80,7 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
         </div>
 
         {!hasDoneRender || !latestJob ? (
-          <div className="py-10 text-center text-xs text-cf-muted border border-dashed border-cf-border rounded-xl">
+          <div className="py-12 text-center text-xs text-cf-muted border border-dashed border-cf-border rounded-2xl">
             No completed clips yet. Run AI Autopilot or Batch Render on the{" "}
             <strong>Clips &amp; Studio</strong> tab.
           </div>

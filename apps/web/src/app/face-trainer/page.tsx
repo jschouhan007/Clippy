@@ -351,33 +351,35 @@ export default function FaceTrainerPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 cf-animate-enter">
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-cf-border">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cf-moss border border-cf-accent/35 text-[11px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
-            <ScanFace className="w-3 h-3" />
-            Non-Degrading Face Lab · 100% Offline
+      <div className="relative overflow-hidden rounded-3xl border border-cf-border/90 bg-gradient-to-br from-cf-panel via-cf-panel to-cf-moss/40 p-6 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.65)]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/35 text-[11px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
+              <ScanFace className="w-3 h-3" />
+              Non-Degrading Face Lab · 100% Offline
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text">
+              Smart Face Detection Trainer &amp; Annotator
+            </h1>
+            <p className="text-sm text-cf-muted max-w-3xl">
+              Extract keyframes straight from your full original video (smartly deduplicated for &gt;5 min videos so you never label hundreds of duplicates), select or draw missed faces, and safely fine-tune a residual adapter protected by a No-Degradation Validation Gate.
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-[-0.025em] text-cf-text">
-            Smart Face Detection Trainer &amp; Annotator
-          </h1>
-          <p className="text-sm text-cf-muted max-w-3xl">
-            Extract keyframes straight from your full original video (smartly deduplicated for &gt;5 min videos so you never label hundreds of duplicates), select or draw missed faces, and safely fine-tune a residual adapter protected by a No-Degradation Validation Gate.
-          </p>
-        </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {trainerStatus?.adapter_active ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cf-moss border border-cf-accent/45 text-xs font-mono font-semibold text-cf-accent">
-              <ShieldCheck className="w-4 h-4" />
-              Adapter Active · {trainerStatus.adapter?.version_hash}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cf-panel border border-cf-border text-xs font-mono text-cf-muted">
-              Base YuNet + Profile Haar Active
-            </span>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {trainerStatus?.adapter_active ? (
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-cf-moss border border-cf-accent/45 text-xs font-mono font-semibold text-cf-accent shadow-sm">
+                <ShieldCheck className="w-4 h-4" />
+                Adapter Active · {trainerStatus.adapter?.version_hash}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-cf-panel border border-cf-border text-xs font-mono text-cf-muted">
+                Base YuNet + Profile Haar Active
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -519,7 +521,7 @@ export default function FaceTrainerPage() {
               </div>
 
               {/* Annotation Instruction Banner */}
-              <div className="text-[11px] text-cf-muted bg-cf-deep border border-cf-border rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-cf-muted bg-cf-deep/90 border border-cf-border rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <span>
                   <strong className="text-cf-accent">Click</strong> any box to toggle Keep / Ignore ·{" "}
                   <strong className="text-cf-accent">Drag</strong> on empty frame area to draw a box around any missed face · Press{" "}
@@ -533,7 +535,7 @@ export default function FaceTrainerPage() {
               </div>
 
               {/* Interactive Annotation Canvas */}
-              <div className="relative bg-black rounded-xl overflow-hidden border border-cf-border select-none">
+              <div className="relative bg-black rounded-2xl overflow-hidden border border-cf-border select-none shadow-inner">
                 <div
                   ref={canvasBoxRef}
                   onPointerDown={handlePointerDown}
@@ -731,9 +733,9 @@ export default function FaceTrainerPage() {
                           key={fr.frame_id}
                           type="button"
                           onClick={() => setActiveIndex(idx)}
-                          className={`relative shrink-0 w-24 rounded-lg overflow-hidden border text-left transition-all ${
+                          className={`relative shrink-0 w-24 rounded-xl overflow-hidden border text-left transition-all ${
                             isCurr
-                              ? "border-cf-accent ring-1 ring-cf-accent"
+                              ? "border-cf-accent ring-2 ring-cf-accent/50 shadow-md"
                               : fr.annotated
                               ? "border-emerald-500/50 opacity-90"
                               : "border-cf-border opacity-75 hover:opacity-100"

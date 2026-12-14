@@ -133,7 +133,7 @@ def build_visual_fx_chain(
             mid = float(start) + dur * 0.5
             peak = round((0.48 if eid == "screen_flash" else 0.22) * s, 3)
             out = [
-                f"eq=brightness='if(between(t\\,{start:.3f}\\,{end:.3f})\\,{peak}*(1-abs(t-{mid:.3f})/{dur*0.5:.3f})\\,0)'"
+                f"eq=brightness='if(between(t\\,{start:.3f}\\,{end:.3f})\\,{peak}*(1-abs(t-{mid:.3f})/{dur*0.5:.3f})\\,0)':eval=frame"
             ]
         else:
             out = [f"eq=brightness={0.14*s:.3f}"]
@@ -162,7 +162,7 @@ def build_visual_fx_chain(
     if eid in ("glow", "bloom"):
         if "glow" in track_map:
             g = compile_ffmpeg_expr(track_map["glow"], default=0.12 * s)
-            return [f"eq=brightness='{g}':contrast={1.04 + 0.08*s:.3f}:saturation={1.08 + 0.14*s:.3f}{en}"]
+            return [f"eq=brightness='{g}':contrast={1.04 + 0.08*s:.3f}:saturation={1.08 + 0.14*s:.3f}:eval=frame{en}"]
         return [
             f"eq=brightness={0.04 + 0.08*s:.3f}:contrast={1.05 + 0.08*s:.3f}:saturation={1.08 + 0.15*s:.3f}{en}",
             f"unsharp=5:5:-{0.25 + 0.35*s:.2f}:5:5:0.0{en}",

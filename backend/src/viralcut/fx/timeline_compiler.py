@@ -10,7 +10,7 @@ from viralcut.core.paths import default_paths
 from viralcut.editing.punch_in import PunchInConfig, build_punch_in_crop_filter
 from viralcut.fx.ai_director import ClipTimelinePlan, TimelineEffectEvent
 from viralcut.fx.audio_analysis import build_audio_reactive_filter_chains
-from viralcut.fx.color_grading import build_color_grade_filters
+from viralcut.fx.color_grading import build_color_grade_filters, resolve_color_look_name
 from viralcut.fx.contracts import FreezeSpan, RateSegment, WarpPlan
 from viralcut.fx.keyframes import KeyframeTrack, compile_ffmpeg_expr
 from viralcut.fx.overlays import (
@@ -109,6 +109,7 @@ def compile_timeline_plan(
     source_width: int | None = None,
     source_height: int | None = None,
     cache_dir: Path | None = None,
+    suppress_base_color_look: bool = False,
 ) -> CompiledTimelineFilters:
     """Compile a :class:`ClipTimelinePlan` into FFmpeg filters, warps, and overlays."""
     resolved_cache = Path(cache_dir) if cache_dir is not None else default_paths().cache_dir
@@ -125,11 +126,30 @@ def compile_timeline_plan(
         t for t in plan.keyframe_tracks if t.property in ("brightness", "contrast", "saturation")
     ]
     custom_color_kw: dict[str, Any] = {}
-    look_name = plan.color_look if plan.color_look and plan.color_look != "none" else None
+    look_name: str | None = (
+        None
+        if suppress_base_color_look
+        else (
+            resolve_color_look_name(plan.color_look)
+            if plan.color_look and plan.color_look != "none"
+            else None
+        )
+    )
+    if look_name == "none":
+        look_name = None
+
+    color_intensity = 1.0
+    color_span: tuple[float, float] | None = None
 
     for ev in enabled_events:
         eid = ev.effect_id.lower()
         if eid.startswith("color_"):
+            ev_s = max(0.0, float(ev.start))
+            ev_e = min(dur, float(ev.end))
+            # Treat spans covering nearly the entire clip as whole-clip grading (no per-frame enable gate)
+            is_sub_span = (ev_s > 0.08 or (ev_e > 0.0 and ev_e < dur - 0.15)) and (ev_e - ev_s) >= 0.2
+            color_span = (ev_s, ev_e) if is_sub_span else None
+
             if eid == "color_custom_eq":
                 custom_color_kw.update({
                     "brightness": ev.params.get("brightness", 0.0),
@@ -138,8 +158,29 @@ def compile_timeline_plan(
                     "temperature": ev.params.get("temperature", 6500.0),
                     "vignette_strength": ev.params.get("vignette", 0.0),
                 })
+                color_intensity = float(ev.intensity)
             else:
-                look_name = eid.removeprefix("color_")
+                resolved_ev_look = resolve_color_look_name(eid.removeprefix("color_"))
+                if resolved_ev_look != "none":
+                    look_name = resolved_ev_look
+                    color_intensity = float(ev.intensity)
+                    # Carry any manual slider adjustments placed on top of a named look preset;
+                    # ignore legacy 1.06/1.08 defaults if unmodified or apply delta cleanly.
+                    b_val = float(ev.params.get("brightness", 0.0) or 0.0)
+                    c_val = float(ev.params.get("contrast", 1.0) or 1.0)
+                    s_val = float(ev.params.get("saturation", 1.0) or 1.0)
+                    t_val = float(ev.params.get("temperature", 6500.0) or 6500.0)
+                    v_val = float(ev.params.get("vignette", 0.0) or 0.0)
+                    if abs(b_val) > 1e-3:
+                        custom_color_kw["brightness"] = b_val
+                    if abs(c_val - 1.0) > 1e-3 and abs(c_val - 1.06) > 1e-4:
+                        custom_color_kw["contrast"] = c_val
+                    if abs(s_val - 1.0) > 1e-3 and abs(s_val - 1.08) > 1e-4:
+                        custom_color_kw["saturation"] = s_val
+                    if abs(t_val - 6500.0) > 120.0:
+                        custom_color_kw["temperature"] = t_val
+                    if v_val > 0.01:
+                        custom_color_kw["vignette_strength"] = v_val
         color_tracks.extend(
             t for t in ev.keyframes if t.property in ("brightness", "contrast", "saturation")
         )
@@ -147,7 +188,10 @@ def compile_timeline_plan(
     out.color_filters.extend(
         build_color_grade_filters(
             look=look_name,
+            intensity=color_intensity,
             keyframe_tracks=color_tracks or None,
+            start=color_span[0] if color_span else None,
+            end=color_span[1] if color_span else None,
             **custom_color_kw,
         )
     )

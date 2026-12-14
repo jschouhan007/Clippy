@@ -99,14 +99,14 @@ def build_single_clip_transition_filters(
     if name == "dip_black":
         half = max(0.06, d * 0.5)
         return [
-            f"eq=brightness='if(between(t\\,{st:.3f}\\,{en:.3f})\\,-{0.95*strength:.3f}*(1-abs(t-{mid:.3f})/{half:.3f})\\,0)'"
+            f"eq=brightness='if(between(t\\,{st:.3f}\\,{en:.3f})\\,-{0.95*strength:.3f}*(1-abs(t-{mid:.3f})/{half:.3f})\\,0)':eval=frame"
         ]
 
     if name in ("dip_white", "flash_tx"):
         half = max(0.05, d * 0.5)
         peak = (0.9 if name == "dip_white" else 0.7) * strength
         return [
-            f"eq=brightness='if(between(t\\,{st:.3f}\\,{en:.3f})\\,{peak:.3f}*(1-abs(t-{mid:.3f})/{half:.3f})\\,0)'"
+            f"eq=brightness='if(between(t\\,{st:.3f}\\,{en:.3f})\\,{peak:.3f}*(1-abs(t-{mid:.3f})/{half:.3f})\\,0)':eval=frame"
         ]
 
     if name == "blur_dissolve" or name == "motion_blur_tx":
@@ -171,7 +171,7 @@ def build_single_clip_transition_filters(
         half = max(0.05, d * 0.5)
         warmth = 0.28 * strength
         return [
-            f"eq=brightness='if(between(t\\,{st:.3f}\\,{en:.3f})\\,{0.42*strength:.3f}*(1-abs(t-{mid:.3f})/{half:.3f})\\,0)',"
+            f"eq=brightness='if(between(t\\,{st:.3f}\\,{en:.3f})\\,{0.42*strength:.3f}*(1-abs(t-{mid:.3f})/{half:.3f})\\,0)':eval=frame,"
             f"colorbalance=rs={warmth:.3f}:bs=-{warmth*0.8:.3f}:enable='between(t\\,{st:.3f}\\,{en:.3f})'"
         ]
 

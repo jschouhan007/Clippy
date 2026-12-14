@@ -126,11 +126,13 @@ export const PresetModal: React.FC<PresetModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-cf-panel border border-cf-border rounded-xl max-w-lg w-full overflow-hidden shadow-2xl">
-        <div className="px-5 py-3.5 border-b border-cf-border bg-cf-deep/75 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Palette className="w-4 h-4 text-cf-accent" />
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+      <div className="cf-animate-enter bg-cf-panel border border-cf-border rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl">
+        <div className="px-5 py-4 border-b border-cf-border bg-cf-deep/85 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <span className="p-1.5 rounded-xl bg-cf-moss border border-cf-accent/35 text-cf-accent">
+              <Palette className="w-4 h-4" />
+            </span>
             <h3 className="text-sm font-semibold tracking-tight text-cf-text">
               Reusable Style Presets
             </h3>
@@ -138,7 +140,7 @@ export const PresetModal: React.FC<PresetModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-md text-cf-dim hover:text-cf-text hover:bg-cf-raised transition-colors"
+            className="p-1.5 rounded-full text-cf-dim hover:text-cf-text hover:bg-cf-raised transition-colors"
             aria-label="Close modal"
           >
             <X className="w-4 h-4" />
@@ -146,11 +148,11 @@ export const PresetModal: React.FC<PresetModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="flex gap-1.5 p-1 rounded-lg bg-cf-deep border border-cf-border">
+          <div className="flex gap-1.5 p-1 rounded-full bg-cf-deep border border-cf-border">
             <button
               type="button"
               onClick={() => setMode("save")}
-              className={`flex-1 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+              className={`flex-1 py-1.5 text-xs font-medium rounded-full border transition-all ${
                 mode === "save"
                   ? "bg-cf-raised text-cf-accent border-cf-accent/35 font-semibold"
                   : "border-transparent text-cf-muted hover:text-cf-text"
@@ -161,7 +163,7 @@ export const PresetModal: React.FC<PresetModalProps> = ({
             <button
               type="button"
               onClick={() => setMode("import")}
-              className={`flex-1 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+              className={`flex-1 py-1.5 text-xs font-medium rounded-full border transition-all ${
                 mode === "import"
                   ? "bg-cf-raised text-cf-accent border-cf-accent/35 font-semibold"
                   : "border-transparent text-cf-muted hover:text-cf-text"

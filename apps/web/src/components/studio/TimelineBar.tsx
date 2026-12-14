@@ -598,7 +598,7 @@ export const TimelineBar: React.FC<TimelineBarProps> = ({
 
           {/* Inline Editor for Selected Rule on Timeline */}
           {selectedRule && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-cf-panel border border-cf-border px-2.5 py-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-cf-panel border border-cf-border px-3 py-2 text-[11px]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-cf-accent font-semibold">
                   {fmtTime(selectedRule.start)} → {fmtTime(selectedRule.end)}

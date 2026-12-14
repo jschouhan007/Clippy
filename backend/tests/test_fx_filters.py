@@ -474,3 +474,94 @@ def test_fx_aud_01_02_03_04_regressions(tmp_path: Path, monkeypatch: object) -> 
         if "not found" in str(exc).lower() or "unavailable" in str(exc).lower():
             pytest.skip("ffmpeg unavailable")
         raise
+
+
+def test_color_grade_stability_no_double_stack_and_eval_frame() -> None:
+    """Whole-clip color grades never double-stack or split around tightener trims, and animated eq evaluates per frame."""
+    from viralcut.fx.ai_director import ClipTimelinePlan, TimelineEffectEvent
+    from viralcut.fx.audio_analysis import build_audio_reactive_filter_chains
+    from viralcut.fx.color_grading import (
+        COLOR_LOOKS,
+        build_color_grade_filters,
+        resolve_color_look_name,
+    )
+    from viralcut.fx.timeline_compiler import compile_timeline_plan
+    from viralcut.fx.transitions import build_single_clip_transition_filters
+    from viralcut.fx.visual_fx import build_visual_fx_chain
+
+    assert resolve_color_look_name("bw") == "noir_bw"
+    assert resolve_color_look_name("noir") == "noir"
+    assert "noir_bw" in COLOR_LOOKS
+
+    cinematic = build_color_grade_filters(look="cinematic", intensity=0.5)
+    assert len(cinematic) >= 3
+    assert cinematic[0] == "format=yuv420p"
+    assert cinematic[-1] == "format=yuv420p"
+
+    suppressed = compile_timeline_plan(
+        ClipTimelinePlan(clip_id="c1", color_look="vibrant"),
+        clip_duration=10.0,
+        suppress_base_color_look=True,
+    )
+    assert suppressed.color_filters == []
+
+    sub_span = compile_timeline_plan(
+        ClipTimelinePlan(
+            clip_id="c1",
+            events=[
+                TimelineEffectEvent(
+                    id="e1",
+                    effect_id="color_teal_orange",
+                    category="color_grade",
+                    start=2.0,
+                    end=5.0,
+                    intensity=0.6,
+                )
+            ],
+        ),
+        clip_duration=10.0,
+    )
+    assert any(r":enable='between(t\,2.000\,5.000)'" in f for f in sub_span.color_filters)
+
+    whole_span = compile_timeline_plan(
+        ClipTimelinePlan(
+            clip_id="c1",
+            events=[
+                TimelineEffectEvent(
+                    id="e1",
+                    effect_id="color_teal_orange",
+                    category="color_grade",
+                    start=0.0,
+                    end=10.0,
+                    intensity=0.6,
+                )
+            ],
+        ),
+        clip_duration=10.0,
+    )
+    assert whole_span.color_filters
+    assert not any(":enable=" in f for f in whole_span.color_filters)
+
+    graph = build_ffmpeg_complex(
+        _scene(duration_e=4.5, duration_f=4.5),
+        has_audio=True,
+        post_video_filters=["format=yuv420p,hue=s=0,format=yuv420p"],
+        timeline_plan=ClipTimelinePlan(clip_id="c1", color_look="vibrant"),
+        keep_ranges=[(0.0, 2.0), (2.5, 4.0)],
+    )
+    fc = graph.filter_complex
+    assert fc.count("hue=s=0") == 1
+    assert "concat=" in fc
+    assert fc.index("concat=") < fc.index("hue=s=0")
+    assert "saturation=1.28" not in fc
+
+    flash = build_visual_fx_chain("screen_flash", start=0.5, end=1.0)
+    assert flash and ":eval=frame" in flash[0]
+
+    beat = build_audio_reactive_filter_chains(
+        "aud_beat_flash", beats=[1.0], in_video="v", in_audio=None, out_video="o"
+    )
+    assert beat and ":eval=frame" in beat[0]
+
+    dip = build_single_clip_transition_filters("dip_black", offset=0.5, duration=0.4)
+    assert dip and ":eval=frame" in dip[0]

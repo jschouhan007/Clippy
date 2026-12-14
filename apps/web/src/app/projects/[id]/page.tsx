@@ -31,6 +31,8 @@ import {
   BarChart3,
   Crosshair,
   Mic,
+  Eye,
+  ChevronDown,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useProgressEta } from "@/lib/eta";
@@ -38,6 +40,7 @@ import {
   CAPTION_STYLE_OPTIONS,
   VISUAL_EFFECT_OPTIONS,
   getCaptionStyleMeta,
+  getVisualEffectCss,
 } from "@/lib/styles";
 import {
   CandidateClip,
@@ -181,6 +184,13 @@ function ProjectStudioContent() {
   const [startingRender, setStartingRender] = useState(false);
   const [fxPreview, setFxPreview] = useState<FxPreview | null>(null);
   const [showFxDetails, setShowFxDetails] = useState(false);
+  const [liveGradePreview, setLiveGradePreview] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState({
+    framing: true,
+    style: true,
+    quality: true,
+    audio: true,
+  });
 
   // Modals
   const [cropModalClip, setCropModalClip] = useState<CandidateClip | null>(null);
@@ -761,76 +771,74 @@ function ProjectStudioContent() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-20 cf-animate-enter">
       {/* Studio Top Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-cf-border">
-        <div className="space-y-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-cf-dim">
-            <Link
-              href="/studio"
-              className="hover:text-cf-accent inline-flex items-center gap-1 transition-colors font-sans font-medium text-cf-muted"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" /> Studio
-            </Link>
-            <span>/</span>
-            <span>{project.id.slice(0, 8)}</span>
-            {project.width && project.height && (
-              <>
-                <span>·</span>
-                <span>
+      <div className="relative overflow-hidden rounded-3xl border border-cf-border/90 bg-gradient-to-br from-cf-panel via-cf-panel to-cf-moss/40 p-5 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.65)]">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-cf-dim">
+              <Link
+                href="/studio"
+                className="hover:text-cf-accent inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cf-deep border border-cf-border transition-colors font-sans font-medium text-cf-muted"
+              >
+                <ArrowLeft className="w-3 h-3" /> Studio
+              </Link>
+              <span>/</span>
+              <span>{project.id.slice(0, 8)}</span>
+              {project.width && project.height && (
+                <span className="cf-badge-mono text-[10px] bg-cf-deep border-cf-border text-cf-muted">
                   {project.width}×{project.height}
                 </span>
-              </>
-            )}
-            {project.duration && (
-              <>
-                <span>·</span>
-                <span>{fmtTime(project.duration)}</span>
-              </>
-            )}
+              )}
+              {project.duration && (
+                <span className="cf-badge-mono text-[10px] bg-cf-deep border-cf-border text-cf-accent">
+                  {fmtTime(project.duration)}
+                </span>
+              )}
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.03em] text-cf-text truncate">
+              {project.name}
+            </h1>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-cf-text truncate">
-            {project.name}
-          </h1>
-        </div>
 
-        {/* Studio Navigation Tabs + Creator Studio 2 Link */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Link
-            href={`/projects/${project.id}/studio-2`}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cf-moss border border-cf-accent/45 text-cf-accent hover:bg-cf-accent hover:text-cf-accent-ink text-xs font-semibold transition-colors"
-            title="Open this video in Creator Studio No. 2 (AI High-Retention Narrator + 3 Voices + Jumpy Captions)"
-          >
-            <Mic className="w-3.5 h-3.5" />
-            Creator Studio 2
-          </Link>
+          {/* Studio Navigation Tabs + Creator Studio 2 Link */}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <Link
+              href={`/projects/${project.id}/studio-2`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-cf-moss border border-cf-accent/45 text-cf-accent hover:bg-cf-accent hover:text-cf-accent-ink text-xs font-semibold transition-all shadow-sm"
+              title="Open this video in Creator Studio No. 2 (AI High-Retention Narrator + Voices + Jumpy Captions)"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              Creator Studio 2
+            </Link>
 
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-cf-panel border border-cf-border shrink-0">
-          {[
-            { id: "clips", label: "Clips & Studio", icon: Film },
-            { id: "effects", label: "Effects & Keyframes", icon: Zap },
-            { id: "transcript", label: "Transcript Editor", icon: Scissors },
-            { id: "branding", label: "Branding & Audio", icon: Palette },
-            { id: "publish", label: "Export & Files", icon: Archive },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                  active
-                    ? "bg-cf-raised text-cf-accent border-cf-accent/35 font-semibold"
-                    : "border-transparent text-cf-muted hover:text-cf-text hover:bg-cf-raised/50"
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-full bg-cf-deep/90 border border-cf-border shrink-0">
+              {[
+                { id: "clips", label: "Clips & Studio", icon: Film },
+                { id: "effects", label: "Effects & Keyframes", icon: Zap },
+                { id: "transcript", label: "Transcript Editor", icon: Scissors },
+                { id: "branding", label: "Branding & Audio", icon: Palette },
+                { id: "publish", label: "Export & Files", icon: Archive },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                      active
+                        ? "bg-cf-raised text-cf-accent border-cf-accent/40 font-semibold shadow-sm"
+                        : "border-transparent text-cf-muted hover:text-cf-text hover:bg-cf-raised/50"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>
@@ -899,7 +907,22 @@ function ProjectStudioContent() {
                       Shortcuts: Space (Play) · ←/→ (±5s)
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {visualEffect !== "none" && (
+                      <button
+                        type="button"
+                        onClick={() => setLiveGradePreview((v) => !v)}
+                        title="Toggle live CSS visual grade preview on master player"
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono border transition-all ${
+                          liveGradePreview
+                            ? "bg-cf-moss border-cf-accent/45 text-cf-accent font-semibold"
+                            : "bg-cf-deep border-cf-border text-cf-muted hover:text-cf-text"
+                        }`}
+                      >
+                        <Eye className="w-3 h-3" />
+                        Grade: {VISUAL_EFFECT_OPTIONS.find((v) => v.id === visualEffect)?.label || visualEffect}
+                      </button>
+                    )}
                     <Button
                       size="sm"
                       variant={pickFaceMode ? "primary" : "secondary"}
@@ -949,7 +972,7 @@ function ProjectStudioContent() {
 
                 <div
                   ref={videoContainerRef}
-                  className="relative bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[380px] flex items-center justify-center"
+                  className="relative bg-black rounded-2xl overflow-hidden border border-cf-border aspect-video max-h-[390px] flex items-center justify-center shadow-inner"
                 >
                   <video
                     ref={videoRef}
@@ -960,6 +983,11 @@ function ProjectStudioContent() {
                     onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                     onPlay={() => setIsPlaying(true)}
                     onPause={() => setIsPlaying(false)}
+                    style={
+                      liveGradePreview && visualEffect !== "none"
+                        ? { filter: getVisualEffectCss(visualEffect), transition: "filter 180ms ease" }
+                        : undefined
+                    }
                     className="w-full h-full object-contain"
                   />
 
@@ -1276,15 +1304,15 @@ function ProjectStudioContent() {
                     return (
                       <Card
                         key={clip.id}
-                        className={`p-4 transition-colors ${
+                        className={`p-4 sm:p-5 transition-all duration-150 ${
                           activeClipId === clip.id
-                            ? "border-cf-accent/60 bg-cf-moss/45 ring-1 ring-cf-accent/30"
-                            : ""
+                            ? "border-cf-accent/65 bg-cf-moss/45 ring-1 ring-cf-accent/35 shadow-md"
+                            : "hover:border-cf-accent/35"
                         }`}
                       >
                         <div className="flex flex-col sm:flex-row gap-4">
                           {/* Thumbnail */}
-                          <div className="relative w-full sm:w-40 aspect-video sm:aspect-[4/3] rounded-lg overflow-hidden bg-cf-deep border border-cf-border shrink-0 group">
+                          <div className="relative w-full sm:w-44 aspect-video sm:aspect-[4/3] rounded-2xl overflow-hidden bg-cf-deep border border-cf-border shrink-0 group">
                             <img
                               src={api.getClipThumbnailUrl(projectId, clip.id)}
                               alt={`Clip ${clip.id}`}
@@ -1464,26 +1492,46 @@ function ProjectStudioContent() {
             </div>
           </div>
 
-          {/* Right Sticky Export Sidebar (Independently scrollable so long controls never lock page scroll) */}
+          {/* Right Sticky Export Sidebar (Organized collapsible sections, independently scrollable) */}
           <div
             id="s1-export"
             className="xl:col-span-4 xl:sticky xl:top-20 xl:max-h-[calc(100vh-5.5rem)] xl:overflow-y-auto xl:pr-1.5 space-y-4 scroll-mt-20"
           >
             <Card className="p-5 space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-cf-border">
-                <h3 className="text-sm font-semibold tracking-tight text-cf-text flex items-center gap-2">
-                  <SlidersHorizontal className="w-4 h-4 text-cf-accent" />
+              <div className="flex items-center justify-between pb-3.5 border-b border-cf-border/80">
+                <h3 className="text-sm font-bold tracking-tight text-cf-text flex items-center gap-2">
+                  <span className="p-1.5 rounded-xl bg-cf-moss border border-cf-accent/35 text-cf-accent">
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </span>
                   Export Studio Controls
                 </h3>
                 <button
                   type="button"
                   onClick={() => setShowPresetModal(true)}
-                  className="text-xs font-medium text-cf-accent hover:underline"
+                  className="px-3 py-1 rounded-full bg-cf-deep border border-cf-border text-[11px] font-medium text-cf-accent hover:border-cf-accent/50 transition-colors"
                 >
                   Save / Import Preset
                 </button>
               </div>
 
+              {/* Section 1: Preset, Platform & Framing */}
+              <div className="rounded-2xl border border-cf-border/80 bg-cf-deep/55 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen((s) => ({ ...s, framing: !s.framing }))}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-cf-text hover:bg-cf-raised/40 transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Crop className="w-3.5 h-3.5 text-cf-accent" />
+                    1 · Platform, Framing &amp; Clips
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-cf-muted transition-transform duration-200 ${
+                      inspectorOpen.framing ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                <div className={inspectorOpen.framing ? "px-3.5 pb-3.5 pt-1 space-y-3" : "hidden"}>
               {/* Reusable Style Preset */}
               <div>
                 <label className="cf-label">Style Preset</label>
@@ -1662,7 +1710,27 @@ function ProjectStudioContent() {
                   )}
                 </label>
               </div>
+                </div>
+              </div>
 
+              {/* Section 2: Captions & Visual Color Grade */}
+              <div className="rounded-2xl border border-cf-border/80 bg-cf-deep/55 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen((s) => ({ ...s, style: !s.style }))}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-cf-text hover:bg-cf-raised/40 transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Palette className="w-3.5 h-3.5 text-cf-accent" />
+                    2 · Captions &amp; Color Grading
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-cf-muted transition-transform duration-200 ${
+                      inspectorOpen.style ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                <div className={inspectorOpen.style ? "px-3.5 pb-3.5 pt-1 space-y-3" : "hidden"}>
               {/* Captions & Filter FX */}
               <div className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-3">
@@ -1693,7 +1761,16 @@ function ProjectStudioContent() {
                     </select>
                   </div>
                   <div>
-                    <label className="cf-label">Visual Grade FX</label>
+                    <label className="cf-label flex items-center justify-between">
+                      <span>Visual Grade FX</span>
+                      <span
+                        className="w-2.5 h-2.5 rounded-full border border-white/30"
+                        style={{
+                          backgroundColor:
+                            VISUAL_EFFECT_OPTIONS.find((v) => v.id === visualEffect)?.swatch || "#94A3B8",
+                        }}
+                      />
+                    </label>
                     <select
                       value={visualEffect}
                       onChange={(e) => {
@@ -1974,7 +2051,27 @@ function ProjectStudioContent() {
                   </div>
                 </div>
               </div>
+                </div>
+              </div>
 
+              {/* Section 3: Audio, Language & Automation Toggles */}
+              <div className="rounded-2xl border border-cf-border/80 bg-cf-deep/55 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen((s) => ({ ...s, audio: !s.audio }))}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-cf-text hover:bg-cf-raised/40 transition-colors"
+                >
+                  <span className="flex items-center gap-2">
+                    <Volume2 className="w-3.5 h-3.5 text-cf-accent" />
+                    3 · Language, Music &amp; Smart Toggles
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-cf-muted transition-transform duration-200 ${
+                      inspectorOpen.audio ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+                <div className={inspectorOpen.audio ? "px-3.5 pb-3.5 pt-1 space-y-3" : "hidden"}>
               {/* Translation & Music Quick Selectors */}
               <div className="grid grid-cols-1 gap-3">
                 <div>
@@ -2103,6 +2200,8 @@ function ProjectStudioContent() {
                     className="cf-checkbox"
                   />
                 </label>
+              </div>
+                </div>
               </div>
 
               {/* CTA Buttons */}
@@ -2367,8 +2466,8 @@ function ProjectStudioContent() {
 
       {/* AI Viral Pack & Nemotron Modal */}
       {aiModalClip && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-cf-panel border border-cf-border rounded-xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="cf-animate-enter bg-cf-panel border border-cf-border rounded-2xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 border-b border-cf-border bg-cf-deep/75 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Wand2 className="w-4 h-4 text-cf-accent" />

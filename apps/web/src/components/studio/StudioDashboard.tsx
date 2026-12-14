@@ -15,6 +15,9 @@ import {
   BarChart3,
   Scissors,
   Cpu,
+  Mic,
+  ArrowRight,
+  Sparkles,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatDurationHuman } from "@/lib/eta";
@@ -124,25 +127,37 @@ export const StudioDashboard: React.FC = () => {
   const readyCount = projects.filter((p) => isProjectReady(p.status)).length;
 
   return (
-    <div className="space-y-6">
-      {/* Studio Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-cf-border">
-        <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-[-0.025em] text-cf-text">
-            ClipCat Offline Studio
-          </h1>
-          <p className="text-sm text-cf-muted mt-1">
-            100% local AI video clipping with GPU acceleration, range pre-trimming &amp; non-blocking background workers.
-          </p>
-        </div>
+    <div className="space-y-7 cf-animate-enter">
+      {/* Hero Header */}
+      <div className="relative overflow-hidden rounded-3xl border border-cf-border/90 bg-gradient-to-br from-cf-panel via-cf-panel to-cf-moss/45 p-6 sm:p-7 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.65)]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-2 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/35 text-[11px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
+              <Sparkles className="w-3 h-3" />
+              ClipCat Offline Studio
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text">
+              Turn Long Videos Into Viral Shorts
+            </h1>
+            <p className="text-sm text-cf-muted leading-relaxed">
+              100% local AI video clipping with GPU hardware acceleration, pre-process range trimming, active speaker framing &amp; non-blocking background workers.
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Link href="/projects/new">
-            <Button size="lg">
-              <Plus className="w-4 h-4" />
-              Import &amp; Trim Local Video
-            </Button>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <Link href="/studio-2">
+              <Button variant="secondary" size="lg">
+                <Mic className="w-4 h-4 text-cf-accent" />
+                Studio 2 · AI Narrator
+              </Button>
+            </Link>
+            <Link href="/projects/new">
+              <Button size="lg">
+                <Plus className="w-4 h-4" />
+                Import &amp; Trim Local Video
+              </Button>
+            </Link>
+          </div>
         </div>
       </div>
 
@@ -150,7 +165,9 @@ export const StudioDashboard: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <Card className="p-4 flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-cf-muted">Local Projects</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-cf-dim">
+              Local Projects
+            </div>
             <div className="text-2xl font-bold font-mono tabular-nums text-cf-text mt-1">
               {projects.length}
             </div>
@@ -158,14 +175,16 @@ export const StudioDashboard: React.FC = () => {
               {readyCount} ready for clipping
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-cf-raised border border-cf-border text-cf-accent shrink-0">
+          <div className="p-3 rounded-2xl bg-cf-raised border border-cf-border text-cf-accent shrink-0">
             <Video className="w-5 h-5" />
           </div>
         </Card>
 
         <Card className="p-4 flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-cf-muted">GPU Video Engine</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-cf-dim">
+              GPU Video Engine
+            </div>
             <div className="text-sm font-bold font-mono text-cf-text mt-1.5">
               {providerStatus?.gpu_accelerated
                 ? `${providerStatus.hw_encoder}`
@@ -175,14 +194,16 @@ export const StudioDashboard: React.FC = () => {
               Decode: {providerStatus?.hw_decoder || "CPU"} · Encode: {providerStatus?.hw_encoder || "libx264"}
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-cf-moss border border-cf-accent/30 text-cf-accent shrink-0">
+          <div className="p-3 rounded-2xl bg-cf-moss border border-cf-accent/35 text-cf-accent shrink-0">
             <Zap className="w-5 h-5" />
           </div>
         </Card>
 
         <Card className="p-4 flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-cf-muted">PC Anti-Freeze Guard</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-cf-dim">
+              PC Anti-Freeze Guard
+            </div>
             <div className="text-sm font-bold font-mono text-cf-text mt-1.5">
               {providerStatus?.cpu_thread_budget || 4} Threads Cap
             </div>
@@ -190,14 +211,16 @@ export const StudioDashboard: React.FC = () => {
               Below-Normal OS Priority · 1 Job/Time
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-cf-raised border border-cf-border text-cf-accent shrink-0">
+          <div className="p-3 rounded-2xl bg-cf-raised border border-cf-border text-cf-accent shrink-0">
             <Cpu className="w-5 h-5" />
           </div>
         </Card>
 
         <Card className="p-4 flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-medium text-cf-muted">Local Whisper ASR</div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-cf-dim">
+              Local Whisper ASR
+            </div>
             <div className="text-sm font-bold font-mono text-cf-text mt-1.5">
               {providerStatus?.whisper_model || "small"} (Offline)
             </div>
@@ -205,7 +228,7 @@ export const StudioDashboard: React.FC = () => {
               {analytics ? `${analytics.total_records} logged clips` : "Zero cloud calls"}
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-cf-raised border border-cf-border text-cf-accent shrink-0">
+          <div className="p-3 rounded-2xl bg-cf-raised border border-cf-border text-cf-accent shrink-0">
             <BarChart3 className="w-5 h-5" />
           </div>
         </Card>
@@ -213,26 +236,26 @@ export const StudioDashboard: React.FC = () => {
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 text-cf-dim absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-4 h-4 text-cf-dim absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             placeholder="Search projects by title or ID..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="cf-input pl-9 text-xs sm:text-sm"
+            className="cf-input pl-10 rounded-full text-xs sm:text-sm"
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-cf-panel border border-cf-border">
+        <div className="flex items-center gap-1 p-1 rounded-full bg-cf-panel/90 border border-cf-border">
           {(["all", "ready", "processing", "failed"] as const).map((st) => (
             <button
               key={st}
               type="button"
               onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1 rounded-md text-xs font-medium capitalize transition-colors ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-medium capitalize transition-all ${
                 statusFilter === st
-                  ? "bg-cf-raised text-cf-accent border border-cf-accent/35"
+                  ? "bg-cf-raised text-cf-accent border border-cf-accent/40 font-semibold shadow-sm"
                   : "text-cf-muted hover:text-cf-text"
               }`}
             >
@@ -244,12 +267,13 @@ export const StudioDashboard: React.FC = () => {
 
       {/* Projects Grid */}
       {loading ? (
-        <div className="py-20 flex justify-center">
+        <div className="py-20 flex flex-col items-center gap-2 text-cf-muted text-xs font-mono">
           <Loader2 className="w-7 h-7 animate-spin text-cf-accent" />
+          <span>Loading workspace projects...</span>
         </div>
       ) : filtered.length === 0 ? (
         <Card className="p-12 text-center border-dashed border-cf-border bg-cf-panel/70 space-y-4">
-          <div className="w-12 h-12 rounded-xl bg-cf-moss border border-cf-accent/30 flex items-center justify-center mx-auto text-cf-accent">
+          <div className="w-14 h-14 rounded-2xl bg-cf-moss border border-cf-accent/35 flex items-center justify-center mx-auto text-cf-accent">
             <Scissors className="w-6 h-6" />
           </div>
           <div className="space-y-1">
@@ -258,7 +282,7 @@ export const StudioDashboard: React.FC = () => {
             </h3>
             <p className="text-xs text-cf-muted max-w-md mx-auto">
               {projects.length === 0
-                ? "Select any video file on your PC, optionally trim to the exact minutes you want, and generate captioned Shorts with AMD GPU acceleration."
+                ? "Select any video file on your PC or paste a YouTube link, trim to the exact range you want, and generate captioned Shorts with AMD GPU acceleration."
                 : "Try clearing your search or status filter."}
             </p>
           </div>
@@ -278,24 +302,29 @@ export const StudioDashboard: React.FC = () => {
             const active = p.status === "downloading" || p.status === "processing";
             return (
               <Link key={p.id} href={`/projects/${p.id}`} className="group block">
-                <Card className="p-5 h-full flex flex-col justify-between gap-4 hover:border-cf-accent/55 transition-colors">
+                <Card hover className="p-5 h-full flex flex-col justify-between gap-4">
                   <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-cf-text truncate group-hover:text-cf-accent transition-colors">
-                          {p.name}
-                        </h3>
-                        <span className="text-[11px] font-mono text-cf-dim">
-                          {p.id.slice(0, 8)}
-                          {p.width && p.height ? ` · ${p.width}×${p.height}` : ""}
-                          {p.fps ? ` · ${Math.round(p.fps)}fps` : ""}
-                        </span>
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-cf-deep border border-cf-border flex items-center justify-center text-cf-accent shrink-0 group-hover:border-cf-accent/50 transition-colors">
+                          <Video className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-cf-text truncate group-hover:text-cf-accent transition-colors">
+                            {p.name}
+                          </h3>
+                          <span className="text-[11px] font-mono text-cf-dim block mt-0.5">
+                            {p.id.slice(0, 8)}
+                            {p.width && p.height ? ` · ${p.width}×${p.height}` : ""}
+                            {p.fps ? ` · ${Math.round(p.fps)}fps` : ""}
+                          </span>
+                        </div>
                       </div>
 
                       <button
                         type="button"
                         onClick={(e) => handleDelete(e, p.id, p.name)}
-                        className="p-1.5 rounded-lg text-cf-dim hover:text-cf-error hover:bg-cf-error/10 transition-colors shrink-0"
+                        className="p-1.5 rounded-full text-cf-dim hover:text-cf-error hover:bg-cf-error/10 transition-colors shrink-0"
                         title="Delete project"
                         aria-label={`Delete ${p.name}`}
                       >
@@ -304,10 +333,10 @@ export const StudioDashboard: React.FC = () => {
                     </div>
 
                     {active && (
-                      <div className="space-y-1.5">
+                      <div className="p-3 rounded-xl bg-cf-deep/80 border border-cf-border space-y-1.5">
                         <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-cf-accent">
                           <span className="truncate">{p.stage_message || "Processing..."}</span>
-                          <span className="shrink-0">{Math.round((p.progress || 0) * 100)}%</span>
+                          <span className="shrink-0 font-bold">{Math.round((p.progress || 0) * 100)}%</span>
                         </div>
                         <Progress value={(p.progress || 0) * 100} max={100} />
                         {estimateCardEta(p) && (
@@ -319,30 +348,35 @@ export const StudioDashboard: React.FC = () => {
                     )}
 
                     {failed && p.error && (
-                      <div className="p-2 rounded-lg bg-cf-error/10 border border-cf-error/30 text-[11px] text-cf-error line-clamp-2">
+                      <div className="p-2.5 rounded-xl bg-cf-error/10 border border-cf-error/30 text-[11px] text-cf-error line-clamp-2">
                         {p.error}
                       </div>
                     )}
                   </div>
 
                   <div className="pt-3 border-t border-cf-border/70 flex items-center justify-between text-[11px] font-mono">
-                    <span className="inline-flex items-center gap-1 text-cf-muted">
-                      <Clock className="w-3 h-3" /> {formatDuration(p.duration)}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 text-cf-muted">
+                        <Clock className="w-3 h-3" /> {formatDuration(p.duration)}
+                      </span>
+                      {ready ? (
+                        <span className="cf-badge-mono bg-cf-moss border-cf-accent/35 text-cf-accent">
+                          <CheckCircle2 className="w-3 h-3" /> Ready
+                        </span>
+                      ) : failed ? (
+                        <span className="cf-badge-mono bg-cf-error/10 border-cf-error/35 text-cf-error">
+                          <AlertCircle className="w-3 h-3" /> Error
+                        </span>
+                      ) : (
+                        <span className="cf-badge-mono bg-cf-raised border-cf-border text-cf-accent">
+                          <Loader2 className="w-3 h-3 animate-spin" /> {p.status}
+                        </span>
+                      )}
+                    </div>
 
-                    {ready ? (
-                      <span className="cf-badge-mono bg-cf-moss border-cf-accent/35 text-cf-accent">
-                        <CheckCircle2 className="w-3 h-3" /> Ready
-                      </span>
-                    ) : failed ? (
-                      <span className="cf-badge-mono bg-cf-error/10 border-cf-error/35 text-cf-error">
-                        <AlertCircle className="w-3 h-3" /> Error
-                      </span>
-                    ) : (
-                      <span className="cf-badge-mono bg-cf-raised border-cf-border text-cf-accent">
-                        <Loader2 className="w-3 h-3 animate-spin" /> {p.status}
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-1 text-cf-accent font-semibold opacity-80 group-hover:opacity-100">
+                      Open <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
                   </div>
                 </Card>
               </Link>

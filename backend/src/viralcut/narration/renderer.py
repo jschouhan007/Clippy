@@ -382,7 +382,7 @@ def _shot_crop_and_vfx_chain(
         )
         parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2")
         if shot.vfx == "flash_pop":
-            parts.append("eq=brightness='if(lt(t\\,0.14)\\,0.30*(1-t/0.14)\\,0)'")
+            parts.append("eq=brightness='if(lt(t\\,0.14)\\,0.30*(1-t/0.14)\\,0)':eval=frame")
     elif shot.vfx == "shake":
         parts.append(
             "crop=w=iw-24:h=ih-24:"
@@ -390,11 +390,11 @@ def _shot_crop_and_vfx_chain(
         )
         parts.append(f"scale={target_w}:{target_h}:flags=fast_bilinear")
 
-    # High-retention color polish
+    # High-retention color polish on normalized yuv420p
     if transition_pack in ("viral_max", "chaotic_memes"):
-        parts.append("eq=contrast=1.06:saturation=1.14")
+        parts.append("format=yuv420p,eq=contrast=1.06:saturation=1.14")
     elif transition_pack == "story_cinematic":
-        parts.append("eq=contrast=1.08:saturation=1.06:gamma=0.97")
+        parts.append("format=yuv420p,eq=contrast=1.08:saturation=1.06:gamma=0.97")
 
     parts.append("setsar=1,format=yuv420p")
     return prefix_chain + "," + ",".join(parts) + f"[vs_{idx}]"
