@@ -365,7 +365,7 @@ def build_edit_plan(
                     cache_key = CacheKey.from_params(
                         source_hash=source_hash,
                         stage_name="face_track",
-                        stage_version="4.4.0",
+                        stage_version="4.5.0",
                         params=cache_params,
                     )
                     cached_insp = cache.get(cache_key)

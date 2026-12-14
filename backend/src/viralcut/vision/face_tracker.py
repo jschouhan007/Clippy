@@ -42,6 +42,7 @@ from viralcut.vision.crop_planner import (
     MotionLimits,
     ProtectedBox,
     ShotCropSolution,
+    choose_best_complete_face_subset,
     clamp_aligned,
     compute_feasible_interval_for_union,
     evaluate_piecewise_crop_at,
@@ -1126,22 +1127,51 @@ def _choose_protected_tracks_for_shot(
         speech = shot_speech[fi] if fi < len(shot_speech) else 0.0
         mouths = shot_mouth_scores[fi]
         sc_map: dict[int, float] = {}
-        fg_boxes: list[ProtectedBox] = []
+        fg_dets: list[Detection] = []
+        fg_tids_present: list[int] = []
         for tid in foreground_tids:
             if tid not in fdict:
                 continue
             d = fdict[tid]
-            fg_boxes.append(
-                expand_face_to_protected_head(d.x, d.y, d.width, d.height, source_width, source_height, kind=d.kind, track_id=tid)
-            )
+            fg_dets.append(d)
+            fg_tids_present.append(tid)
             m = mouths.get(tid, 0.0)
             sc_map[tid] = (speech * (0.25 + 2.4 * m)) if speech >= 0.14 else 0.0
         av_scores.append(sc_map)
-        if len(fg_boxes) >= 2:
+        if len(fg_dets) >= 2:
             group_checked_frames += 1
-            u = union_protected_boxes(fg_boxes)
-            if u is not None and compute_feasible_interval_for_union(u, source_width, source_height, crop_width, crop_height) is not None:
-                group_fits_frames += 1
+            fg_items = [
+                ((d.x, d.y, d.width, d.height), float(d.area) * max(0.3, float(d.confidence)))
+                for d in fg_dets
+            ]
+            # Check if ALL present foreground faces fit simultaneously without half-cutting bystanders
+            other_face_boxes = [
+                (od.x, od.y, od.x + od.width, od.y + od.height)
+                for otid, od in fdict.items()
+                if otid not in fg_tids_present and od.kind in ("face", "head")
+            ]
+            # Try standard head margin then snug head margin to see if entire group fits cleanly
+            snug_pboxes = [
+                expand_face_to_protected_head(
+                    d.x, d.y, d.width, d.height, source_width, source_height,
+                    kind=d.kind, margin_side=0.09, margin_top=0.18, margin_bottom=0.10, track_id=tid,
+                )
+                for tid, d in zip(fg_tids_present, fg_dets, strict=False)
+            ]
+            u_snug = union_protected_boxes(snug_pboxes)
+            if u_snug is not None and compute_feasible_interval_for_union(u_snug, source_width, source_height, crop_width, crop_height) is not None:
+                if not other_face_boxes:
+                    group_fits_frames += 1
+                else:
+                    chosen_all, _, _, zero_hc_all, _ = choose_best_complete_face_subset(
+                        fg_items + [((bx0, by0, bx1 - bx0, by1 - by0), 0.1) for bx0, by0, bx1, by1 in other_face_boxes],
+                        source_width,
+                        source_height,
+                        crop_width,
+                        crop_height,
+                    )
+                    if set(range(len(fg_items))).issubset(set(chosen_all)) and zero_hc_all:
+                        group_fits_frames += 1
 
     # Can we safely fit the entire group inside the vertical crop across most multi-person frames?
     whole_group_usually_fits = group_checked_frames > 0 and (group_fits_frames / group_checked_frames) >= 0.85
@@ -1206,7 +1236,6 @@ def _choose_protected_tracks_for_shot(
         leaders_per_frame.append(leader_tid)
 
     # Check if dialogue mode is unambiguously justified (wide group + explicit clear dialogue evidence).
-    # Silent groups or ambiguous audio keep ALL foreground participants protected!
     is_clear_dialogue = (
         not whole_group_usually_fits
         and leader_tid is not None
@@ -1216,8 +1245,77 @@ def _choose_protected_tracks_for_shot(
         is_clear_dialogue = True
     primary_tid = max(
         foreground_tids,
-        key=lambda tid: (stats[tid]["hits"], statistics.median(stats[tid]["areas"])),
+        key=lambda tid: (stats[tid]["face_hits"], stats[tid]["hits"], statistics.median(stats[tid]["areas"])),
     )
+
+    # When < 4 faces are detected in a wide shot (or full-bleed crop mode is forced on 4+),
+    # NEVER center blindly between far faces or drop < 4 faces to blurred_fit: instead elect
+    # the largest complete face subset fitting cleanly inside crop_width without cutting any face in half.
+    elected_subset: set[int] | None = None
+    if (not is_clear_dialogue) and (not whole_group_usually_fits):
+        use_subset_crop = (len(foreground_tids) < 4) or (not allow_padded_fallback)
+        if use_subset_crop:
+            subset_votes: dict[frozenset[int], int] = {}
+            subset_scores: dict[frozenset[int], float] = {}
+            subset_zero_hc: dict[frozenset[int], int] = {}
+            for fi in range(n):
+                fdict = shot_tracks[fi]
+                frame_tids = [tid for tid in foreground_ltr if tid in fdict]
+                if not frame_tids:
+                    continue
+                extra_tids = [
+                    tid for tid, d in sorted(fdict.items(), key=lambda kv: kv[1].center_x)
+                    if tid not in frame_tids and d.kind in ("face", "head")
+                ]
+                all_frame_tids = frame_tids + extra_tids
+                items = [
+                    (
+                        (fdict[tid].x, fdict[tid].y, fdict[tid].width, fdict[tid].height),
+                        (float(fdict[tid].area) * max(0.3, float(fdict[tid].confidence)))
+                        if tid in frame_tids
+                        else float(fdict[tid].area) * 0.25,
+                    )
+                    for tid in all_frame_tids
+                ]
+                prio = (all_frame_tids.index(leader_tid),) if (leader_tid is not None and leader_tid in all_frame_tids) else ()
+                chosen_idxs, _, _, zero_hc, _ = choose_best_complete_face_subset(
+                    items,
+                    source_width,
+                    source_height,
+                    crop_width,
+                    crop_height,
+                    priority_indices=prio,
+                )
+                picked_fg = frozenset(all_frame_tids[idx] for idx in chosen_idxs if all_frame_tids[idx] in frame_tids)
+                if not picked_fg and chosen_idxs:
+                    picked_fg = frozenset(all_frame_tids[idx] for idx in chosen_idxs)
+                if picked_fg:
+                    subset_votes[picked_fg] = subset_votes.get(picked_fg, 0) + 1
+                    subset_zero_hc[picked_fg] = subset_zero_hc.get(picked_fg, 0) + (1 if zero_hc else 0)
+                    sc_tot = sum(float(fdict[t].area) * max(0.3, float(fdict[t].confidence)) for t in picked_fg if t in fdict)
+                    subset_scores[picked_fg] = subset_scores.get(picked_fg, 0.0) + sc_tot
+
+            if subset_votes:
+                # Filter out multi-face candidates that cannot stay feasible together across >= 75% of frames
+                total_voted = max(1, sum(subset_votes.values()))
+                eligible = [
+                    sk for sk, vt in subset_votes.items()
+                    if len(sk) == 1 or (vt / total_voted) >= 0.65
+                ] or list(subset_votes.keys())
+                best_sk = max(
+                    eligible,
+                    key=lambda sk: (
+                        1 if subset_zero_hc.get(sk, 0) >= max(1, subset_votes[sk] // 2) else 0,
+                        len(sk),
+                        1 if (leader_tid is not None and leader_tid in sk) else 0,
+                        subset_votes[sk],
+                        1 if primary_tid in sk else 0,
+                        subset_scores.get(sk, 0.0),
+                    ),
+                )
+                elected_subset = set(best_sk)
+            else:
+                elected_subset = {primary_tid}
 
     req_per_frame = []
     for fi in range(n):
@@ -1225,14 +1323,25 @@ def _choose_protected_tracks_for_shot(
         present_fg = [tid for tid in foreground_ltr if tid in fdict]
         if is_clear_dialogue and leaders_per_frame[fi] is not None and leaders_per_frame[fi] in fdict:
             req_per_frame.append([leaders_per_frame[fi]])  # type: ignore[list-item]
+        elif whole_group_usually_fits and present_fg:
+            req_per_frame.append(present_fg)
+        elif elected_subset is not None:
+            chosen = [tid for tid in foreground_ltr if tid in elected_subset and tid in fdict]
+            if chosen:
+                req_per_frame.append(chosen)
+            elif primary_tid in fdict:
+                req_per_frame.append([primary_tid])
+            elif present_fg:
+                req_per_frame.append([present_fg[0]])
+            else:
+                req_per_frame.append([next(iter(fdict))] if fdict else [])
         elif present_fg:
-            # Protect ALL persistent foreground participants simultaneously so group shots
-            # center on the group of faces (or pad cleanly in auto mode if too wide).
+            # 4+ wide group in auto mode -> keep all foreground faces protected for clean blurred-fit layout
             req_per_frame.append(present_fg)
         else:
             req_per_frame.append(list(fdict.keys()))
 
-    return req_per_frame, leaders_per_frame, switches, True
+    return req_per_frame, leaders_per_frame, switches, len(foreground_tids) >= 2
 
 
 def inspect_clip_framing(
@@ -1848,9 +1957,10 @@ def inspect_clip_framing(
         if is_shot_group:
             any_two_person = True
 
-        # Build per-frame protected head boxes & unions
+        # Build per-frame protected head boxes, unselected half-cut guard boxes, & unions
         shot_unions: list[tuple[int, int, int, int] | None] = []
         shot_prefs: list[tuple[float, float] | None] = []
+        shot_excluded_faces: list[list[tuple[int, int, int, int]]] = []
         shot_face_boxes: list[list[FaceBox]] = []
         shot_active_indices: list[int | None] = []
         shot_clipped_logged = False
@@ -1873,6 +1983,12 @@ def inspect_clip_framing(
             boxes_ui: list[FaceBox] = []
             required_pboxes: list[ProtectedBox] = []
             required_raw_dets: list[Detection] = []
+            required_det_tids: list[int] = []
+            excluded_raw_boxes: list[tuple[int, int, int, int]] = []
+            max_frame_face_area = max(
+                (d.area for d in fdict.values() if d.kind in ("face", "head")),
+                default=0,
+            )
             active_idx: int | None = None
 
             # Deterministic LTR sorting for consistent UI ordering
@@ -1926,11 +2042,23 @@ def inspect_clip_framing(
                 if (tid in req_tids) or (not req_tids and not hold_missing_for_rule):
                     required_pboxes.append(hb)
                     required_raw_dets.append(det)
+                    required_det_tids.append(tid)
                     if char_info and char_info["id"] not in focus_used_seen:
                         focus_used_seen.add(char_info["id"])
                         focus_used_ids.append(char_info["id"])
                     if leader_tid == tid or active_idx is None:
                         active_idx = ui_idx
+                elif det.kind in ("face", "head") and (
+                    max_frame_face_area <= 0 or det.area >= max_frame_face_area * 0.18
+                ):
+                    excluded_raw_boxes.append(
+                        (
+                            max(0, int(det.x)),
+                            max(0, int(det.y)),
+                            min(source_width, int(det.x + det.width)),
+                            min(source_height, int(det.y + det.height)),
+                        )
+                    )
 
             # When a face shot already exists, ignore stray motion-only fallback boxes so they never widen/break crop bounds
             if not boxes_ui and shot_fallback_dets[local_i] is not None and not shot_has_faces and not rule_is_center:
@@ -1960,7 +2088,7 @@ def inspect_clip_framing(
             # Single-subject close-up protection: never slice off part of a complete face when
             # crop_width can fit the raw face; only trim excess outer margin when safe, or let
             # padded blurred-fit handle true ultra-close faces in auto mode.
-            if len(required_pboxes) == 1 and not is_shot_group:
+            if len(required_pboxes) == 1:
                 only_pb = required_pboxes[0]
                 if only_pb.width > crop_width or only_pb.height > crop_height:
                     raw_det = required_raw_dets[0] if required_raw_dets else None
@@ -1990,16 +2118,55 @@ def inspect_clip_framing(
                         ]
 
             union_b = union_protected_boxes(required_pboxes)
-            # If a close pair of faces fits within 112% of crop_width (just outer hair margin spillover),
-            # gently trim the outer margins symmetrically so both speakers stay framed without padding.
-            if union_b is not None and len(required_pboxes) >= 2:
-                uw = union_b[2] - union_b[0]
-                if crop_width < uw <= int(crop_width * 1.12):
-                    ucx = 0.5 * (union_b[0] + union_b[2])
-                    half_fit = max(16, (crop_width - 8) / 2.0)
-                    tx0 = max(0, int(round(ucx - half_fit)))
-                    tx1 = min(source_width, tx0 + crop_width - 8)
-                    union_b = (tx0, union_b[1], tx1, union_b[3])
+            # If >= 2 faces fit together cleanly inside crop_width only under snug head margins
+            # (instead of +26% generous hair padding), adopt snug protected boxes. When faces walk
+            # apart mid-shot in a < 4 group (or cropped mode), resolve cleanly to complete subset
+            # rather than forcing padded layout or half-cutting faces!
+            if union_b is not None and len(required_pboxes) >= 2 and required_raw_dets:
+                if compute_feasible_interval_for_union(union_b, source_width, source_height, crop_width, crop_height, align=2) is None:
+                    snug_boxes = [
+                        expand_face_to_protected_head(
+                            d.x, d.y, d.width, d.height,
+                            source_width, source_height,
+                            kind=d.kind, margin_side=0.09, margin_top=0.18, margin_bottom=0.10,
+                            track_id=tid,
+                        )
+                        for tid, d in zip(required_det_tids, required_raw_dets, strict=False)
+                    ]
+                    snug_u = union_protected_boxes(snug_boxes)
+                    if snug_u is not None and compute_feasible_interval_for_union(snug_u, source_width, source_height, crop_width, crop_height, align=2) is not None:
+                        union_b = snug_u
+                    elif (len(fdict) < 4) or (not allow_padded_fallback):
+                        items_f = [
+                            ((d.x, d.y, d.width, d.height), float(d.area) * max(0.3, float(d.confidence)))
+                            for d in required_raw_dets
+                        ]
+                        prio_f = (
+                            (required_det_tids.index(leader_tid),)
+                            if (leader_tid is not None and leader_tid in required_det_tids)
+                            else ()
+                        )
+                        sub_idx, sub_u, _, _, _ = choose_best_complete_face_subset(
+                            items_f,
+                            source_width,
+                            source_height,
+                            crop_width,
+                            crop_height,
+                            priority_indices=prio_f,
+                        )
+                        if sub_idx and sub_u is not None:
+                            sub_set = set(sub_idx)
+                            for k_i, k_det in enumerate(required_raw_dets):
+                                if k_i not in sub_set and k_det.kind in ("face", "head"):
+                                    excluded_raw_boxes.append(
+                                        (
+                                            max(0, int(k_det.x)),
+                                            max(0, int(k_det.y)),
+                                            min(source_width, int(k_det.x + k_det.width)),
+                                            min(source_height, int(k_det.y + k_det.height)),
+                                        )
+                                    )
+                            union_b = sub_u
             if union_b is not None:
                 if union_b[3] > source_height * 0.72:
                     low_face_frames += 1
@@ -2009,6 +2176,7 @@ def inspect_clip_framing(
                 shot_unions.append(None)
                 shot_prefs.append(None)
 
+            shot_excluded_faces.append(excluded_raw_boxes)
             shot_face_boxes.append(boxes_ui)
             shot_active_indices.append(active_idx)
 
@@ -2056,9 +2224,10 @@ def inspect_clip_framing(
                     )
             shot_prefs = smoothed_prefs
 
+        protecting_multiple = any(len(req) >= 2 for req in req_tids_per_frame)
         shot_mode = (
             "active_speaker" if (shot_has_faces and switches > 0)
-            else "group_center" if (shot_has_faces and is_shot_group)
+            else "group_center" if (shot_has_faces and protecting_multiple)
             else "face" if shot_has_faces
             else "person" if shot_has_person
             else "motion" if shot_has_motion
@@ -2094,6 +2263,7 @@ def inspect_clip_framing(
             limits=effective_limits,
             allow_padded_fallback=allow_padded_fallback,
             internal_cut_indices=internal_cuts,
+            excluded_face_boxes=shot_excluded_faces,
         )
         all_shots.append(solution)
 

@@ -23,6 +23,7 @@ from viralcut.ingest.probe import probe_media
 from viralcut.vision.crop_planner import (
     align_down,
     align_up,
+    choose_best_complete_face_subset,
     compute_feasible_interval_for_union,
     evaluate_piecewise_crop_at,
     expand_face_to_protected_head,
@@ -432,8 +433,9 @@ def test_e2e_silent_group_two_people_that_fit_vs_wide_group_padded(tmp_path: Pat
             assert cb.x <= obs.protected_union[0] and cb.x + cb.width >= obs.protected_union[2]
     assert checked_two
 
-    # B) Wide silent group (faces at x=220 and x=1060 -> span 940px > 404px crop -> PADDED FALLBACK!)
-    src_wide = tmp_path / "wide_group.mp4"
+    # B) Wide 2-person shot (< 4 faces, faces at x=220 and x=1060):
+    # Must choose a complete face and stay in 9:16 portrait CROP (not blurred-fit or midpoint cut!).
+    src_wide = tmp_path / "wide_two_faces.mp4"
     frames_wide: list[np.ndarray] = []
     for _ in range(24):
         fr = _draw_textured_bg(1280, 720, (45, 35, 65))
@@ -446,8 +448,13 @@ def test_e2e_silent_group_two_people_that_fit_vs_wide_group_padded(tmp_path: Pat
         src_wide, in_point=0.0, out_point=2.0, source_width=1280, source_height=720,
         target_width=1080, target_height=1920, sample_rate_fps=4.0,
     )
-    assert insp_wide.shots and insp_wide.shots[0].layout == "padded"
-    assert insp_wide.shots[0].tracking_mode == "padded_infeasible"
+    assert insp_wide.shots and insp_wide.shots[0].layout == "crop"
+    cb_wide = insp_wide.crop_box
+    cx_wide = cb_wide.x + cb_wide.width / 2.0
+    # Must frame one complete face cleanly (~220 or ~1060), NEVER empty dead midpoint ~640!
+    assert (cb_wide.x <= 162 and cb_wide.x + cb_wide.width >= 278) or (
+        cb_wide.x <= 1002 and cb_wide.x + cb_wide.width >= 1118
+    ), f"Expected one complete face inside crop, got {cb_wide} (cx={cx_wide})"
 
     plan_wide = build_edit_plan(
         [CandidateClip(id="wide", start=0.0, end=2.0)],
@@ -456,8 +463,8 @@ def test_e2e_silent_group_two_people_that_fit_vs_wide_group_padded(tmp_path: Pat
         media=MediaInfo(path=str(src_wide), duration=2.0, width=1280, height=720, has_audio=True),
         config=PlanConfig(width=1080, height=1920),
     )
-    assert plan_wide.clips[0].crop_strategy == CropStrategy.PAD
-    assert plan_wide.clips[0].framing_mode == "blurred_fit"
+    assert plan_wide.clips[0].crop_strategy == CropStrategy.SMART_FACE
+    assert plan_wide.clips[0].framing_mode == "single_speaker"
 
     out_wide, _ = compute_output_paths(tmp_path / "exp", "p_wide", 0, "wide")
     render_clip(
@@ -465,6 +472,7 @@ def test_e2e_silent_group_two_people_that_fit_vs_wide_group_padded(tmp_path: Pat
             clip_id="wide", index=0, source_path=src_wide, in_point=0.0, out_point=2.0,
             crop_strategy=plan_wide.clips[0].crop_strategy,
             crop_box=plan_wide.clips[0].crop_box,
+            crop_keyframes=plan_wide.clips[0].crop_keyframes,
             output_path=out_wide,
             framing_mode=plan_wide.clips[0].framing_mode,
         ),
@@ -472,7 +480,24 @@ def test_e2e_silent_group_two_people_that_fit_vs_wide_group_padded(tmp_path: Pat
     )
     _assert_face_visible_in_exported_clip(out_wide, 1080, 1920)
 
-    # Now verify explicit "cropped" choice on the SAME wide group keeps 9:16 crop (no padded fallback)
+    # C) Wide 4-face crowd (>= 4 faces across 1280px) -> auto triggers padded blurred-fit,
+    # while explicit "cropped" mode still chooses >= 1 complete face in 9:16 portrait!
+    src_crowd = tmp_path / "wide_crowd4.mp4"
+    frames_crowd: list[np.ndarray] = []
+    for _ in range(24):
+        fr = _draw_textured_bg(1280, 720, (42, 36, 58))
+        for fx in (160, 480, 800, 1120):
+            _draw_face(fr, fx, 310, radius=46)
+        frames_crowd.append(fr)
+    _write_mp4_with_audio(frames_crowd, src_crowd, fps=12.0, audio_freq=None)
+
+    insp_crowd = inspect_clip_framing(
+        src_crowd, in_point=0.0, out_point=2.0, source_width=1280, source_height=720,
+        target_width=1080, target_height=1920, sample_rate_fps=4.0,
+    )
+    assert insp_crowd.shots and insp_crowd.shots[0].layout == "padded"
+    assert insp_crowd.shots[0].tracking_mode == "padded_infeasible"
+
     plan_cropped = build_edit_plan(
         [CandidateClip(id="wide_cropped", start=0.0, end=2.0)],
         source_hash="h_wide_crop",
@@ -563,10 +588,10 @@ def test_e2e_vfr_and_mixed_shot_export(tmp_path: Path) -> None:
     _write_mp4_with_audio(f0, seg0, fps=10.0, audio_freq=300.0)
 
     f1 = []
-    for _ in range(40):  # ~2.0s at 20fps
+    for _ in range(40):  # ~2.0s at 20fps — wide 4-face panel forces padded shot in auto mode
         fr = _draw_textured_bg(1280, 720, (130, 80, 45))
-        _draw_face(fr, 200, 300, radius=55)
-        _draw_face(fr, 1080, 300, radius=55)
+        for fx in (160, 480, 800, 1120):
+            _draw_face(fr, fx, 300, radius=46)
         f1.append(fr)
     _write_mp4_with_audio(f1, seg1, fps=20.0, audio_freq=500.0)
 
@@ -760,11 +785,11 @@ def test_deadzone_and_outlier_rejection_eliminates_camera_shake() -> None:
     assert abs(float(sol[15] - sol[14])) <= 36.0
 
 
-def test_cropped_wide_group_centers_on_group_of_faces(tmp_path: Path) -> None:
-    """When allow_padded_fallback=False ('cropped') on a silent/simultaneous group, center on the group."""
+def test_cropped_wide_group_picks_complete_face_without_half_cuts(tmp_path: Path) -> None:
+    """When allow_padded_fallback=False ('cropped') on wide faces, select complete face(s) rather than empty midpoint."""
     src = tmp_path / "group_cropped.mp4"
     frames: list[np.ndarray] = []
-    # Two faces symmetrically on left (x=280) and right-center (x=880) -> group center is x=580
+    # Two faces on left (x=280) and right (x=880): midpoint 580 would slice/miss both!
     for _ in range(18):
         fr = _draw_textured_bg(1280, 720, (35, 45, 65))
         _draw_face(fr, 280, 300, radius=55)
@@ -786,10 +811,11 @@ def test_cropped_wide_group_centers_on_group_of_faces(tmp_path: Path) -> None:
         override=CropOverride(framing_mode="cropped"),
     )
     assert insp.shots and insp.shots[0].layout == "crop"
-    # Crop center (x + width/2) should sit near the midpoint ~580 rather than snapping solely to 280 or 880
     cb = insp.crop_box
-    crop_cx = cb.x + cb.width / 2.0
-    assert 430.0 <= crop_cx <= 730.0, f"Expected group-centered crop around 580, got {crop_cx}"
+    # Must contain either left face (~225..335) or right face (~825..935) cleanly without cutting the other
+    contains_left = cb.x <= 225 and (cb.x + cb.width) >= 335 and (cb.x + cb.width) <= 825
+    contains_right = cb.x <= 825 and (cb.x + cb.width) >= 935 and cb.x >= 335
+    assert contains_left or contains_right, f"Expected complete non-half-cut face crop, got {cb}"
 
 
 def test_no_faces_best_visuals_saliency_tracks_visual_subject(tmp_path: Path) -> None:
@@ -829,8 +855,8 @@ def test_no_faces_best_visuals_saliency_tracks_visual_subject(tmp_path: Path) ->
     assert s2["x_ratio"] > 0.62
 
 
-def test_studio2_smart_framing_covers_complete_face_and_group_center(tmp_path: Path) -> None:
-    """Studio 2's smart framing helper must find off-center single faces, group centers, and wide-group blurred fit."""
+def test_studio2_smart_framing_fits_max_complete_faces_under_four(tmp_path: Path) -> None:
+    """Studio 2 smart framing chooses complete face(s) for < 4 faces without half-cuts, reserving blurred_fit for >= 4 wide faces."""
     from viralcut.vision.character_scanner import analyze_frame_smart_framing
 
     # 1. Single face on far left (x=240 / 1280 = 0.1875)
@@ -843,7 +869,7 @@ def test_studio2_smart_framing_covers_complete_face_and_group_center(tmp_path: P
     assert res_s["x_ratio"] < 0.32
     assert res_s["use_blurred_fit"] is False
 
-    # 2. Close group of 2 faces centered around x=860 (x=760 and x=960) -> fits crop & centers at ~860
+    # 2. Close pair of 2 faces centered around x=860 (x=760 and x=960) -> fits both completely
     vid_grp_fit = tmp_path / "s2_grp_fit.mp4"
     fr_g = _draw_textured_bg(1280, 720, (30, 40, 55))
     _draw_face(fr_g, 760, 320, radius=52)
@@ -851,18 +877,32 @@ def test_studio2_smart_framing_covers_complete_face_and_group_center(tmp_path: P
     _write_mp4_with_audio([fr_g] * 12, vid_grp_fit, fps=12.0, audio_freq=None)
     res_gf = analyze_frame_smart_framing(vid_grp_fit, t_sec=0.3, target_aspect=9.0 / 16.0)
     assert res_gf["mode"] == "group_center"
+    assert res_gf["face_count"] == 2
     assert 0.56 <= res_gf["x_ratio"] <= 0.78
     assert res_gf["use_blurred_fit"] is False
 
-    # 3. Wide group spanning 200..1080 -> sets use_blurred_fit=True so neither face gets cut off
+    # 3. Wide 2 faces at x=200 and x=1080 (< 4 faces) -> chooses 1 complete face in portrait crop (NO blurred_fit, NO midpoint cut!)
     vid_grp_wide = tmp_path / "s2_grp_wide.mp4"
     fr_w = _draw_textured_bg(1280, 720, (30, 40, 55))
     _draw_face(fr_w, 200, 320, radius=58)
     _draw_face(fr_w, 1080, 320, radius=58)
     _write_mp4_with_audio([fr_w] * 12, vid_grp_wide, fps=12.0, audio_freq=None)
     res_gw = analyze_frame_smart_framing(vid_grp_wide, t_sec=0.3, target_aspect=9.0 / 16.0)
-    assert res_gw["mode"] == "group_center"
-    assert res_gw["use_blurred_fit"] is True
+    assert res_gw["mode"] == "face"
+    assert res_gw["face_count"] == 1
+    assert res_gw["use_blurred_fit"] is False
+    assert res_gw["x_ratio"] < 0.35 or res_gw["x_ratio"] > 0.65
+
+    # 4. Wide 4+ faces (>= 4 faces) across 1280px -> enables blurred_fit to keep entire panel visible
+    vid_crowd4 = tmp_path / "s2_crowd4.mp4"
+    fr_c4 = _draw_textured_bg(1280, 720, (30, 40, 55))
+    for fx in (160, 480, 800, 1120):
+        _draw_face(fr_c4, fx, 320, radius=46)
+    _write_mp4_with_audio([fr_c4] * 12, vid_crowd4, fps=12.0, audio_freq=None)
+    res_c4 = analyze_frame_smart_framing(vid_crowd4, t_sec=0.3, target_aspect=9.0 / 16.0)
+    assert res_c4["mode"] == "group_center"
+    assert res_c4["face_count"] >= 4
+    assert res_c4["use_blurred_fit"] is True
 
 
 def test_secondary_face_dropout_and_occlusion_bridged(tmp_path: Path) -> None:
@@ -911,3 +951,81 @@ def test_tilted_face_detected_by_high_res_rescue() -> None:
     dets = detect_faces_multi(tilted, source_width=960, source_height=540, high_res=True, allow_haar=True)
     assert len(dets) >= 1
     assert any(abs(d.center_x - 480) < 60 and abs(d.center_y - 270) < 60 for d in dets)
+
+
+def test_choose_best_complete_face_subset_maximizes_fit_and_avoids_half_cuts() -> None:
+    """When < 4 faces are present, fit the max number of complete faces cleanly with zero half-cut faces."""
+    # A) 3 faces: A(100..200), B(260..360), C(470..570) in 1280x720 with crop_width=404.
+    # Centered on A+B would cross 474 (slicing C!), so refined interval pulls crop left so cx+404 <= 470!
+    faces_3 = [
+        ((100, 220, 100, 100), 10000.0),
+        ((260, 220, 100, 100), 10000.0),
+        ((470, 220, 100, 100), 10000.0),
+    ]
+    chosen, u_box, ref_iv, zero_hc, worst_hc = choose_best_complete_face_subset(
+        faces_3, 1280, 720, 404, 720
+    )
+    assert len(chosen) == 2
+    assert set(chosen) in ({0, 1}, {1, 2})
+    assert zero_hc is True and worst_hc == 0.0
+    assert u_box is not None and ref_iv is not None
+    rx0, rx1, _, _ = ref_iv
+    for idx_ex in set(range(3)) - set(chosen):
+        ex0, _, ew, _ = faces_3[idx_ex][0]
+        ex1 = ex0 + ew
+        assert (rx0 + 404 <= ex0 or rx0 >= ex1) and (rx1 + 404 <= ex0 or rx1 >= ex1)
+
+    # B) 2 touching-edge faces that exceed crop_width together (A=180..360, B=410..590 -> 410px > 404px):
+    # Must show 1 complete face AND avoid slicing B on the right edge (cx+404 <= 410).
+    faces_2_tight = [
+        ((180, 220, 180, 180), 32400.0),
+        ((410, 220, 180, 180), 28000.0),
+    ]
+    c2, _, iv2, zhc2, _ = choose_best_complete_face_subset(faces_2_tight, 1280, 720, 404, 720)
+    assert c2 == [0]
+    assert zhc2 is True and iv2 is not None
+    assert iv2[1] + 404 <= 410
+    assert iv2[0] <= 180 and iv2[1] + 404 >= 360
+
+    # C) Active speaker on isolated face #2 (x=960..1080) outweighs quiet pair #0,#1 (120..360)
+    faces_prio = [
+        ((120, 220, 110, 110), 12000.0),
+        ((260, 220, 110, 110), 12000.0),
+        ((960, 220, 110, 110), 12000.0),
+    ]
+    c_prio, _, iv_p, zhc_p, _ = choose_best_complete_face_subset(
+        faces_prio, 1280, 720, 404, 720, priority_indices=(2,)
+    )
+    assert c_prio == [2]
+    assert zhc_p is True and iv_p is not None
+    assert iv_p[0] <= 960 and iv_p[1] + 404 >= 1070
+
+
+def test_e2e_three_faces_fits_two_and_excludes_third_cleanly(tmp_path: Path) -> None:
+    """When 3 faces appear (< 4), portrait crop captures the max fitting pair cleanly without half-cutting the 3rd."""
+    src = tmp_path / "three_faces.mp4"
+    frames: list[np.ndarray] = []
+    # Left=210, Mid=420 (210..420 fit together inside 404px crop!), Right=980 (far outside -> excluded cleanly)
+    for _ in range(24):
+        fr = _draw_textured_bg(1280, 720, (32, 42, 58))
+        _draw_face(fr, 210, 310, radius=46)
+        _draw_face(fr, 420, 310, radius=46)
+        _draw_face(fr, 980, 310, radius=46)
+        frames.append(fr)
+    _write_mp4_with_audio(frames, src, fps=12.0, audio_freq=None)
+
+    insp = inspect_clip_framing(
+        src,
+        in_point=0.0,
+        out_point=2.0,
+        source_width=1280,
+        source_height=720,
+        target_width=1080,
+        target_height=1920,
+        sample_rate_fps=4.0,
+    )
+    assert insp.shots and insp.shots[0].layout == "crop"
+    cb = insp.crop_box
+    # Crop contains BOTH x=210 and x=420 faces completely and leaves x=980 completely outside (zero half-cut)
+    assert cb.x <= 164 and (cb.x + cb.width) >= 466
+    assert (cb.x + cb.width) <= 934

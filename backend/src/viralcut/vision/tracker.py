@@ -870,7 +870,7 @@ def summarize_smart_framing(
             ub = min(sh, int(math.ceil(d.y + d.height + pad_bot)))
             cx = 0.5 * (ul + ur)
             cy = 0.5 * (ut + ub)
-            needs_blurred = (d.width * 1.12 > cw) or ((ur - ul) > cw * 1.08)
+            needs_blurred = (d.width * 1.12 > cw) or (d.height * 1.12 > ch)
             return {
                 "mode": "face",
                 "center_x": cx,
@@ -882,14 +882,51 @@ def summarize_smart_framing(
                 "use_blurred_fit": needs_blurred,
             }
 
-        # Group of faces (>= 2): center cleanly on the midpoint of ALL foreground faces
+        from viralcut.vision.crop_planner import choose_best_complete_face_subset
+
+        items = [
+            ((d.x, d.y, d.width, d.height), float(d.area) * max(0.3, float(d.confidence)))
+            for d in fg_faces
+        ]
+        chosen_idxs, u_box, ref_iv, _zero_hc, _worst_hc = choose_best_complete_face_subset(
+            items,
+            sw,
+            sh,
+            cw,
+            ch,
+        )
+
+        # When < 4 faces are detected, NEVER force wide blurred-fit or cut between far faces:
+        # frame the largest complete-face subset (1, 2, or 3 faces) inside cw x ch without slicing any face.
+        # For >= 4 faces, crop directly if all 4+ fit inside crop, else preserve wide group with blurred fit.
+        if chosen_idxs and u_box is not None and ref_iv is not None and (
+            len(fg_faces) < 4 or len(chosen_idxs) == len(fg_faces)
+        ):
+            rx0, rx1, ry0, ry1 = ref_iv
+            u_cx = 0.5 * (u_box[0] + u_box[2])
+            u_cy = 0.5 * (u_box[1] + u_box[3])
+            best_origin_x = max(float(rx0), min(float(rx1), u_cx - cw * 0.5))
+            best_origin_y = max(float(ry0), min(float(ry1), u_cy - ch * 0.5)) if ch < sh else 0.0
+            crop_cx = best_origin_x + cw * 0.5
+            crop_cy = (best_origin_y + ch * 0.5) if ch < sh else u_cy
+            return {
+                "mode": "group_center" if len(chosen_idxs) >= 2 else "face",
+                "center_x": crop_cx,
+                "center_y": crop_cy,
+                "x_ratio": max(0.0, min(1.0, crop_cx / float(sw))),
+                "y_ratio": max(0.0, min(1.0, crop_cy / float(sh))),
+                "union": u_box,
+                "face_count": len(chosen_idxs),
+                "use_blurred_fit": False,
+            }
+
+        # Wide 4+ crowd/panel or ultra-close-up where no single face physically fits inside cw x ch
         ul = max(0, int(math.floor(min(d.x - d.width * 0.22 for d in fg_faces))))
         ur = min(sw, int(math.ceil(max(d.x + d.width * 1.22 for d in fg_faces))))
         ut = max(0, int(math.floor(min(d.y - d.height * 0.32 for d in fg_faces))))
         ub = min(sh, int(math.ceil(max(d.y + d.height * 1.20 for d in fg_faces))))
         group_mid_x = 0.5 * (ul + ur)
         group_mid_y = 0.5 * (ut + ub)
-        group_span = ur - ul
         return {
             "mode": "group_center",
             "center_x": group_mid_x,
@@ -898,7 +935,7 @@ def summarize_smart_framing(
             "y_ratio": max(0.0, min(1.0, group_mid_y / float(sh))),
             "union": (ul, ut, ur, ub),
             "face_count": len(fg_faces),
-            "use_blurred_fit": group_span > int(cw * 1.05),
+            "use_blurred_fit": True,
         }
 
     bodies = [d for d in detections if d.kind in ("person", "upper_body")]

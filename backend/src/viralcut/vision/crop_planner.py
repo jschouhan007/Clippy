@@ -32,11 +32,13 @@ __all__ = [
     "ShotCropSolution",
     "align_down",
     "align_up",
+    "choose_best_complete_face_subset",
     "clamp_aligned",
     "compute_feasible_interval_for_union",
     "evaluate_piecewise_crop_at",
     "expand_face_to_protected_head",
     "plan_shot_crop",
+    "refine_interval_avoiding_half_cuts",
     "solve_constrained_camera_path",
     "union_protected_boxes",
     "validate_shot_crop_containment",
@@ -267,6 +269,234 @@ def compute_feasible_interval_for_union(
     if x_min > x_max or y_min > y_max:
         return None
     return (x_min, x_max, y_min, y_max)
+
+
+def refine_interval_avoiding_half_cuts(
+    base_interval: tuple[int, int, int, int],
+    excluded_raw_boxes: Sequence[tuple[int, int, int, int]],
+    source_width: int,
+    source_height: int,
+    crop_width: int,
+    crop_height: int,
+    *,
+    preferred_x: float | None = None,
+    edge_tol: int = 0,
+    align: int = 2,
+) -> tuple[tuple[int, int, int, int], bool, float]:
+    """Narrow ``base_interval`` so none of ``excluded_raw_boxes`` are sliced half in-frame.
+
+    A face box ``(gx0, gy0, gx1, gy1)`` in ``excluded_raw_boxes`` is kept completely
+    outside ``[cx, cx + crop_width]`` whenever horizontally disjoint sub-intervals inside
+    ``[x_min, x_max]`` exist. Returns ``(refined_interval, zero_half_cuts, worst_overlap_ratio)``.
+    """
+    x_min, x_max, y_min, y_max = base_interval
+    if not excluded_raw_boxes:
+        return base_interval, True, 0.0
+
+    # Consider only excluded faces that vertically overlap the crop's possible Y band
+    cy_lo = y_min
+    cy_hi = y_max + crop_height
+    relevant: list[tuple[int, int, int, int]] = [
+        (int(gx0), int(gy0), int(gx1), int(gy1))
+        for gx0, gy0, gx1, gy1 in excluded_raw_boxes
+        if gx1 > gx0 and gy1 > gy0 and gy1 > cy_lo and gy0 < cy_hi
+    ]
+    if not relevant:
+        return base_interval, True, 0.0
+
+    step = max(1, int(align))
+    tol = max(0, int(edge_tol))
+    segments: list[tuple[int, int]] = [(x_min, x_max)]
+
+    for gx0, _gy0, gx1, _gy1 in relevant:
+        safe_left_max = align_down(float(gx0 - crop_width + tol), step)
+        safe_right_min = align_up(float(gx1 - tol), step)
+        next_segments: list[tuple[int, int]] = []
+        for s0, s1 in segments:
+            if s0 <= safe_left_max:
+                hi = min(s1, safe_left_max)
+                if s0 <= hi:
+                    next_segments.append((s0, hi))
+            if safe_right_min <= s1:
+                lo = max(s0, safe_right_min)
+                if lo <= s1:
+                    next_segments.append((lo, s1))
+        segments = next_segments
+        if not segments:
+            break
+
+    px_ref = float(preferred_x) if preferred_x is not None else 0.5 * (x_min + x_max)
+    if segments:
+        best_seg = min(
+            segments,
+            key=lambda seg: (
+                0.0 if seg[0] <= px_ref <= seg[1] else min(abs(px_ref - seg[0]), abs(px_ref - seg[1])),
+                -(seg[1] - seg[0]),
+            ),
+        )
+        return (best_seg[0], best_seg[1], y_min, y_max), True, 0.0
+
+    # No zero-overlap x exists within [x_min, x_max]: minimize worst partial-face overlap ratio.
+    cand_xs: set[int] = {x_min, x_max}
+    px_clamped = clamp_aligned(px_ref, x_min, x_max, step)
+    cand_xs.add(px_clamped)
+    for gx0, _gy0, gx1, _gy1 in relevant:
+        for edge_val in (gx0 - crop_width + tol, gx1 - tol):
+            if x_min <= edge_val <= x_max:
+                cand_xs.add(clamp_aligned(float(edge_val), x_min, x_max, step))
+    span = max(0, x_max - x_min)
+    if span > step * 4:
+        for k in range(1, 16):
+            cand_xs.add(clamp_aligned(x_min + (span * k) / 16.0, x_min, x_max, step))
+
+    def _worst_frac(cx: int) -> float:
+        worst = 0.0
+        for gx0, _gy0, gx1, _gy1 in relevant:
+            gw = max(1, gx1 - gx0)
+            ov = max(0, min(cx + crop_width, gx1) - max(cx, gx0))
+            if 0 < ov < gw:
+                worst = max(worst, ov / float(gw))
+            elif ov >= gw:
+                # Fully visible inside crop without being in selected subset -> treat as edge bleed if near edge
+                margin = min(gx0 - cx, (cx + crop_width) - gx1)
+                if margin < 0:
+                    worst = max(worst, abs(margin) / float(gw))
+        return worst
+
+    best_x = min(sorted(cand_xs), key=lambda cx: (_worst_frac(cx), abs(cx - px_ref)))
+    worst_f = _worst_frac(best_x)
+    return (best_x, best_x, y_min, y_max), (worst_f <= 0.02), worst_f
+
+
+def choose_best_complete_face_subset(
+    face_items: Sequence[tuple[tuple[int, int, int, int], float]],
+    source_width: int,
+    source_height: int,
+    crop_width: int,
+    crop_height: int,
+    *,
+    priority_indices: Sequence[int] = (),
+    preferred_x: float | None = None,
+    align: int = 2,
+    allow_snug_margin: bool = True,
+) -> tuple[list[int], tuple[int, int, int, int] | None, tuple[int, int, int, int] | None, bool, float]:
+    """Select the largest complete-face subset fitting in crop without cutting faces in half.
+
+    ``face_items`` holds ``((rx, ry, rw, rh), score)`` for detected foreground faces.
+    Guarantees at least 1 complete face whenever physically smaller than ``crop_width x crop_height``,
+    avoids slicing unselected faces across crop edges, and prefers ``priority_indices`` (e.g. active
+    speaker or selected character) when present.
+
+    Returns ``(chosen_indices, union_box, refined_interval, zero_half_cuts, worst_half_cut_frac)``.
+    """
+    n_total = len(face_items)
+    if n_total == 0:
+        return [], None, None, True, 0.0
+
+    # Order indices by prominence if >8 detections so combinatorial search stays bounded (<= 256 subsets)
+    prio_set = {int(i) for i in priority_indices if 0 <= int(i) < n_total}
+    all_raw: list[tuple[int, int, int, int]] = []
+    for (rx, ry, rw, rh), _sc in face_items:
+        x0 = max(0, int(rx))
+        y0 = max(0, int(ry))
+        x1 = min(source_width, int(rx + max(1, rw)))
+        y1 = min(source_height, int(ry + max(1, rh)))
+        all_raw.append((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
+
+    if n_total > 8:
+        ranked = sorted(
+            range(n_total),
+            key=lambda i: (1 if i in prio_set else 0, face_items[i][1]),
+            reverse=True,
+        )[:8]
+        cand_indices = sorted(ranked)
+    else:
+        cand_indices = list(range(n_total))
+
+    # Build ProtectedBoxes under standard margin vs snug margin (for tight multi-face pairs)
+    std_pboxes = [
+        expand_face_to_protected_head(
+            x, y, max(1, w), max(1, h),
+            source_width, source_height,
+            kind="face", margin_side=0.24, margin_top=0.34, margin_bottom=0.20,
+        )
+        for (x, y, w, h), _ in face_items
+    ]
+    snug_pboxes = (
+        [
+            expand_face_to_protected_head(
+                x, y, max(1, w), max(1, h),
+                source_width, source_height,
+                kind="face", margin_side=0.09, margin_top=0.18, margin_bottom=0.10,
+            )
+            for (x, y, w, h), _ in face_items
+        ]
+        if allow_snug_margin
+        else std_pboxes
+    )
+
+    best_key: tuple[Any, ...] | None = None
+    best_result: tuple[list[int], tuple[int, int, int, int] | None, tuple[int, int, int, int] | None, bool, float] = (
+        [], None, None, True, 0.0
+    )
+
+    from itertools import combinations
+
+    m = len(cand_indices)
+    margin_tiers = ((1, std_pboxes), (0, snug_pboxes)) if allow_snug_margin else ((1, std_pboxes),)
+
+    for size in range(m, 0, -1):
+        for subset in combinations(cand_indices, size):
+            subset_set = set(subset)
+            excluded_boxes = [all_raw[i] for i in range(n_total) if i not in subset_set]
+            for margin_tier, pbox_pool in margin_tiers:
+                sub_pboxes = [pbox_pool[i] for i in subset]
+                u_box = union_protected_boxes(sub_pboxes)
+                if u_box is None:
+                    continue
+                base_iv = compute_feasible_interval_for_union(
+                    u_box, source_width, source_height, crop_width, crop_height, align=align
+                )
+                if base_iv is None:
+                    continue
+
+                u_cx = 0.5 * (u_box[0] + u_box[2])
+                target_px = float(preferred_x) if preferred_x is not None else (u_cx - crop_width / 2.0)
+                ref_iv, zero_hc, worst_hc = refine_interval_avoiding_half_cuts(
+                    base_iv,
+                    excluded_boxes,
+                    source_width,
+                    source_height,
+                    crop_width,
+                    crop_height,
+                    preferred_x=target_px,
+                    edge_tol=0,
+                    align=align,
+                )
+                ref_cx_origin = 0.5 * (ref_iv[0] + ref_iv[1])
+                has_prio = 1 if (not prio_set or prio_set.issubset(subset_set)) else 0
+                prio_hits = len(prio_set & subset_set)
+                total_score = sum(float(face_items[i][1]) for i in subset)
+                clean_cut = 1 if (zero_hc or worst_hc <= 0.04) else 0
+                dist_pen = -abs(ref_cx_origin - target_px) if preferred_x is not None else -abs(ref_cx_origin - (u_cx - crop_width / 2.0))
+                cand_key = (
+                    clean_cut,
+                    has_prio,
+                    prio_hits,
+                    -round(worst_hc, 3) if not clean_cut else 0.0,
+                    size,
+                    margin_tier,
+                    round(total_score, 4),
+                    round(dist_pen, 2),
+                )
+                if best_key is None or cand_key > best_key:
+                    best_key = cand_key
+                    best_result = (list(subset), u_box, ref_iv, zero_hc, worst_hc)
+                # Only short-circuit snug margin check when standard margin achieved zero half-cuts
+                if zero_hc:
+                    break
+
+    return best_result
 
 
 @dataclass(frozen=True)
@@ -639,6 +869,7 @@ def plan_shot_crop(
     simplify_for_render: bool = True,
     allow_padded_fallback: bool = True,
     internal_cut_indices: Sequence[int] | None = None,
+    excluded_face_boxes: Sequence[Sequence[tuple[int, int, int, int]]] | None = None,
 ) -> ShotCropSolution:
     """Solve crop-or-padded layout for one shot given per-frame protected head unions."""
     cfg = limits or MotionLimits()
@@ -671,6 +902,7 @@ def plan_shot_crop(
                     simplify_for_render=simplify_for_render,
                     allow_padded_fallback=allow_padded_fallback,
                     internal_cut_indices=None,
+                    excluded_face_boxes=excluded_face_boxes[a:b] if excluded_face_boxes is not None else None,
                 )
                 if sub.layout == "padded" and allow_padded_fallback:
                     return ShotCropSolution(
@@ -879,13 +1111,29 @@ def plan_shot_crop(
     max_y_lim = align_down(max(0, source_height - crop_height), cfg.alignment)
 
     raw_intervals: list[tuple[int, int, int, int] | None] = []
-    for u in protected_unions:
+    for idx_u, u in enumerate(protected_unions):
         if u is None:
             raw_intervals.append(None)
         else:
             bounds = compute_feasible_interval_for_union(
                 u, source_width, source_height, crop_width, crop_height, align=cfg.alignment
             )
+            if bounds is not None and excluded_face_boxes is not None and idx_u < len(excluded_face_boxes):
+                excl = excluded_face_boxes[idx_u]
+                if excl:
+                    pc_u = preferred_centers[idx_u] if idx_u < len(preferred_centers) else None
+                    pref_origin_x = (pc_u[0] - crop_width / 2.0) if pc_u is not None else None
+                    bounds, _, _ = refine_interval_avoiding_half_cuts(
+                        bounds,
+                        excl,
+                        source_width,
+                        source_height,
+                        crop_width,
+                        crop_height,
+                        preferred_x=pref_origin_x,
+                        edge_tol=0,
+                        align=cfg.alignment,
+                    )
             if bounds is None:
                 if not allow_padded_fallback:
                     u_cx = (u[0] + u[2]) / 2.0
