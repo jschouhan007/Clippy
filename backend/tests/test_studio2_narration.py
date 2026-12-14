@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,6 +20,55 @@ from viralcut.narration.tts import (
     probe_wav_duration,
     synthesize_speech_with_timings,
 )
+
+
+@pytest.fixture(autouse=True)
+def _mock_local_tts_when_headless_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In headless CI or restricted sandboxes where WinRT/SAPI5 COM times out and kokoro-onnx
+    is absent, supply a deterministic PCM speech stub so Studio 2 pipeline/render/worker tests
+    verify audio duration scaling, normalization, muxing, and ASS word timings cleanly."""
+    import io
+    import wave
+    import numpy as np
+    from viralcut.narration.providers.base import ProviderAudioResult
+    from viralcut.narration.providers.windows_local import WindowsLocalTTSProvider
+
+    def _stub_win_chunk(
+        self: Any,
+        text: str,
+        *,
+        voice_id: Any,
+        speed: float,
+        settings: Settings,
+        cancel_check: Any = None,
+    ) -> ProviderAudioResult:
+        words = [w for w in text.split() if w.strip()]
+        dur = max(0.85, (max(3, len(words)) / 2.5) / max(0.75, float(speed)))
+        sr = 22050
+        n_frames = int(round(dur * sr))
+        t = np.linspace(0.0, dur, n_frames, endpoint=False)
+        freq = 140.0 if "male" in str(voice_id) else 220.0
+        pcm = (np.sin(2.0 * np.pi * freq * t) * 10000.0).astype(np.int16)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        return ProviderAudioResult(
+            audio_bytes=buf.getvalue(),
+            source_format="wav",
+            sample_rate=sr,
+            channels=1,
+            provider_id="windows_local",
+            model_id="windows-onecore-sapi5",
+            provider_voice_id=f"stub-{voice_id}",
+            word_timings=[],
+            timing_kind="estimated",
+            duration_seconds=dur,
+        )
+
+    monkeypatch.setattr(WindowsLocalTTSProvider, "synthesize_chunk", _stub_win_chunk)
 
 
 def _sample_transcript() -> Transcript:

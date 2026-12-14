@@ -49,11 +49,11 @@ if errorlevel 1 (
     echo [1/2] Backend already listening on port 8000.
 )
 
-REM Start Frontend (Next.js on port 3000) if not already listening
+REM Start Frontend (Next.js loopback-only on 127.0.0.1:3000) if not already listening
 netstat -ano 2>nul | findstr /R /C:":3000 .*LISTENING" >nul
 if errorlevel 1 (
-    echo [2/2] Starting Frontend UI via %PKG_MGR% run %WEB_SCRIPT% ^(http://localhost:3000^)...
-    start "ClipCat AI - Frontend (3000)" /D "%FRONTEND_DIR%" cmd /k "%PKG_MGR% run %WEB_SCRIPT%"
+    echo [2/2] Starting Frontend UI via %PKG_MGR% run %WEB_SCRIPT% ^(http://127.0.0.1:3000^)...
+    start "ClipCat AI - Frontend (3000)" /D "%FRONTEND_DIR%" cmd /k "set HOSTNAME=127.0.0.1 && %PKG_MGR% run %WEB_SCRIPT%"
 ) else (
     echo [2/2] Frontend already listening on port 3000.
 )
@@ -61,11 +61,11 @@ if errorlevel 1 (
 echo.
 echo Waiting for servers to initialize...
 timeout /t 3 /nobreak >nul
-start "" "http://localhost:3000"
+start "" "http://127.0.0.1:3000"
 
 echo.
-echo   Frontend : http://localhost:3000
-echo   Backend  : http://127.0.0.1:8000
+echo   Frontend : http://127.0.0.1:3000 (loopback-only)
+echo   Backend  : http://127.0.0.1:8000 (loopback-only)
 echo   API Docs : http://127.0.0.1:8000/docs
 echo.
 echo Both services are running in their own windows. Close those windows to stop them.

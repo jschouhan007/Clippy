@@ -69,7 +69,9 @@ def get_diagnostics(settings: Settings = Depends(get_current_settings)) -> dict[
 
 @router.get("/providers/status")
 def get_provider_status(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
-    """Return offline AI/GPU engine status and resource budget."""
+    """Return safe, secret-free AI/TTS/Visual/GPU provider status and resource budget."""
+    from viralcut.providers.health import get_safe_provider_status
+
     hw_encoder = "libx264"
     hw_decoder = None
     try:
@@ -81,21 +83,20 @@ def get_provider_status(settings: Settings = Depends(get_current_settings)) -> d
             hw_decoder = detect_hw_decoder()
     except Exception:
         pass
-    return {
-        "local_only": settings.local_only,
-        "llm_provider": settings.llm_provider,
-        "llm_model": settings.llm_model or "none",
-        "has_api_key": False,
-        "has_openrouter_key": False,
-        "whisper_provider": settings.whisper_provider,
-        "whisper_model": settings.whisper_model_size,
-        "whisper_device": settings.whisper_device,
-        "active_tier": "local",
-        "hw_encoder": hw_encoder,
-        "hw_decoder": hw_decoder,
-        "gpu_accelerated": hw_encoder != "libx264",
-        "cpu_thread_budget": get_cpu_thread_budget(getattr(settings, "cpu_threads", 0) or None),
-    }
+
+    status_payload = get_safe_provider_status(settings)
+    status_payload.update(
+        {
+            "whisper_provider": settings.whisper_provider,
+            "whisper_model": settings.whisper_model_size,
+            "whisper_device": settings.whisper_device,
+            "hw_encoder": hw_encoder,
+            "hw_decoder": hw_decoder,
+            "gpu_accelerated": hw_encoder != "libx264",
+            "cpu_thread_budget": get_cpu_thread_budget(getattr(settings, "cpu_threads", 0) or None),
+        }
+    )
+    return status_payload
 
 
 @router.get("/platforms")

@@ -92,12 +92,62 @@ export interface RenderJob {
     crf?: number;
     source_hdr_tonemapped?: boolean;
     encoder?: string;
+    voice_id?: string;
+    tts_provider?: string;
+    tts_model?: string;
+    timing_kind?: "provider_exact" | "estimated" | "none";
     stage_message?: string;
     clip_id?: string;
     clips?: RenderManifestClip[];
     variants?: RenderManifestClip[];
   } | null;
   created_at?: string;
+}
+
+export interface ProviderDescriptor {
+  provider_id: string;
+  display_name: string;
+  model_id: string;
+  is_remote: boolean;
+  configured: boolean;
+  state: "configured" | "available" | "disabled" | "rate-limited" | "error" | "not checked";
+  capabilities: {
+    text: boolean;
+    image: boolean;
+    video: boolean;
+    tts: boolean;
+    timings: boolean;
+    streaming: boolean;
+    asr: boolean;
+  };
+  reason: string;
+}
+
+export interface ProjectVisualConsentInfo {
+  project_id: string;
+  global_visual_enabled: boolean;
+  local_only: boolean;
+  provider: string;
+  model: string;
+  disclosure: string;
+  consent: {
+    approved: boolean;
+    acknowledged_disclosure: boolean;
+    approved_for_source_hash: string;
+    valid_for_current_source: boolean;
+    recorded_at?: string | null;
+    revoked_at?: string | null;
+  };
+  visual_analysis_status?: {
+    status: "completed" | "skipped" | "failed";
+    skip_reason?: string | null;
+    provider?: string;
+    model?: string;
+    frames_sent?: number;
+    frames_skipped_privacy?: number;
+    summary?: string;
+    source_hash?: string;
+  } | null;
 }
 
 export interface ProviderStatus {
@@ -107,10 +157,17 @@ export interface ProviderStatus {
   has_api_key: boolean;
   openrouter_model?: string;
   has_openrouter_key?: boolean;
+  has_fish_key?: boolean;
+  has_groq_key?: boolean;
+  cloud_visual_enabled?: boolean;
+  cloud_visual_require_project_consent?: boolean;
+  visual_model?: string;
+  tts_order?: string[];
+  providers?: Record<string, ProviderDescriptor>;
   whisper_provider?: string;
   whisper_model: string;
   whisper_device: string;
-  active_tier: "local" | "hosted";
+  active_tier: "local" | "hybrid" | "hosted";
   hw_encoder?: string;
   hw_decoder?: string | null;
   gpu_accelerated?: boolean;

@@ -293,6 +293,14 @@ def _run_autopilot_task(
                 stage_message="Analyzing viral hooks, topics & speaker turns...",
             )
 
+            # 2b. Optional Privacy-Gated Cloud Visual Analysis (skips automatically if unapproved/disabled)
+            try:
+                from viralcut.intelligence.visual_stage import VisualAnalysisStage
+
+                VisualAnalysisStage(database_url=database_url).run(ctx)
+            except Exception as vis_exc:
+                _logger.debug("Optional visual stage skipped/non-fatal: %s", vis_exc)
+
             # 3 & 4. Candidate selection / filtering
             if selected_clip_ids:
                 all_candidates = db_ops.get_candidates(session, project_id)

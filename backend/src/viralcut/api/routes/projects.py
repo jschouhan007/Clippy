@@ -108,6 +108,8 @@ class ProjectResponse(BaseModel):
     progress: float | None = None
     stage_message: str | None = None
     error: str | None = None
+    visual_consent: dict[str, Any] | None = None
+    visual_analysis_status: dict[str, Any] | None = None
     created_at: str | None = None
     updated_at: str | None = None
 
@@ -189,6 +191,8 @@ def _format_project(proj: db_ops.Project) -> dict[str, Any]:
         "progress": import_status.get("progress", default_progress),
         "stage_message": import_status.get("stage_message"),
         "error": import_status.get("error"),
+        "visual_consent": settings_json.get("cloud_visual_consent") if isinstance(settings_json, dict) else None,
+        "visual_analysis_status": settings_json.get("visual_analysis_status") if isinstance(settings_json, dict) else None,
         "created_at": proj.created_at.isoformat() if proj.created_at else None,
         "updated_at": proj.updated_at.isoformat() if proj.updated_at else None,
     }
@@ -1500,3 +1504,112 @@ def pick_project_character_at_frame(
         "matched_existing": matched_existing,
         "plan": _public_character_focus(updated_plan),
     }
+
+
+# ---------------------------------------------------------------------------
+# Project-Level Privacy Consent for Cloud Visual Analysis
+# ---------------------------------------------------------------------------
+class VisualConsentUpdateRequest(BaseModel):
+    approved: bool
+    acknowledged_disclosure: bool = False
+
+
+_VISUAL_DISCLOSURE_NOTICE = (
+    "NVIDIA Nemotron 3.5 Super VL (free) on OpenRouter is a public free endpoint. "
+    "Requests may be logged and used under NVIDIA/OpenRouter terms. Do NOT enable this for "
+    "personal, confidential, or identifiable face/voice footage. Local face detection runs first "
+    "to skip face frames, but automated detection can miss faces and is not a privacy guarantee."
+)
+
+
+@router.get("/{project_id}/visual-consent")
+def get_project_visual_consent(
+    project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Return project cloud-visual consent state, disclosure, and visual stage status."""
+    project = require_owned_project(db, project_id, user)
+    sjson = project.settings_json if isinstance(project.settings_json, dict) else {}
+    consent = sjson.get("cloud_visual_consent") if isinstance(sjson.get("cloud_visual_consent"), dict) else {}
+    vis_status = sjson.get("visual_analysis_status") if isinstance(sjson.get("visual_analysis_status"), dict) else None
+    src_hash = project.source_hash or ""
+    is_valid_for_source = bool(
+        consent.get("approved")
+        and consent.get("acknowledged_disclosure")
+        and src_hash
+        and consent.get("approved_for_source_hash") == src_hash
+    )
+    return {
+        "project_id": project_id,
+        "global_visual_enabled": bool(not settings.local_only and settings.cloud_visual_enabled),
+        "local_only": bool(settings.local_only),
+        "provider": settings.visual_provider,
+        "model": settings.visual_model,
+        "disclosure": _VISUAL_DISCLOSURE_NOTICE,
+        "consent": {
+            "approved": bool(consent.get("approved", False)),
+            "acknowledged_disclosure": bool(consent.get("acknowledged_disclosure", False)),
+            "approved_for_source_hash": consent.get("approved_for_source_hash", ""),
+            "valid_for_current_source": is_valid_for_source,
+            "recorded_at": consent.get("recorded_at"),
+            "revoked_at": consent.get("revoked_at"),
+        },
+        "visual_analysis_status": vis_status,
+    }
+
+
+@router.put("/{project_id}/visual-consent")
+def update_project_visual_consent(
+    project_id: str,
+    payload: VisualConsentUpdateRequest,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Explicitly grant or revoke project consent for cloud visual analysis."""
+    project = require_owned_project(db, project_id, user)
+    if payload.approved and not payload.acknowledged_disclosure:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You must acknowledge the privacy disclosure before approving cloud visual analysis.",
+        )
+
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    src_hash = project.source_hash or ""
+    if payload.approved:
+        consent_obj = {
+            "approved": True,
+            "acknowledged_disclosure": True,
+            "approved_for_source_hash": src_hash,
+            "recorded_at": now_iso,
+            "revoked_at": None,
+        }
+    else:
+        existing = (project.settings_json or {}).get("cloud_visual_consent") or {}
+        consent_obj = {
+            "approved": False,
+            "acknowledged_disclosure": False,
+            "approved_for_source_hash": "",
+            "recorded_at": existing.get("recorded_at"),
+            "revoked_at": now_iso,
+        }
+
+    next_settings = dict(project.settings_json or {})
+    next_settings["cloud_visual_consent"] = consent_obj
+    if not payload.approved:
+        next_settings["visual_analysis_status"] = {
+            "status": "skipped",
+            "skip_reason": "Project cloud visual consent revoked by user.",
+            "provider": settings.visual_provider,
+            "model": settings.visual_model,
+            "frames_sent": 0,
+            "frames_skipped_privacy": 0,
+            "summary": "",
+            "source_hash": src_hash,
+        }
+    project.settings_json = next_settings
+    db.commit()
+    db.refresh(project)
+    return get_project_visual_consent(project_id, user=user, db=db, settings=settings)

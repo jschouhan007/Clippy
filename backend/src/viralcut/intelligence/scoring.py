@@ -20,6 +20,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+import re
+from typing import Any
 
 from viralcut.core.cache import CacheKey, StageCache
 from viralcut.core.logging import get_logger
@@ -63,6 +65,7 @@ class ScoringOutcome:
     llm_reason: str | None = None
     llm_coverage: int = 0
     rule_scores: dict[str, RuleScore] = field(default_factory=dict)
+    visual_status: str = "not_available"
 
     def sorted_candidates(self) -> list[CandidateClip]:
         """Return candidates ordered by their final score (descending, stable)."""
@@ -128,6 +131,8 @@ class CandidateScorer:
         candidates: Sequence[CandidateClip],
         *,
         source_hash: str = "",
+        visual_analysis: Any = None,
+        visual_weight: float = 0.0,
     ) -> ScoringOutcome:
         """Score ``candidates``; deterministic given the same inputs + LLM cache."""
         ordered = list(candidates)
@@ -139,6 +144,16 @@ class CandidateScorer:
         llm_used = judgement is not None and len(judgement.scores) > 0
         path = ScoringPath.LLM if llm_used else ScoringPath.RULES
         by_index = judgement.by_index() if judgement is not None else {}
+
+        vis_frames = []
+        vis_status = "not_available"
+        if visual_analysis is not None:
+            vis_status = str(getattr(visual_analysis, "status", "not_available") or "not_available")
+            if vis_status == "completed":
+                vis_frames = [
+                    f for f in (getattr(visual_analysis, "frames", None) or []) if getattr(f, "t_sec", None) is not None
+                ]
+        eff_vis_weight = max(0.0, min(0.35, float(visual_weight or 0.0)))
 
         merged: list[CandidateClip] = []
         coverage = 0
@@ -170,6 +185,16 @@ class CandidateScorer:
             else:
                 scores["final"] = _clamp(rule.combined)
 
+            if vis_frames:
+                vis_score, evidence = _score_visual_alignment(candidate, vis_frames)
+                scores["visual_relevance"] = vis_score
+                if eff_vis_weight > 0.0:
+                    scores["final"] = _clamp(
+                        (1.0 - eff_vis_weight) * scores["final"] + eff_vis_weight * vis_score
+                    )
+                if evidence:
+                    rationale = f"{rationale} | visual: {evidence}".strip()
+
             merged.append(
                 candidate.model_copy(
                     update={
@@ -195,6 +220,7 @@ class CandidateScorer:
             llm_reason=reason,
             llm_coverage=coverage,
             rule_scores=rule_scores,
+            visual_status=vis_status,
         )
 
     def _obtain_judgement(
@@ -226,6 +252,34 @@ class CandidateScorer:
             return None, "llm call failed or returned invalid output"
         self._store_judgement(candidate_hash, judgement)
         return judgement, None
+
+
+def _score_visual_alignment(candidate: CandidateClip, frames: list[Any]) -> tuple[float, str]:
+    """Compare candidate transcript window against local-timestamped visual observations."""
+    matching = [
+        f for f in frames if (candidate.start - 1.2) <= float(f.t_sec) <= (candidate.end + 1.2)
+    ]
+    if not matching:
+        return 0.5, ""
+
+    cand_tokens = {
+        w.lower()
+        for w in re.findall(r"[a-zA-Z0-9]{4,}", candidate.text or "")
+    }
+    vis_tokens: set[str] = set()
+    snippets: list[str] = []
+    for f in matching:
+        for obj in (getattr(f, "salient_objects", None) or []):
+            vis_tokens.update(w.lower() for w in re.findall(r"[a-zA-Z0-9]{4,}", str(obj)))
+        for obs in (getattr(f, "observations", None) or []):
+            desc = str(getattr(obs, "description", "") or "")
+            vis_tokens.update(w.lower() for w in re.findall(r"[a-zA-Z0-9]{4,}", desc))
+            if desc and len(snippets) < 2:
+                snippets.append(f"@{float(f.t_sec):.1f}s {desc[:80]}")
+
+    overlap = len(cand_tokens & vis_tokens) if (cand_tokens and vis_tokens) else 0
+    base = 0.55 + min(0.20, 0.06 * len(matching)) + min(0.25, 0.08 * overlap)
+    return round(_clamp(base), 4), "; ".join(snippets)
 
 
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:

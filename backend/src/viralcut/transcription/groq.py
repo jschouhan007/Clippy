@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from viralcut.core.exceptions import TranscriptionError
-from viralcut.core.logging import get_logger
+from viralcut.core.logging import get_logger, redact_secrets
 from viralcut.core.schemas import Transcript
 from viralcut.transcription.whisper import build_transcript
 
@@ -58,7 +58,7 @@ def transcribe_audio_groq(
             response = client.post(url, headers=headers, data=data, files=files)
             if response.status_code != 200:
                 raise TranscriptionError(
-                    f"Groq Whisper API returned {response.status_code}: {response.text}"
+                    redact_secrets(f"Groq Whisper API returned {response.status_code}: {response.text[:240]}")
                 )
             result = response.json()
 

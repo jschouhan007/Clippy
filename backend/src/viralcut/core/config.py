@@ -14,16 +14,19 @@ import os
 import secrets
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .paths import default_paths
 
 Environment = Literal["development", "staging", "production", "test"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-LLMProvider = Literal["none", "ollama", "openai-compatible", "openrouter", "gemini"]
+LLMProvider = Literal["none", "ollama", "openai-compatible", "openrouter", "groq"]
+VisualProvider = Literal["none", "openrouter_nemotron"]
+TTSProvider = Literal["fish_audio", "heygen_openrouter", "kokoro_local", "windows_local"]
+TTSSecondaryProvider = Literal["fish_audio", "heygen_openrouter", "kokoro_local", "windows_local", "none"]
 
 
 _REPO_ROOT_ENV = Path(__file__).resolve().parents[4] / ".env"
@@ -100,10 +103,43 @@ class Settings(BaseSettings):
     #: Blend weight of LLM judgement when merging with rule scores (0..1).
     llm_weight: float = 0.45
 
-    # --- OpenRouter provider (NVIDIA Nemotron, etc.) ---------------------
+    # --- OpenRouter provider (NVIDIA Nemotron 3.5 Super VL free, etc.) ---
     openrouter_api_key: str | None = None
-    openrouter_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    # --- Groq LPU provider (Whisper Turbo ASR + fast text LLM) -----------
+    groq_api_key: str | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str = "llama-3.3-70b-versatile"
+
+    # --- Cloud visual analysis (opt-in per project + privacy gate) -------
+    visual_provider: VisualProvider = "openrouter_nemotron"
+    visual_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    cloud_visual_enabled: bool = False
+    cloud_visual_require_project_consent: bool = True
+    visual_max_frames_per_request: int = 20
+    visual_max_image_edge: int = 1024
+    visual_request_timeout_seconds: float = 90.0
+    #: Feature-flagged candidate ranking signal weight (default 0.0 until evaluated).
+    visual_ranking_weight: float = 0.0
+
+    # --- Cloud & Local TTS orchestrator (Fish -> HeyGen -> Kokoro -> Win) --
+    tts_primary: TTSProvider = "fish_audio"
+    tts_fish_model: str = "s3-pro-free"
+    tts_fish_openrouter_model: str = "fish-audio/s3-pro:free"
+    tts_fish_base_url: str = "https://api.fish.audio/v1"
+    fish_api_key: str | None = None
+    tts_secondary: TTSSecondaryProvider = "heygen_openrouter"
+    tts_heygen_model: str = "heygen/heygen-voice-1-turbo:free"
+    tts_local_fallback: bool = True
+    tts_cache_enabled: bool = True
+    tts_request_timeout_seconds: float = 90.0
+
+    # --- Diagnostics & Paid-Model Safety Lock ----------------------------
+    provider_diagnostics: bool = False
+    #: Must be explicitly True to allow paid model IDs (prevents accidental charges).
+    allow_paid_models: bool = False
 
     # --- Candidate generation / ranking ----------------------------------
     #: Target number of final clips (blueprint default range 3-5).
@@ -201,6 +237,24 @@ class Settings(BaseSettings):
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: Any,
+        env_settings: Any,
+        dotenv_settings: Any,
+        file_secret_settings: Any,
+    ) -> tuple[Any, ...]:
+        """Ignore repo root .env during offline pytest runs so real developer secrets never leak."""
+        in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        allow_live = os.environ.get("CLIPPY_LIVE_PROVIDER_TESTS", "").strip() == "1"
+        explicit_env_file = getattr(dotenv_settings, "env_file", None)
+        is_default_repo_env = explicit_env_file in ((str(_REPO_ROOT_ENV), ".env"), None)
+        if in_pytest and not allow_live and is_default_repo_env:
+            return (init_settings, env_settings, file_secret_settings)
+        return (init_settings, env_settings, dotenv_settings, file_secret_settings)
+
     # ------------------------------------------------------------------
     # Validation
     # ------------------------------------------------------------------
@@ -249,9 +303,63 @@ class Settings(BaseSettings):
             return value.expanduser()
         return Path(str(value)).expanduser()
 
+    @model_validator(mode="after")
+    def _enforce_free_model_defaults(self) -> Settings:
+        """Prevent accidental selection of paid provider models unless explicitly opted in."""
+        if not self.allow_paid_models:
+            if self.tts_fish_model.strip() == "s3-pro":
+                raise ValueError(
+                    "Paid Fish Audio model 's3-pro' is blocked by default; use 's3-pro-free' "
+                    "or explicitly set VIRALCUT_ALLOW_PAID_MODELS=true."
+                )
+            if self.tts_fish_openrouter_model.strip() == "fish-audio/s3-pro":
+                raise ValueError(
+                    "Paid OpenRouter Fish Audio model 'fish-audio/s3-pro' is blocked by default; "
+                    "use 'fish-audio/s3-pro:free' or set VIRALCUT_ALLOW_PAID_MODELS=true."
+                )
+            if self.tts_heygen_model.strip() == "heygen/heygen-voice-1-turbo":
+                raise ValueError(
+                    "Paid HeyGen model 'heygen/heygen-voice-1-turbo' is blocked by default; "
+                    "use 'heygen/heygen-voice-1-turbo:free' or set VIRALCUT_ALLOW_PAID_MODELS=true."
+                )
+            if "nemotron" in (self.visual_model or "") and not (self.visual_model or "").strip().endswith(":free"):
+                raise ValueError(
+                    "Paid Nemotron visual model is blocked by default; use ':free' or set VIRALCUT_ALLOW_PAID_MODELS=true."
+                )
+            if (
+                self.llm_provider == "openrouter"
+                and "nemotron" in (self.openrouter_model or "")
+                and not (self.openrouter_model or "").strip().endswith(":free")
+            ):
+                raise ValueError(
+                    "Paid OpenRouter Nemotron model is blocked by default; use ':free' or set VIRALCUT_ALLOW_PAID_MODELS=true."
+                )
+        return self
+
     # ------------------------------------------------------------------
     # Resolved helpers
     # ------------------------------------------------------------------
+    def resolved_openrouter_api_key(self) -> str | None:
+        val = (self.openrouter_api_key or "").strip()
+        if not val:
+            val = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        return val or None
+
+    def resolved_fish_api_key(self) -> str | None:
+        val = (self.fish_api_key or "").strip()
+        if not val:
+            val = os.environ.get("FISH_API_KEY", "").strip()
+        return val or None
+
+    def resolved_groq_api_key(self) -> str | None:
+        val = (self.groq_api_key or "").strip()
+        if not val and self.llm_api_key and (
+            self.llm_provider == "groq" or "groq" in (self.llm_base_url or "").lower()
+        ):
+            val = self.llm_api_key.strip()
+        if not val:
+            val = os.environ.get("GROQ_API_KEY", "").strip()
+        return val or None
     def resolved_app_data_dir(self) -> Path:
         """Return the app data directory, applying the per-OS default."""
         return self.app_data_dir or default_paths().app_data_dir

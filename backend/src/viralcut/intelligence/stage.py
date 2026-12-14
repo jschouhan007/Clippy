@@ -416,6 +416,7 @@ class RankStage(PipelineStage):
             "model": active_model,
             "local_only": settings.local_only,
             "llm_weight": settings.llm_weight,
+            "visual_ranking_weight": float(getattr(settings, "visual_ranking_weight", 0.0) or 0.0),
             "target_clip_duration": settings.target_clip_duration,
             "strict_under_1min": bool(getattr(settings, "strict_under_1min", False)),
             "clickbait_hooks": bool(getattr(settings, "clickbait_hooks", False)),
@@ -485,8 +486,15 @@ class RankStage(PipelineStage):
         scorer = self._resolve_scorer(ctx)
         queue.mark_running(self.name, self.version)
         try:
+            settings = self._resolve_settings(ctx)
+            visual_art = ctx.artifacts.get("visual_analysis")
             effective_hash = f"{ctx.project_id[:12]}_{ctx.source_hash}" if ctx.project_id else ctx.source_hash
-            outcome = scorer.score(candidate_result.candidates, source_hash=effective_hash)
+            outcome = scorer.score(
+                candidate_result.candidates,
+                source_hash=effective_hash,
+                visual_analysis=visual_art,
+                visual_weight=float(getattr(settings, "visual_ranking_weight", 0.0) or 0.0),
+            )
 
             # Analytics feedback loop: if historical analytics show a strong winning duration
             # preference, apply a small bounded affinity adjustment without overpowering core signals.

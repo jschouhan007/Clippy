@@ -5,10 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import inspect
+import os
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from viralcut import __version__
 from viralcut.api.routes import api_router
@@ -66,7 +69,63 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
-    async def security_headers_middleware(request: Request, call_next: Any) -> Response:
+    async def local_loopback_guard_middleware(request: Request, call_next: Any) -> Response:
+        """Block non-loopback Host/Origin/proxy-forwarded LAN requests in local desktop mode."""
+        allow_lan = os.environ.get("VIRALCUT_ALLOW_LAN", "").strip().lower() in {"1", "true", "yes"}
+        settings_now = get_settings()
+        if not allow_lan and settings_now.environment != "production":
+            loopback_hosts = {"127.0.0.1", "::1", "[::1]", "localhost", "testclient", "testserver"}
+
+            def _extract_host(raw: str) -> str:
+                val = raw.strip().lower()
+                if val.startswith("["):
+                    end = val.find("]")
+                    return val[: end + 1] if end != -1 else val
+                return val.split(":", 1)[0]
+
+            client_host = (request.client.host if request.client else "") or ""
+            if client_host and client_host.lower() not in loopback_hosts:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Local studio API only accepts loopback connections."},
+                )
+
+            host_hdr = request.headers.get("host")
+            if host_hdr and _extract_host(host_hdr) not in loopback_hosts:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Invalid Host header for local studio API."},
+                )
+
+            fwd_host = request.headers.get("x-forwarded-host")
+            if fwd_host:
+                first_fwd_host = fwd_host.split(",", 1)[0].strip()
+                if first_fwd_host and _extract_host(first_fwd_host) not in loopback_hosts:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Forwarded LAN proxy access is blocked in local mode."},
+                    )
+
+            fwd_for = request.headers.get("x-forwarded-for")
+            if fwd_for:
+                for hop in fwd_for.split(","):
+                    h = hop.strip().lower()
+                    if h and h not in loopback_hosts:
+                        return JSONResponse(
+                            status_code=403,
+                            content={"detail": "Forwarded non-loopback client IP is blocked in local mode."},
+                        )
+
+            origin_hdr = request.headers.get("origin")
+            if origin_hdr:
+                parsed_origin = urlparse(origin_hdr)
+                origin_host = (parsed_origin.hostname or "").lower()
+                if origin_host and origin_host not in {"127.0.0.1", "localhost", "::1"}:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Untrusted Origin blocked in local studio mode."},
+                    )
+
         response: Response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")

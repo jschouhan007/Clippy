@@ -50,7 +50,7 @@ def test_get_settings_is_cached() -> None:
 def test_openrouter_settings_default_to_unset() -> None:
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
     assert settings.openrouter_api_key is None
-    assert settings.openrouter_model == "nvidia/nemotron-3-ultra-550b-a55b:free"
+    assert settings.openrouter_model == "nvidia/nemotron-3.5-super-vl:free"
     assert settings.openrouter_base_url == "https://openrouter.ai/api/v1"
 
 

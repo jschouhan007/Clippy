@@ -14,6 +14,7 @@ NarratorVoiceId = Literal[
     "female_story",
     "female_warm",
 ]
+TimingKind = Literal["provider_exact", "estimated", "none"]
 NarrationStyle = Literal["viral_storyteller", "dramatic_doc", "fast_recap", "hot_take"]
 TransitionPack = Literal["viral_max", "story_cinematic", "chaotic_memes", "clean_recap"]
 CaptionAnimStyle = Literal["bounce", "pop", "wiggle", "glitch_reveal", "pulse"]
@@ -21,7 +22,7 @@ OriginalAudioMode = Literal["duck_low", "duck_medium", "mute"]
 
 
 class NarratorVoiceSpec(BaseModel):
-    """Metadata describing one of the built-in offline narrator voices."""
+    """Metadata describing one of the built-in narrator voices."""
 
     id: NarratorVoiceId
     name: str
@@ -29,6 +30,8 @@ class NarratorVoiceSpec(BaseModel):
     tagline: str
     sample_text: str
     available: bool = True
+    fish_voice_id: str | None = None
+    heygen_voice_id: str | None = None
 
 
 class NarrationBeat(BaseModel):
@@ -116,3 +119,6 @@ class NarratedRenderResult(BaseModel):
     word_count: int
     voice_id: NarratorVoiceId
     encoder: str = "libx264"
+    tts_provider: str = "kokoro_local"
+    tts_model: str = ""
+    timing_kind: TimingKind = "estimated"

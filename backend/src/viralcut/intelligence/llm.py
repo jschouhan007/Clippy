@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from viralcut.core.config import Settings, get_settings
 from viralcut.core.hashing import hash_payload, short_hash
-from viralcut.core.logging import get_logger
+from viralcut.core.logging import get_logger, redact_secrets
 from viralcut.core.schemas import CandidateClip
 
 __all__ = [
@@ -206,13 +206,16 @@ class _OpenAICompatibleClient:
             ],
         }
         headers = {"Authorization": f"Bearer {self._api_key}", **self._extra_headers}
-        with httpx.Client(timeout=self._timeout) as client:
-            response = client.post(url, json=payload, headers=headers)
-            if response.status_code == 400 and "response_format" in payload:
-                fallback_payload = {k: v for k, v in payload.items() if k != "response_format"}
-                response = client.post(url, json=fallback_payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+        try:
+            with httpx.Client(timeout=self._timeout) as client:
+                response = client.post(url, json=payload, headers=headers)
+                if response.status_code == 400 and "response_format" in payload:
+                    fallback_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                    response = client.post(url, json=fallback_payload, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+        except Exception as exc:
+            raise LLMResponseError(redact_secrets(f"LLM HTTP request failed: {exc}")) from exc
         return str(data["choices"][0]["message"]["content"])
 
 
@@ -287,16 +290,18 @@ class LLMRouter:
         client_factory: ClientFactory | None = None,
     ) -> LLMRouter:
         resolved = settings or get_settings()
+        or_key = resolved.resolved_openrouter_api_key()
+        groq_key = resolved.resolved_groq_api_key()
         fallback_client = None
-        if not resolved.local_only and resolved.openrouter_api_key and resolved.llm_provider != "openrouter":
+        if not resolved.local_only and or_key and resolved.llm_provider != "openrouter":
             fallback_client = _OpenAICompatibleClient(
                 base_url=resolved.openrouter_base_url or "https://openrouter.ai/api/v1",
-                api_key=resolved.openrouter_api_key,
+                api_key=or_key,
                 model=resolved.openrouter_model,
                 timeout=resolved.llm_timeout_seconds,
                 extra_headers={
-                    "HTTP-Referer": "https://viralcut.ai",
-                    "X-Title": "ViralCut AI",
+                    "HTTP-Referer": "https://clippy.local",
+                    "X-Title": "Clippy AI Studio",
                 },
             )
 
@@ -307,8 +312,12 @@ class LLMRouter:
 
         if provider == "openrouter":
             base_url = resolved.openrouter_base_url or "https://openrouter.ai/api/v1"
-            api_key = resolved.openrouter_api_key or resolved.llm_api_key
+            api_key = or_key or resolved.llm_api_key
             model = resolved.openrouter_model or resolved.llm_model
+        elif provider == "groq":
+            base_url = resolved.groq_base_url or "https://api.groq.com/openai/v1"
+            api_key = groq_key or resolved.llm_api_key
+            model = resolved.llm_model or resolved.groq_model
 
         return cls(
             provider=provider,
@@ -324,7 +333,7 @@ class LLMRouter:
     @property
     def is_remote(self) -> bool:
         """Return whether the provider talks to a remote/network endpoint."""
-        return self.provider in {"openai-compatible", "openrouter", "gemini"}
+        return self.provider in {"openai-compatible", "openrouter", "groq", "gemini"}
 
     def unavailability_reason(self) -> str | None:
         """Return a human-readable reason the LLM cannot be used, or ``None``.
@@ -334,6 +343,8 @@ class LLMRouter:
         """
         if self.provider in {"none", "", "disabled"}:
             return "llm provider disabled (provider=none)"
+        if self.provider == "gemini":
+            return "gemini provider is disabled (unimplemented)"
         if self.local_only and self.is_remote:
             return "local_only is enabled; refusing remote LLM call"
         if self.provider == "openai-compatible":
@@ -348,6 +359,11 @@ class LLMRouter:
                 return "openrouter provider requires openrouter_api_key or llm_api_key"
             if not self.model:
                 return "openrouter provider requires openrouter_model or llm_model"
+        elif self.provider == "groq":
+            if not self.api_key:
+                return "groq provider requires groq_api_key or llm_api_key"
+            if not self.model:
+                return "groq provider requires groq_model or llm_model"
         elif self.provider == "ollama":
             if not self.model:
                 return "ollama provider requires llm_model"
@@ -383,9 +399,18 @@ class LLMRouter:
                 model=self.model,
                 timeout=self.timeout,
                 extra_headers={
-                    "HTTP-Referer": "https://viralcut.ai",
-                    "X-Title": "ViralCut AI",
+                    "HTTP-Referer": "https://clippy.local",
+                    "X-Title": "Clippy AI Studio",
                 },
+            )
+        elif self.provider == "groq":
+            assert self.api_key and self.model  # guarded above
+            base_url = self.base_url or "https://api.groq.com/openai/v1"
+            self._client = _OpenAICompatibleClient(
+                base_url=base_url,
+                api_key=self.api_key,
+                model=self.model,
+                timeout=self.timeout,
             )
         elif self.provider == "ollama":
             assert self.model  # guarded above

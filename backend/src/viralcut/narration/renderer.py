@@ -426,6 +426,9 @@ def render_narrated_clip(
 
         # 1. Synthesize each beat with calibrated word-level timestamps
         synthesized_segments: list[tuple[Path, list[TranscriptWord], NarrationBeat]] = []
+        used_providers: list[str] = []
+        used_models: list[str] = []
+        used_timing_kinds: list[str] = []
         for idx, beat in enumerate(plan.beats):
             if is_render_job_cancelled():
                 raise FFmpegCancelledError("Render cancelled by user during voice synthesis.")
@@ -436,7 +439,12 @@ def render_narrated_clip(
                 voice_id=config.voice_id,
                 speed=config.voice_speed,
                 cache_dir=cache_dir,
+                settings=settings,
+                cancel_check=is_render_job_cancelled,
             )
+            used_providers.append(syn.provider_id)
+            used_models.append(syn.model_id)
+            used_timing_kinds.append(syn.timing_kind)
             synthesized_segments.append((syn.wav_path, syn.words, beat))
 
         narration_master_wav = output_path.with_name(f"{output_path.stem}_narration.wav")
@@ -723,6 +731,9 @@ def render_narrated_clip(
             word_count=len(global_words),
             voice_id=config.voice_id,
             encoder=hw_enc,
+            tts_provider=used_providers[0] if used_providers else "unknown",
+            tts_model=used_models[0] if used_models else "",
+            timing_kind=("provider_exact" if used_timing_kinds and all(k == "provider_exact" for k in used_timing_kinds) else "estimated"),
         )
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

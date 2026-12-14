@@ -140,14 +140,12 @@ def _translate_via_llm(
             model = settings.llm_model or "llama3.1:8b"
         elif use_openrouter:
             base_url = (settings.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
-            api_key = settings.openrouter_api_key or ""
+            api_key = settings.resolved_openrouter_api_key() or ""
             model = settings.openrouter_model
-        elif settings.llm_provider == "gemini" and not settings.llm_base_url:
-            return None
-        elif settings.llm_api_key:
-            base_url = (settings.llm_base_url or "https://api.groq.com/openai/v1").rstrip("/")
-            api_key = settings.llm_api_key
-            model = settings.llm_model or "openai/gpt-oss-120b"
+        elif settings.resolved_groq_api_key() or settings.llm_api_key:
+            base_url = (settings.llm_base_url or settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
+            api_key = settings.resolved_groq_api_key() or settings.llm_api_key or ""
+            model = settings.llm_model or settings.groq_model or "llama-3.3-70b-versatile"
         else:
             return None
 

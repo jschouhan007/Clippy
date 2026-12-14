@@ -192,6 +192,11 @@ function ProjectStudioContent() {
   const [aiLoading, setAiLoading] = useState(false);
   const [copiedTitleIdx, setCopiedTitleIdx] = useState<number | null>(null);
 
+  // Cloud Visual Consent (explicit opt-in privacy gate)
+  const [visualConsent, setVisualConsent] = useState<import("@/types").ProjectVisualConsentInfo | null>(null);
+  const [consentAckChecked, setConsentAckChecked] = useState(false);
+  const [savingConsent, setSavingConsent] = useState(false);
+
   const loadWorkspace = async (silent = false) => {
     if (!silent) {
       setLoading(true);
@@ -207,15 +212,20 @@ function ProjectStudioContent() {
         setLoading(false);
       }
 
-      const [clipList, job, presetMap, brand] = await Promise.all([
+      const [clipList, job, presetMap, brand, vConsent] = await Promise.all([
         api.getClips(projectId).catch(() => []),
         api.getLatestJob(projectId).catch(() => null),
         api.getPresets().catch(() => ({})),
         api.getBranding(projectId).catch(() => null),
+        api.getProjectVisualConsent(projectId).catch(() => null),
       ]);
       setClips(clipList);
       if (job) setLatestJob(job);
       setPresets(presetMap);
+      if (vConsent) {
+        setVisualConsent(vConsent);
+        setConsentAckChecked(Boolean(vConsent.consent?.approved && vConsent.consent?.acknowledged_disclosure));
+      }
       if (brand) {
         setBranding(brand);
         if (!silent) {
@@ -2133,6 +2143,107 @@ function ProjectStudioContent() {
                 )}
               </div>
             </Card>
+
+            {/* Cloud Visual Analysis Privacy & Consent Card */}
+            {visualConsent && (
+              <Card className="p-4 space-y-3 border-cf-border bg-cf-panel/90">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-cf-border">
+                  <span className="text-xs font-semibold text-cf-text">
+                    Cloud Visual Privacy Control
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                      visualConsent.consent.valid_for_current_source && visualConsent.global_visual_enabled
+                        ? "text-cf-accent border-cf-accent/40 bg-cf-moss/40"
+                        : "text-cf-muted border-cf-border bg-cf-deep"
+                    }`}
+                  >
+                    {visualConsent.local_only
+                      ? "Local-Only Mode"
+                      : visualConsent.consent.valid_for_current_source
+                      ? "Consented"
+                      : "Local-Only (Default)"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-cf-muted leading-relaxed">
+                  {visualConsent.disclosure}
+                </p>
+                <div className="text-[10px] font-mono text-cf-dim">
+                  Target Model: {visualConsent.model}
+                </div>
+                <label className="flex items-start gap-2 text-[11px] text-cf-text cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={consentAckChecked}
+                    onChange={(e) => setConsentAckChecked(e.target.checked)}
+                    className="cf-checkbox mt-0.5 shrink-0"
+                  />
+                  <span>
+                    I confirm this footage contains no personal faces, voices, or confidential material and acknowledge OpenRouter/NVIDIA free-endpoint logging.
+                  </span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={savingConsent || !consentAckChecked || visualConsent.local_only}
+                    onClick={async () => {
+                      setSavingConsent(true);
+                      try {
+                        const updated = await api.updateProjectVisualConsent(projectId, {
+                          approved: true,
+                          acknowledged_disclosure: consentAckChecked,
+                        });
+                        setVisualConsent(updated);
+                        toast.success("Cloud visual consent saved for this media hash.");
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : "Failed to save consent");
+                      } finally {
+                        setSavingConsent(false);
+                      }
+                    }}
+                    className="flex-1"
+                  >
+                    Approve Cloud Visuals
+                  </Button>
+                  {visualConsent.consent.approved && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={savingConsent}
+                      onClick={async () => {
+                        setSavingConsent(true);
+                        try {
+                          const updated = await api.updateProjectVisualConsent(projectId, {
+                            approved: false,
+                            acknowledged_disclosure: false,
+                          });
+                          setVisualConsent(updated);
+                          setConsentAckChecked(false);
+                          toast.info("Cloud visual consent revoked.");
+                        } finally {
+                          setSavingConsent(false);
+                        }
+                      }}
+                    >
+                      Revoke
+                    </Button>
+                  )}
+                </div>
+                {visualConsent.visual_analysis_status && (
+                  <div className="p-2 rounded bg-cf-deep border border-cf-border text-[10px] font-mono text-cf-muted space-y-0.5">
+                    <div>
+                      Stage: <strong className="text-cf-text">{visualConsent.visual_analysis_status.status}</strong>
+                      {typeof visualConsent.visual_analysis_status.frames_sent === "number" &&
+                        ` · Sent ${visualConsent.visual_analysis_status.frames_sent} non-face frames (${visualConsent.visual_analysis_status.frames_skipped_privacy || 0} skipped)`}
+                    </div>
+                    {visualConsent.visual_analysis_status.skip_reason && (
+                      <div className="text-cf-dim">{visualConsent.visual_analysis_status.skip_reason}</div>
+                    )}
+                  </div>
+                )}
+              </Card>
+            )}
           </div>
       </div>
 

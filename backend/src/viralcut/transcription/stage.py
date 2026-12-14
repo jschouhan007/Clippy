@@ -135,16 +135,17 @@ class TranscriptionStage(PipelineStage):
     def cache_params(self, ctx: PipelineContext) -> dict[str, Any]:
         config = self._config(ctx)
         settings = self._resolve_settings(ctx)
+        groq_key = settings.resolved_groq_api_key()
         resolved_provider = (
             "groq"
             if (
                 not settings.local_only
-                and bool(settings.llm_api_key)
+                and bool(groq_key)
                 and (
                     settings.whisper_provider == "groq"
                     or (
                         settings.whisper_provider == "auto"
-                        and "groq.com" in (settings.llm_base_url or "")
+                        and ("groq" in (settings.llm_base_url or "").lower() or settings.llm_provider == "groq" or bool(settings.groq_api_key))
                     )
                 )
             )
@@ -191,15 +192,16 @@ class TranscriptionStage(PipelineStage):
         queue.mark_running(self.name, self.version)
         try:
             transcript: Transcript | None = None
+            groq_key = settings.resolved_groq_api_key()
             should_try_groq = (
                 not settings.local_only
-                and bool(settings.llm_api_key)
+                and bool(groq_key)
                 and self._model_factory is None
                 and (
                     settings.whisper_provider == "groq"
                     or (
                         settings.whisper_provider == "auto"
-                        and ("groq" in (settings.llm_base_url or "").lower() or settings.llm_provider == "groq")
+                        and ("groq" in (settings.llm_base_url or "").lower() or settings.llm_provider == "groq" or bool(settings.groq_api_key))
                     )
                 )
             )
@@ -209,8 +211,8 @@ class TranscriptionStage(PipelineStage):
 
                     transcript = transcribe_audio_groq(
                         audio_path,
-                        api_key=settings.llm_api_key,  # type: ignore[arg-type]
-                        base_url=settings.llm_base_url or "https://api.groq.com/openai/v1",
+                        api_key=groq_key,  # type: ignore[arg-type]
+                        base_url=settings.groq_base_url or settings.llm_base_url or "https://api.groq.com/openai/v1",
                         model=settings.groq_whisper_model,
                         language=config.language,
                         source_hash=ctx.source_hash,

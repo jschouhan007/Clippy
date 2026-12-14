@@ -628,6 +628,19 @@ export const api = {
   // Face Trainer (Smart Annotation & Safe Non-Degrading Fine-Tuning)
   getFaceTrainerStatus: () =>
     request<import("@/types").FaceTrainerStatusResponse>("/face-trainer/status"),
+
+  // Project-Level Privacy Consent for Cloud Visual Analysis
+  getProjectVisualConsent: (projectId: string) =>
+    request<import("@/types").ProjectVisualConsentInfo>(`/projects/${projectId}/visual-consent`),
+  updateProjectVisualConsent: (
+    projectId: string,
+    payload: { approved: boolean; acknowledged_disclosure: boolean }
+  ) =>
+    request<import("@/types").ProjectVisualConsentInfo>(`/projects/${projectId}/visual-consent`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
   getFaceTrainerFrames: (projectId: string) =>
     request<import("@/types").FaceTrainerDataset>(`/face-trainer/projects/${projectId}/frames`),
   extractFaceTrainerFrames: (

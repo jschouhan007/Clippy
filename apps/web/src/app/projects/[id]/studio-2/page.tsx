@@ -531,9 +531,16 @@ export default function ProjectStudio2Page() {
               {latestJob.status === "done" && (latestJob.output_paths?.length || 0) > 0 && (
                 <div className="pt-2 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-cf-accent">
-                      Studio 2 Narrated Reel Ready
-                    </span>
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-semibold text-cf-accent block">
+                        Studio 2 Narrated Reel Ready
+                      </span>
+                      {latestJob.manifest?.tts_provider && (
+                        <span className="text-[10px] font-mono text-cf-muted block">
+                          Voice Engine: {latestJob.manifest.tts_provider} ({latestJob.manifest.tts_model || "default"}) · Timing: {latestJob.manifest.timing_kind === "provider_exact" ? "Provider Word-Exact" : "Estimated Alignment"}
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2">
                       <a
                         href={api.getDownloadUrl(latestJob.id, 0)}

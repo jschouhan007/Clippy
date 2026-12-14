@@ -101,7 +101,7 @@ export const Header: React.FC = () => {
                   ClipCat
                 </span>
                 <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-cf-accent">
-                  OFFLINE
+                  {status?.active_tier === "hybrid" && !status.local_only ? "HYBRID AI" : "OFFLINE"}
                 </span>
               </div>
             </Link>
@@ -116,10 +116,17 @@ export const Header: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono bg-cf-panel border border-cf-border text-cf-muted">
+            <button
+              type="button"
+              onClick={openDiagnostics}
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono bg-cf-panel border border-cf-border text-cf-muted hover:text-cf-text transition-colors cursor-pointer"
+              title="Inspect local and cloud AI provider status"
+            >
               <HardDrive className="w-3 h-3 text-cf-accent" />
-              <span>100% Local</span>
-            </span>
+              <span>
+                {status?.active_tier === "hybrid" && !status.local_only ? "Hybrid Cloud+Local" : "100% Local"}
+              </span>
+            </button>
 
             {status && (
               <button
@@ -233,6 +240,37 @@ export const Header: React.FC = () => {
                       </div>
                     ))}
                   </div>
+                  {status?.providers && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-mono uppercase text-cf-muted">
+                        AI &amp; TTS Providers ({status.local_only ? "Local-Only Lock ON" : "Cloud Permitted"})
+                      </div>
+                      {Object.values(status.providers).map((p) => (
+                        <div
+                          key={p.provider_id}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded bg-cf-deep border border-cf-border font-mono text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-cf-text truncate">{p.display_name}</div>
+                            <div className="text-[10px] text-cf-dim truncate">{p.model_id} · {p.reason}</div>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] uppercase shrink-0 border ${
+                              p.state === "available"
+                                ? "text-cf-accent border-cf-accent/40 bg-cf-moss/40"
+                                : p.state === "configured" || p.state === "not checked"
+                                ? "text-cf-text border-cf-border bg-cf-panel"
+                                : p.state === "rate-limited" || p.state === "error"
+                                ? "text-cf-warn border-cf-warn/40 bg-cf-warn/10"
+                                : "text-cf-dim border-cf-border bg-cf-panel"
+                            }`}
+                          >
+                            {p.state}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {transCap && (
                     <div className="p-3 rounded-lg bg-cf-deep border border-cf-border font-mono text-[11px] text-cf-muted">
                       Translation: Argos {transCap.argos_installed ? `installed (${transCap.installed_pairs.length} pairs)` : "not installed"} · Offline Mode: {diag.local_only ? "ON" : "OFF"}

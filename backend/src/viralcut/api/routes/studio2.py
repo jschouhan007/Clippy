@@ -96,10 +96,20 @@ def preview_studio2_voice(
         voice_id=voice_id,
         speed=speed,
         cache_dir=cache_dir,
+        settings=settings,
     )
     if not syn.wav_path.is_file():
         raise HTTPException(status_code=500, detail="Failed to synthesize voice preview")
-    return FileResponse(path=str(syn.wav_path), media_type="audio/wav", filename=syn.wav_path.name)
+    return FileResponse(
+        path=str(syn.wav_path),
+        media_type="audio/wav",
+        filename=syn.wav_path.name,
+        headers={
+            "X-Clippy-TTS-Provider": syn.provider_id,
+            "X-Clippy-TTS-Model": syn.model_id,
+            "X-Clippy-Timing-Kind": syn.timing_kind,
+        },
+    )
 
 
 @router.get("/projects/{project_id}/studio2/plan", response_model=Studio2PlanResponse)
@@ -286,6 +296,9 @@ def _run_studio2_render_job(
                 "kind": "studio2_narrated",
                 "platform": config.platform,
                 "voice_id": result.voice_id,
+                "tts_provider": result.tts_provider,
+                "tts_model": result.tts_model,
+                "timing_kind": result.timing_kind,
                 "encoder": result.encoder,
                 "transition_pack": config.transition_pack,
                 "caption_style": config.caption_style,

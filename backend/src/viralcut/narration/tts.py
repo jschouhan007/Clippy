@@ -23,19 +23,30 @@ from typing import Any
 
 import numpy as np
 
+from viralcut.core.config import Settings, get_settings
 from viralcut.core.ffmpeg import run_ffmpeg
 from viralcut.core.hashing import hash_dict, short_hash
 from viralcut.core.logging import get_logger
 from viralcut.core.paths import default_paths
 from viralcut.core.resources import get_cpu_thread_budget, low_priority_worker_context
 from viralcut.core.schemas import TranscriptWord
-from viralcut.narration.schemas import NarratorVoiceId, NarratorVoiceSpec
+from viralcut.narration.schemas import NarratorVoiceId, NarratorVoiceSpec, TimingKind
+from viralcut.providers.errors import (
+    ProviderCancelledError,
+    ProviderConfigError,
+    ProviderError,
+    ProviderRateLimitError,
+    ProviderUnavailableError,
+)
+from viralcut.providers.health import ProviderState, record_provider_outcome
 
 __all__ = [
     "NARRATOR_VOICES",
     "SynthesizedSpeech",
     "list_narrator_voices",
     "probe_wav_duration",
+    "resolve_tts_providers",
+    "synthesize_diagnostic_tone_wav",
     "synthesize_speech_with_timings",
 ]
 
@@ -223,13 +234,19 @@ _VOICE_PROFILES: dict[NarratorVoiceId, _VoiceProfile] = {
 
 @dataclass
 class SynthesizedSpeech:
-    """Output WAV + calibrated word timestamps for a narration segment."""
+    """Output WAV + calibrated word timestamps + provider provenance for narration."""
 
     wav_path: Path
     duration: float
     words: list[TranscriptWord]
     voice_id: NarratorVoiceId
     engine_voice: str = "kokoro-onnx"
+    provider_id: str = "kokoro_local"
+    model_id: str = "kokoro-v1.0.int8"
+    provider_voice_id: str = ""
+    timing_kind: TimingKind = "estimated"
+    request_id: str | None = None
+    is_diagnostic_tone: bool = False
 
 
 def list_narrator_voices() -> list[NarratorVoiceSpec]:
@@ -407,10 +424,11 @@ def _synthesize_kokoro_onnx(
     profile: _VoiceProfile,
     speed: float,
     cache_dir: Path | None,
+    allow_download: bool = True,
 ) -> tuple[list[tuple[str, float]], str] | None:
     """Synthesize natural human speech sentence-by-sentence via Kokoro-82M ONNX."""
     try:
-        kokoro_dir = _ensure_kokoro_dir(cache_dir, allow_download=True)
+        kokoro_dir = _ensure_kokoro_dir(cache_dir, allow_download=allow_download)
         if kokoro_dir is None:
             return None
         kokoro = _get_kokoro_engine(kokoro_dir)
@@ -693,10 +711,17 @@ Write-Output ("GENDER=" + $pickedGender)
                 pass
 
 
-def _synthesize_fallback_tone_wav(text: str, out_wav: Path, *, voice_id: NarratorVoiceId, speed: float) -> SynthesizedSpeech:
-    """Non-Windows / CI-safe fallback generating valid voiced PCM audio & word timings."""
+def synthesize_diagnostic_tone_wav(
+    text: str,
+    out_wav: Path,
+    *,
+    voice_id: NarratorVoiceId,
+    speed: float,
+) -> SynthesizedSpeech:
+    """Diagnostics-only harmonic tone WAV. Never treat or return as real narration speech."""
     est_dur = max(1.2, (len(text.split()) / 2.6) / max(0.7, speed))
     base_hz = 135 if voice_id in ("male_deep", "male_british") else (170 if voice_id in ("male_hype", "male_natural") else 235)
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
     run_ffmpeg(
         [
             "-hide_banner", "-loglevel", "error", "-y",
@@ -712,8 +737,111 @@ def _synthesize_fallback_tone_wav(text: str, out_wav: Path, *, voice_id: Narrato
         duration=dur,
         words=_proportional_words(text, dur),
         voice_id=voice_id,
-        engine_voice=f"fallback-{voice_id}",
+        engine_voice="diagnostic-tone-not-speech",
+        provider_id="diagnostic_tone",
+        model_id="sine-tone-diagnostic",
+        provider_voice_id=voice_id,
+        timing_kind="estimated",
+        is_diagnostic_tone=True,
     )
+
+
+def resolve_tts_providers(settings: Settings) -> list[Any]:
+    """Build the ordered TTS provider chain: Fish -> HeyGen -> Kokoro -> Windows."""
+    from viralcut.narration.providers import (
+        FishAudioTTSProvider,
+        HeyGenOpenRouterTTSProvider,
+        KokoroLocalTTSProvider,
+        WindowsLocalTTSProvider,
+    )
+
+    factories = {
+        "fish_audio": FishAudioTTSProvider,
+        "heygen_openrouter": HeyGenOpenRouterTTSProvider,
+        "kokoro_local": KokoroLocalTTSProvider,
+        "windows_local": WindowsLocalTTSProvider,
+    }
+    ordered_ids: list[str] = []
+    if not settings.local_only:
+        if settings.tts_primary in factories:
+            ordered_ids.append(settings.tts_primary)
+        if settings.tts_secondary in factories and settings.tts_secondary not in ordered_ids:
+            ordered_ids.append(settings.tts_secondary)
+    if settings.tts_local_fallback or settings.local_only:
+        for loc in ("kokoro_local", "windows_local"):
+            if loc not in ordered_ids:
+                ordered_ids.append(loc)
+    return [factories[pid]() for pid in ordered_ids]
+
+
+def _merge_chunk_wavs(
+    chunk_items: list[tuple[Path, list[TranscriptWord], str]],
+    out_wav: Path,
+    chunks_text: list[str],
+) -> tuple[float, list[TranscriptWord], str]:
+    """Concatenate normalized 48kHz stereo chunk WAVs cleanly and offset word timings."""
+    pcm_parts: list[np.ndarray] = []
+    merged_words: list[TranscriptWord] = []
+    sample_rate = 48000
+    cursor = 0.0
+    final_timing_kind = "provider_exact"
+
+    for idx, (c_wav, c_words, c_kind) in enumerate(chunk_items):
+        with wave.open(str(c_wav), "rb") as wf:
+            ch = wf.getnchannels()
+            sr = wf.getframerate()
+            raw = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
+        if ch == 1:
+            raw = np.repeat(raw, 2)
+        elif ch > 2:
+            raw = raw.reshape(-1, ch)[:, :2].reshape(-1)
+        sample_rate = sr or 48000
+        chunk_dur = raw.size / (2.0 * float(sample_rate))
+        pcm_parts.append(raw)
+
+        if c_kind != "provider_exact" or not c_words:
+            final_timing_kind = "estimated"
+            chunk_words = _proportional_words(chunks_text[idx], chunk_dur, offset_sec=cursor)
+        else:
+            chunk_words = [
+                TranscriptWord(
+                    text=w.text,
+                    start=round(cursor + max(0.0, w.start), 3),
+                    end=round(cursor + max(w.start + 0.03, min(chunk_dur, w.end)), 3),
+                    confidence=w.confidence,
+                )
+                for w in c_words
+            ]
+        merged_words.extend(chunk_words)
+        cursor += chunk_dur
+
+    if not pcm_parts:
+        raise ProviderUnavailableError("Merged TTS chunks produced zero audio frames", provider_id="tts")
+
+    joined = np.concatenate(pcm_parts)
+    tmp_out = out_wav.with_name(f".tts_merge_{os.getpid()}.wav")
+    try:
+        with wave.open(str(tmp_out), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(joined.tobytes())
+        total_dur = probe_wav_duration(tmp_out)
+        # Guarantee monotonically bounded timestamps inside [0, total_dur]
+        clamped_words: list[TranscriptWord] = []
+        last_t = 0.0
+        for w in merged_words:
+            s = max(last_t, min(max(0.0, total_dur - 0.03), w.start))
+            e = max(s + 0.02, min(total_dur, w.end))
+            clamped_words.append(TranscriptWord(text=w.text, start=round(s, 3), end=round(e, 3), confidence=w.confidence))
+            last_t = e
+        os.replace(tmp_out, out_wav)
+        return total_dur, clamped_words, final_timing_kind
+    finally:
+        try:
+            tmp_out.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def synthesize_speech_with_timings(
@@ -723,190 +851,264 @@ def synthesize_speech_with_timings(
     voice_id: NarratorVoiceId = "male_deep",
     speed: float = 1.0,
     cache_dir: Path | None = None,
+    settings: Settings | None = None,
+    providers: list[Any] | None = None,
+    cancel_check: Any = None,
 ) -> SynthesizedSpeech:
-    """Synthesize ``text`` to stereo 48kHz PCM WAV with human neural TTS + exact word timings."""
+    """Synthesize ``text`` to stereo 48kHz PCM WAV via Fish -> HeyGen -> Kokoro -> Windows.
+
+    Never sends secrets into cache metadata or returns diagnostic tones as speech.
+    """
+    from viralcut.narration.providers.base import (
+        normalize_provider_audio_to_wav,
+        resolve_provider_voice,
+        split_text_on_boundaries,
+    )
+
+    resolved_settings = settings or get_settings()
+    if resolved_settings.app_data_dir is None and cache_dir is not None:
+        # Keep provided cache_dir consistent when callers pass tmp_path directly
+        resolved_settings = resolved_settings.model_copy(update={"cache_dir": Path(cache_dir)})
+
     speak_text = _normalize_text_for_tts(text)
     clamped_speed = max(0.75, min(1.50, float(speed)))
     profile = _VOICE_PROFILES.get(voice_id, _VOICE_PROFILES["male_deep"])
-
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-    cache_key = short_hash(
-        hash_dict({"t": speak_text, "v": voice_id, "s": round(clamped_speed, 3), "ver": "tts-v3-kokoro"}),
-        length=16,
-    )
-    cached_wav: Path | None = None
-    cached_meta: Path | None = None
-    if cache_dir is not None:
-        tts_cache_dir = Path(cache_dir) / "tts_cache"
+
+    chain = list(providers) if providers is not None else resolve_tts_providers(resolved_settings)
+    if resolved_settings.local_only:
+        chain = [p for p in chain if not getattr(p, "is_remote", False)]
+
+    text_hash = short_hash(hash_dict({"t": speak_text}), length=16)
+    effective_cache_dir = Path(cache_dir) if cache_dir is not None else resolved_settings.resolved_cache_dir()
+    tts_cache_dir = effective_cache_dir / "tts_cache"
+    cache_enabled = bool(resolved_settings.tts_cache_enabled)
+
+    # Check cache only along currently preferred provider order & configuration
+    if cache_enabled:
         tts_cache_dir.mkdir(parents=True, exist_ok=True)
-        cached_wav = tts_cache_dir / f"{cache_key}.wav"
-        cached_meta = tts_cache_dir / f"{cache_key}.json"
-        if cached_wav.is_file() and cached_meta.is_file():
-            try:
-                meta = json.loads(cached_meta.read_text(encoding="utf-8"))
-                eng_voice = str(meta.get("engine_voice", ""))
-                if not eng_voice.startswith("fallback"):
+        for prov in chain:
+            if not prov.is_configured(resolved_settings):
+                continue
+            prov_voice = resolve_provider_voice(prov.provider_id, voice_id, settings=resolved_settings) or voice_id
+            key = short_hash(
+                hash_dict(
+                    {
+                        "text_hash": text_hash,
+                        "provider": prov.provider_id,
+                        "model": prov.model_id(resolved_settings),
+                        "provider_voice": prov_voice,
+                        "voice_id": voice_id,
+                        "language": "en",
+                        "speed": round(clamped_speed, 3),
+                        "sr": 48000,
+                        "ch": 2,
+                        "ver": "tts-v4-orchestrated",
+                    }
+                ),
+                length=16,
+            )
+            c_wav = tts_cache_dir / f"{key}.wav"
+            c_meta = tts_cache_dir / f"{key}.json"
+            if c_wav.is_file() and c_meta.is_file():
+                try:
+                    meta = json.loads(c_meta.read_text(encoding="utf-8"))
+                    if meta.get("is_diagnostic_tone"):
+                        continue
                     words = [TranscriptWord.model_validate(w) for w in meta.get("words", [])]
-                    if cached_wav != out_wav:
-                        out_wav.write_bytes(cached_wav.read_bytes())
+                    tmp_copy = out_wav.with_name(f".copy_{os.getpid()}_{out_wav.name}")
+                    tmp_copy.write_bytes(c_wav.read_bytes())
+                    os.replace(tmp_copy, out_wav)
                     return SynthesizedSpeech(
                         wav_path=out_wav,
                         duration=float(meta["duration"]),
                         words=words,
                         voice_id=voice_id,
-                        engine_voice=eng_voice or "cached",
+                        engine_voice=str(meta.get("engine_voice", prov.provider_id)),
+                        provider_id=str(meta.get("provider_id", prov.provider_id)),
+                        model_id=str(meta.get("model_id", prov.model_id(resolved_settings))),
+                        provider_voice_id=str(meta.get("provider_voice_id", prov_voice)),
+                        timing_kind=str(meta.get("timing_kind", "estimated")),  # type: ignore[arg-type]
+                        request_id=meta.get("request_id"),
+                        is_diagnostic_tone=False,
                     )
-            except Exception:
-                pass
+                except Exception:
+                    pass
+            break  # Only hit cache on the highest-priority configured provider; re-run if primary was skipped/rate-limited
 
-    raw_fd, raw_str = tempfile.mkstemp(prefix="clipcat_tts_", suffix=".wav", dir=str(out_wav.parent))
-    os.close(raw_fd)
-    raw_wav = Path(raw_str)
-    try:
-        with low_priority_worker_context(low_priority=True):
-            raw_marks: list[tuple[str, float]] = []
-            picked_voice = "none"
-            picked_gender = profile.gender
-            used_kokoro = False
+    errors_seen: list[str] = []
+    with low_priority_worker_context(low_priority=bool(getattr(resolved_settings, "low_priority_workers", True))):
+        for prov in chain:
+            if cancel_check and cancel_check():
+                raise ProviderCancelledError("TTS cancelled by user", provider_id=prov.provider_id)
+            if not prov.is_configured(resolved_settings):
+                continue
 
-            # 1. Primary: Local Kokoro-82M Neural ONNX (human-like cadence & inflection)
-            kokoro_res = _synthesize_kokoro_onnx(
+            chunks = split_text_on_boundaries(
                 speak_text,
-                raw_wav,
-                profile=profile,
-                speed=clamped_speed,
-                cache_dir=cache_dir,
+                max_chars=getattr(prov, "max_chars_per_request", 4000),
             )
-            if kokoro_res is not None:
-                raw_marks, picked_voice = kokoro_res
-                used_kokoro = True
+            if not chunks:
+                chunks = [speak_text]
 
-            # 2. Fallback: Windows 11 WinRT / SAPI5
-            if not used_kokoro:
-                if not sys.platform.startswith("win"):
-                    return _synthesize_fallback_tone_wav(
-                        speak_text, out_wav, voice_id=voice_id, speed=clamped_speed
+            chunk_dir = Path(tempfile.mkdtemp(prefix="clippy_ttschunks_", dir=str(out_wav.parent)))
+            chunk_results: list[tuple[Path, list[TranscriptWord], str]] = []
+            last_req_id: str | None = None
+            last_prov_voice: str = voice_id
+            prov_failed = False
+
+            try:
+                for c_idx, chunk_text in enumerate(chunks):
+                    if cancel_check and cancel_check():
+                        raise ProviderCancelledError("TTS cancelled by user", provider_id=prov.provider_id)
+
+                    attempts = 2 if getattr(prov, "is_remote", False) else 1
+                    p_res = None
+                    for attempt in range(attempts):
+                        try:
+                            p_res = prov.synthesize_chunk(
+                                chunk_text,
+                                voice_id=voice_id,
+                                speed=clamped_speed,
+                                settings=resolved_settings,
+                                cancel_check=cancel_check,
+                            )
+                            break
+                        except ProviderCancelledError:
+                            raise
+                        except ProviderConfigError as exc:
+                            errors_seen.append(f"{prov.provider_id}: {exc.sanitized_message}")
+                            prov_failed = True
+                            break
+                        except ProviderRateLimitError as exc:
+                            errors_seen.append(f"{prov.provider_id}: {exc.sanitized_message}")
+                            if attempt == 0 and exc.retry_after and exc.retry_after <= 2.5:
+                                time.sleep(exc.retry_after)
+                                continue
+                            prov_failed = True
+                            break
+                        except ProviderError as exc:
+                            errors_seen.append(f"{prov.provider_id}: {exc.sanitized_message}")
+                            if exc.retryable and attempt + 1 < attempts:
+                                time.sleep(0.35 + (0.15 * (attempt + 1)))
+                                continue
+                            if not exc.fallback_allowed and len(chain) == 1:
+                                raise
+                            prov_failed = True
+                            break
+                        except Exception as exc:
+                            errors_seen.append(f"{prov.provider_id}: {exc}")
+                            prov_failed = True
+                            break
+
+                    if prov_failed or p_res is None:
+                        break
+
+                    c_wav = chunk_dir / f"c_{c_idx:03d}.wav"
+                    c_dur, c_words = normalize_provider_audio_to_wav(
+                        p_res,
+                        c_wav,
+                        eq_filter=profile.eq_filter,
+                        cancel_check=cancel_check,
                     )
+                    if not c_words or p_res.timing_kind != "provider_exact":
+                        c_words = _proportional_words(chunk_text, c_dur)
+                        c_kind = "estimated"
+                    else:
+                        c_kind = "provider_exact"
+                    last_req_id = p_res.request_id
+                    last_prov_voice = p_res.provider_voice_id or last_prov_voice
+                    chunk_results.append((c_wav, c_words, c_kind))
 
-                global _WINRT_RETRY_AT
-                used_winrt = False
-                if time.monotonic() >= _WINRT_RETRY_AT:
-                    try:
-                        raw_marks, picked_voice, picked_gender = _synthesize_windows_winrt(
-                            speak_text, raw_wav, profile=profile
-                        )
-                        used_winrt = raw_wav.is_file() and raw_wav.stat().st_size >= 256
-                    except subprocess.TimeoutExpired as winrt_exc:
-                        _WINRT_RETRY_AT = time.monotonic() + 300.0
-                        _logger.debug("WinRT TTS timed out (%s); skipping WinRT for 5m and trying SAPI5", winrt_exc)
-                    except subprocess.CalledProcessError as winrt_exc:
-                        _WINRT_RETRY_AT = time.monotonic() + 60.0
-                        _logger.debug(
-                            "WinRT TTS unavailable (%s); trying SAPI5",
-                            (winrt_exc.stderr or winrt_exc.stdout or str(winrt_exc)).strip(),
-                        )
-                    except Exception as winrt_exc:
-                        _logger.debug("WinRT TTS unavailable (%s); trying SAPI5", winrt_exc)
+                if prov_failed or len(chunk_results) != len(chunks):
+                    continue
 
-                if not used_winrt:
-                    raw_marks, picked_voice, picked_gender = _synthesize_windows_sapi5(
-                        speak_text,
-                        raw_wav,
-                        profile=profile,
-                        rate=profile.sapi_rate,
-                    )
-
-            raw_dur = probe_wav_duration(raw_wav)
-            if raw_dur < 0.08:
-                raise RuntimeError(f"Synthesized raw WAV too short ({raw_dur}s)")
-
-            filters: list[str] = []
-            if used_kokoro:
-                # Neural Kokoro already handles speed and authentic human formants natively!
-                filters.append("aresample=48000")
-            else:
-                pitch = profile.pitch_factor
-                if voice_id == "male_hype" and "mark" in picked_voice.lower():
-                    pitch = 1.02
-                elif profile.gender == "Female" and picked_gender.lower() != "female":
-                    pitch = 1.32
-
-                with wave.open(str(raw_wav), "rb") as wf:
-                    in_sr = wf.getframerate() or 22050
-                if abs(pitch - 1.0) > 0.005:
-                    shifted_sr = max(8000, int(round(in_sr * pitch)))
-                    tempo_comp = clamped_speed / pitch
-                    filters.append(f"asetrate={shifted_sr},aresample=48000")
+                if len(chunk_results) == 1:
+                    single_wav, single_words, single_kind = chunk_results[0]
+                    total_dur = probe_wav_duration(single_wav)
+                    words = single_words
+                    timing_kind = single_kind
+                    os.replace(single_wav, out_wav)
                 else:
-                    tempo_comp = clamped_speed
-                    filters.append("aresample=48000")
+                    total_dur, words, timing_kind = _merge_chunk_wavs(chunk_results, out_wav, chunks)
 
-                rem_t = tempo_comp
-                while rem_t > 2.0:
-                    filters.append("atempo=2.0")
-                    rem_t /= 2.0
-                while rem_t < 0.5:
-                    filters.append("atempo=0.5")
-                    rem_t /= 0.5
-                filters.append(f"atempo={rem_t:.5f}")
+                model_used = prov.model_id(resolved_settings)
+                engine_label = f"{prov.provider_id}:{last_prov_voice}"
+                record_provider_outcome(
+                    prov.provider_id,
+                    ProviderState.AVAILABLE,
+                    reason=f"Synthesized {total_dur:.1f}s ({timing_kind})",
+                )
 
-            filters.append(profile.eq_filter)
-            filters.append("silenceremove=start_periods=1:start_threshold=-55dB:start_silence=0.04")
-            filters.append("loudnorm=I=-14:TP=-1.5:LRA=9")
+                result = SynthesizedSpeech(
+                    wav_path=out_wav,
+                    duration=total_dur,
+                    words=words,
+                    voice_id=voice_id,
+                    engine_voice=engine_label,
+                    provider_id=prov.provider_id,
+                    model_id=model_used,
+                    provider_voice_id=last_prov_voice,
+                    timing_kind=timing_kind,  # type: ignore[arg-type]
+                    request_id=last_req_id,
+                    is_diagnostic_tone=False,
+                )
 
-            run_ffmpeg(
-                [
-                    "-hide_banner", "-loglevel", "error", "-y",
-                    "-i", str(raw_wav),
-                    "-af", ",".join(filters),
-                    "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le",
-                    str(out_wav),
-                ],
-            )
-            final_dur = probe_wav_duration(out_wav)
-            if final_dur < 0.12:
-                raise RuntimeError(f"Mastered TTS WAV unexpectedly empty ({final_dur}s)")
-            words = _calibrate_words_to_duration(raw_marks, raw_dur, final_dur, speak_text)
-            result = SynthesizedSpeech(
-                wav_path=out_wav,
-                duration=final_dur,
-                words=words,
-                voice_id=voice_id,
-                engine_voice=picked_voice,
-            )
-    except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or exc.stdout or str(exc)).strip()
-        _logger.warning("Windows TTS failed (%s); falling back safely", detail)
-        result = _synthesize_fallback_tone_wav(speak_text, out_wav, voice_id=voice_id, speed=clamped_speed)
-    except Exception as exc:
-        _logger.warning("TTS synthesis failed (%s); falling back safely", exc)
-        result = _synthesize_fallback_tone_wav(speak_text, out_wav, voice_id=voice_id, speed=clamped_speed)
-    finally:
-        try:
-            raw_wav.unlink(missing_ok=True)
-        except Exception:
-            pass
+                if cache_enabled and out_wav.is_file():
+                    try:
+                        tts_cache_dir.mkdir(parents=True, exist_ok=True)
+                        prov_voice_key = resolve_provider_voice(prov.provider_id, voice_id, settings=resolved_settings) or voice_id
+                        ckey = short_hash(
+                            hash_dict(
+                                {
+                                    "text_hash": text_hash,
+                                    "provider": prov.provider_id,
+                                    "model": model_used,
+                                    "provider_voice": prov_voice_key,
+                                    "voice_id": voice_id,
+                                    "language": "en",
+                                    "speed": round(clamped_speed, 3),
+                                    "sr": 48000,
+                                    "ch": 2,
+                                    "ver": "tts-v4-orchestrated",
+                                }
+                            ),
+                            length=16,
+                        )
+                        c_wav = tts_cache_dir / f"{ckey}.wav"
+                        c_meta = tts_cache_dir / f"{ckey}.json"
+                        tmp_w = tts_cache_dir / f".{ckey}.wav.part"
+                        tmp_m = tts_cache_dir / f".{ckey}.json.part"
+                        tmp_w.write_bytes(out_wav.read_bytes())
+                        tmp_m.write_text(
+                            json.dumps(
+                                {
+                                    "duration": result.duration,
+                                    "engine_voice": result.engine_voice,
+                                    "provider_id": result.provider_id,
+                                    "model_id": result.model_id,
+                                    "provider_voice_id": result.provider_voice_id,
+                                    "timing_kind": result.timing_kind,
+                                    "request_id": result.request_id,
+                                    "is_diagnostic_tone": False,
+                                    "words": [w.model_dump(mode="json") for w in result.words],
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        os.replace(tmp_w, c_wav)
+                        os.replace(tmp_m, c_meta)
+                    except Exception:
+                        pass
 
-    if (
-        cached_wav is not None
-        and cached_meta is not None
-        and out_wav.is_file()
-        and not result.engine_voice.startswith("fallback")
-    ):
-        try:
-            if cached_wav != out_wav:
-                cached_wav.write_bytes(out_wav.read_bytes())
-            cached_meta.write_text(
-                json.dumps(
-                    {
-                        "duration": result.duration,
-                        "engine_voice": result.engine_voice,
-                        "words": [w.model_dump(mode="json") for w in result.words],
-                    }
-                ),
-                encoding="utf-8",
-            )
-        except Exception:
-            pass
+                return result
+            finally:
+                import shutil as _shutil
 
-    return result
+                _shutil.rmtree(chunk_dir, ignore_errors=True)
+
+    detail = "; ".join(errors_seen) if errors_seen else "No cloud or local speech engine available"
+    raise ProviderUnavailableError(
+        f"All TTS providers failed ({detail}). Configure VIRALCUT_FISH_API_KEY / VIRALCUT_OPENROUTER_API_KEY or run on Windows / install kokoro-onnx.",
+        provider_id="tts",
+    )
