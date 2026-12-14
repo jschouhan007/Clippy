@@ -17,6 +17,7 @@ import { api } from "@/lib/api";
 import { NarratorVoiceSpec, Project } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ScrollControls } from "@/components/ui/ScrollControls";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 function fmtDur(sec?: number) {
@@ -191,6 +192,8 @@ export default function Studio2HubPage() {
           </div>
         )}
       </div>
+
+      <ScrollControls />
     </div>
   );
 }

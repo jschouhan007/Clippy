@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Mic,
   Sparkles,
-  Film,
   Volume2,
   Loader2,
   Play,
@@ -21,6 +20,8 @@ import {
   SlidersHorizontal,
   Square,
   Wand2,
+  Check,
+  Cpu,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useProgressEta } from "@/lib/eta";
@@ -39,12 +40,14 @@ import {
   NarratorVoiceSpec,
   OriginalAudioMode,
   Project,
+  ProviderStatus,
   RenderJob,
   TransitionPack,
 } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { ScrollControls } from "@/components/ui/ScrollControls";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 const PLATFORMS = [
@@ -98,6 +101,13 @@ const BEAT_TX_OPTIONS: { id: NarrationBeat["transition_in"]; label: string }[] =
   { id: "cut", label: "Hard Cut" },
 ];
 
+const TTS_CHAIN_LABELS: Record<string, string> = {
+  fish_audio: "Fish S3 Pro (free)",
+  heygen_openrouter: "HeyGen Voice Turbo (free)",
+  kokoro_local: "Kokoro ONNX",
+  windows_local: "Windows Speech",
+};
+
 function fmtTime(sec: number) {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
@@ -116,7 +126,9 @@ export default function ProjectStudio2Page() {
   const [project, setProject] = useState<Project | null>(null);
   const [voices, setVoices] = useState<NarratorVoiceSpec[]>([]);
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [voiceGenderFilter, setVoiceGenderFilter] = useState<"all" | "male" | "female">("all");
 
   // Script & Voice Controls
   const [plan, setPlan] = useState<NarrationPlan | null>(null);
@@ -168,10 +180,12 @@ export default function ProjectStudio2Page() {
       api.getStudio2Plan(projectId).catch(() => ({ available: false, plan: null })),
       api.getAudioLibrary().catch(() => ({ tracks: [] })),
       api.getLatestJob(projectId).catch(() => null),
+      api.getProviderStatus().catch(() => null),
     ])
-      .then(([proj, vList, pRes, audioRes, job]) => {
+      .then(([proj, vList, pRes, audioRes, job, pStat]) => {
         setProject(proj);
         setVoices(vList);
+        if (pStat) setProviderStatus(pStat);
         if (pRes.available && pRes.plan) {
           setPlan(pRes.plan);
           setVoiceId(pRes.plan.voice_id);
@@ -369,7 +383,7 @@ export default function ProjectStudio2Page() {
   const addCustomBeat = () => {
     if (!plan || !project) return;
     const dur = project.duration || 30;
-    const s = Math.max(0, Math.min(dur - 4, (plan.beats[plan.beats.length - 1]?.source_end || 0)));
+    const s = Math.max(0, Math.min(dur - 4, plan.beats[plan.beats.length - 1]?.source_end || 0));
     const e = Math.min(dur, s + 6);
     const nextOrder = plan.beats.length;
     setPlan({
@@ -430,9 +444,15 @@ export default function ProjectStudio2Page() {
   }
 
   const captionMeta = getCaptionStyleMeta(captionStyle);
+  const filteredVoices =
+    voiceGenderFilter === "all" ? voices : voices.filter((v) => v.gender === voiceGenderFilter);
+  const activeVoice = voices.find((v) => v.id === voiceId);
+  const ttsChainLabel = (providerStatus?.tts_order || ["fish_audio", "heygen_openrouter", "kokoro_local", "windows_local"])
+    .map((id) => TTS_CHAIN_LABELS[id] || id)
+    .join(" → ");
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-16">
       {/* Studio 2 Top Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-cf-border">
         <div className="space-y-1 min-w-0">
@@ -452,6 +472,16 @@ export default function ProjectStudio2Page() {
             <Mic className="w-5 h-5 text-cf-accent shrink-0" />
             Creator Studio No. 2 — AI Narrated High-Retention Edits
           </h1>
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-cf-muted">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cf-panel border border-cf-border text-cf-accent">
+              <Cpu className="w-3 h-3" /> TTS Chain: {ttsChainLabel}
+            </span>
+            {activeVoice && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cf-moss/60 border border-cf-accent/35 text-cf-text">
+                Voice: <strong>{activeVoice.name}</strong> ({voiceSpeed.toFixed(2)}x)
+              </span>
+            )}
+          </div>
         </div>
 
         <Link
@@ -462,10 +492,200 @@ export default function ProjectStudio2Page() {
         </Link>
       </div>
 
-      {/* Main 2-Column Workspace */}
+      {/* STEP 1 HERO: Prominent AI Voice Models & Speech Pace (Easy to find, no nested scrollbox) */}
+      <Card id="s2-voices" className="p-4 sm:p-5 space-y-4 scroll-mt-20 border-cf-accent/30">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cf-border">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="cf-badge-mono bg-cf-accent text-cf-accent-ink border-cf-accent font-bold">
+                STEP 1
+              </span>
+              <h2 className="text-base font-bold text-cf-text">
+                Choose AI Voice Model &amp; Speech Pace
+              </h2>
+            </div>
+            <p className="text-xs text-cf-muted mt-0.5">
+              Click any voice card to select it, or press <strong>Test Audio</strong> to audition how it sounds at your chosen pace.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-cf-deep p-1 rounded-lg border border-cf-border text-xs">
+            {(
+              [
+                { id: "all", label: `All (${voices.length})` },
+                { id: "male", label: `Male (${voices.filter((v) => v.gender === "male").length})` },
+                { id: "female", label: `Female (${voices.filter((v) => v.gender === "female").length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setVoiceGenderFilter(tab.id)}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                  voiceGenderFilter === tab.id
+                    ? "bg-cf-raised text-cf-accent border border-cf-accent/35"
+                    : "text-cf-muted hover:text-cf-text"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Full Open Grid of Voices (No hidden max-h-72 inner scroll trap!) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {filteredVoices.map((v) => {
+            const active = voiceId === v.id;
+            return (
+              <div
+                key={v.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => setVoiceId(v.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setVoiceId(v.id);
+                  }
+                }}
+                className={`p-3 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-2.5 ${
+                  active
+                    ? "bg-cf-moss border-cf-accent ring-1 ring-cf-accent/50"
+                    : "bg-cf-deep border-cf-border hover:border-cf-accent/45"
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-cf-text flex items-center gap-1.5 truncate">
+                      {active && <Check className="w-3.5 h-3.5 text-cf-accent shrink-0" />}
+                      <span className="truncate">{v.name}</span>
+                    </span>
+                    <span className="cf-badge-mono text-[10px] uppercase bg-cf-panel border-cf-border text-cf-accent shrink-0">
+                      {v.gender}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-cf-muted line-clamp-2">{v.tagline}</p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-cf-border/50">
+                  <span className="text-[10px] font-mono text-cf-dim">
+                    {active ? "Selected Voice" : "Click to Select"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setVoiceId(v.id);
+                      playTtsSample(v.id);
+                    }}
+                    disabled={previewingVoice === v.id}
+                    className="px-2.5 py-1 rounded-md bg-cf-panel border border-cf-border hover:border-cf-accent text-[11px] font-medium text-cf-accent inline-flex items-center gap-1 cursor-pointer"
+                    title="Listen to voice sample"
+                  >
+                    {previewingVoice === v.id ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Volume2 className="w-3 h-3" />
+                    )}
+                    Test Audio
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Clean Horizontal Speech Pace + Source Audio Mix Bar */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 p-3.5 rounded-xl bg-cf-deep border border-cf-border items-center">
+          <div className="lg:col-span-5 space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-cf-text">Speech Voice Pace (Live Audition)</span>
+              <span className="font-mono font-bold text-cf-accent">{voiceSpeed.toFixed(2)}x</span>
+            </div>
+            <input
+              type="range"
+              min={0.75}
+              max={1.45}
+              step={0.05}
+              value={voiceSpeed}
+              onChange={(e) => handlePaceChange(Number(e.target.value), false)}
+              onPointerUp={() => {
+                if (autoAuditionPace) playTtsSample(voiceId, undefined, voiceSpeed);
+              }}
+              onKeyUp={(e) => {
+                if (
+                  autoAuditionPace &&
+                  ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)
+                ) {
+                  playTtsSample(voiceId, undefined, voiceSpeed);
+                }
+              }}
+              aria-label="Speech Voice Pace"
+              className="w-full accent-cf-accent cursor-pointer"
+            />
+          </div>
+
+          <div className="lg:col-span-4 flex flex-wrap items-center gap-1.5">
+            {[
+              { v: 0.85, lbl: "0.85x Slow" },
+              { v: 1.0, lbl: "1.0x" },
+              { v: 1.1, lbl: "1.1x" },
+              { v: 1.25, lbl: "1.25x Fast" },
+              { v: 1.4, lbl: "1.4x" },
+            ].map((p) => (
+              <button
+                key={p.v}
+                type="button"
+                onClick={() => handlePaceChange(p.v, true)}
+                className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                  Math.abs(voiceSpeed - p.v) < 0.02
+                    ? "bg-cf-moss text-cf-accent border-cf-accent/50 font-semibold"
+                    : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
+                }`}
+              >
+                {p.lbl}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => playTtsSample(voiceId, undefined, voiceSpeed)}
+              disabled={Boolean(previewingVoice)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-cf-panel border border-cf-border hover:border-cf-accent text-[11px] font-medium text-cf-accent cursor-pointer"
+            >
+              <Volume2 className="w-3 h-3" />
+              Hear Pace
+            </button>
+          </div>
+
+          <div className="lg:col-span-3 space-y-1.5">
+            <select
+              value={originalAudioMode}
+              onChange={(e) => setOriginalAudioMode(e.target.value as OriginalAudioMode)}
+              aria-label="Source Video Audio Mix"
+              className="cf-select text-xs py-1.5"
+            >
+              <option value="duck_low">Source Audio: Ducked (-18dB)</option>
+              <option value="duck_medium">Source Audio: Soft Blend (-12dB)</option>
+              <option value="mute">Source Audio: Muted</option>
+            </select>
+            <label className="flex items-center gap-2 text-[11px] text-cf-muted cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoAuditionPace}
+                onChange={(e) => setAutoAuditionPace(e.target.checked)}
+                className="cf-checkbox"
+              />
+              <span>Auto-speak sample on pace change</span>
+            </label>
+          </div>
+        </div>
+      </Card>
+
+      {/* Main 2-Column Workspace: Step 2 (Script & Beats) + Step 3 (Captions, VFX & Render) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN (7 cols): Source Preview, Script Generator & Beat Timeline + Rendered Reel */}
-        <div className="lg:col-span-7 space-y-5">
+        {/* LEFT COLUMN (7 cols): Source Reference, Render Output, Style/Duration Generator & Beats */}
+        <div id="s2-script" className="lg:col-span-7 space-y-5 scroll-mt-20">
           {/* Source Preview Player */}
           <Card className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 text-xs text-cf-muted">
@@ -566,16 +786,21 @@ export default function ProjectStudio2Page() {
             </Card>
           )}
 
-          {/* Narration Script Generator + Editable Beats */}
+          {/* STEP 2: AI Script Settings + Beat Editor */}
           <Card className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cf-border">
               <div>
-                <h2 className="text-base font-bold text-cf-text flex items-center gap-2">
-                  <Wand2 className="w-4 h-4 text-cf-accent" />
-                  AI Narration Script &amp; Visual Cut Beats
-                </h2>
+                <div className="flex items-center gap-2">
+                  <span className="cf-badge-mono bg-cf-accent text-cf-accent-ink border-cf-accent font-bold">
+                    STEP 2
+                  </span>
+                  <h2 className="text-base font-bold text-cf-text flex items-center gap-1.5">
+                    <Wand2 className="w-4 h-4 text-cf-accent" />
+                    AI Narration Script &amp; Visual Cut Beats
+                  </h2>
+                </div>
                 <p className="text-xs text-cf-muted mt-0.5">
-                  Understands spoken dialogues across the whole video ({fmtTime(project.duration || 0)}) and writes a length-matched narration script.
+                  Reads dialogues across the whole video ({fmtTime(project.duration || 0)}) and builds a length-matched script.
                   {plan && (
                     <span className="ml-2 font-mono text-cf-accent">
                       · {plan.beats.length} beats ·{" "}
@@ -619,20 +844,72 @@ export default function ProjectStudio2Page() {
               </div>
             </div>
 
+            {/* Inline Style & Target Duration Controls */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-xl bg-cf-deep border border-cf-border">
+              <div>
+                <label className="cf-label">Narrative Style (Whole Video Story)</label>
+                <select
+                  value={narrationStyle}
+                  onChange={(e) => setNarrationStyle(e.target.value as NarrationStyle)}
+                  className="cf-select text-xs"
+                >
+                  {NARRATION_STYLES.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label} — {s.desc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-cf-text">Clip Target Speech Duration</span>
+                  <span className="font-mono font-semibold text-cf-accent">
+                    {targetDuration}s (~{Math.round(targetDuration * 2.45 * voiceSpeed)} words)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={180}
+                  step={5}
+                  value={targetDuration}
+                  onChange={(e) => setTargetDuration(Number(e.target.value))}
+                  aria-label="Clip Target Speech Duration"
+                  className="w-full accent-cf-accent cursor-pointer"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[25, 30, 45, 60, 90, 120].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setTargetDuration(sec)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                        targetDuration === sec
+                          ? "bg-cf-moss text-cf-accent border-cf-accent/50 font-semibold"
+                          : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {!plan ? (
               <div className="py-10 text-center space-y-3 border border-dashed border-cf-border rounded-xl bg-cf-deep/50 px-4">
                 <Mic className="w-8 h-8 text-cf-accent mx-auto" />
                 <div className="text-sm font-semibold text-cf-text">
-                  No narration script generated yet
+                  No AI Narration Script Generated Yet
                 </div>
                 <p className="text-xs text-cf-muted max-w-md mx-auto">
-                  Pick your storytelling style and narrator voice on the right, then click{" "}
-                  <strong>&ldquo;Analyze Dialogues &amp; Write Script&rdquo;</strong> to build a captivating narrated reel.
+                  Select a voice model above, pick your style &amp; target duration, then click{" "}
+                  <strong>&ldquo;Analyze Dialogues &amp; Write Script&rdquo;</strong>.
                 </p>
               </div>
             ) : (
               <div className="space-y-4">
-                {/* Hook Headline Editor */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-cf-deep border border-cf-border">
                   <div>
                     <label className="cf-label">Top Screen Hook Headline</label>
@@ -718,32 +995,32 @@ export default function ProjectStudio2Page() {
                           <label className="cf-label">Src In (s)</label>
                           <input
                             type="number"
-                            step={0.2}
+                            step={0.5}
                             min={0}
                             value={beat.source_start}
                             onChange={(e) =>
-                              updateBeat(beat.id, { source_start: Math.max(0, Number(e.target.value) || 0) })
+                              updateBeat(beat.id, { source_start: Math.max(0, Number(e.target.value)) })
                             }
-                            className="cf-input text-xs py-1"
+                            className="cf-input font-mono text-xs py-1"
                           />
                         </div>
                         <div>
                           <label className="cf-label">Src Out (s)</label>
                           <input
                             type="number"
-                            step={0.2}
+                            step={0.5}
                             min={0.5}
                             value={beat.source_end}
                             onChange={(e) =>
                               updateBeat(beat.id, {
-                                source_end: Math.max(beat.source_start + 1.0, Number(e.target.value) || 1.5),
+                                source_end: Math.max(beat.source_start + 0.5, Number(e.target.value)),
                               })
                             }
-                            className="cf-input text-xs py-1"
+                            className="cf-input font-mono text-xs py-1"
                           />
                         </div>
                         <div>
-                          <label className="cf-label">Motion VFX</label>
+                          <label className="cf-label">Visual VFX</label>
                           <select
                             value={beat.visual_effect}
                             onChange={(e) =>
@@ -792,204 +1069,21 @@ export default function ProjectStudio2Page() {
           </Card>
         </div>
 
-        {/* RIGHT COLUMN (5 cols): 3-Voice TTS, Jumpy Captions, VFX/Transitions & Render */}
-        <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-20">
+        {/* RIGHT COLUMN (5 cols): STEP 3 — Captions, Transitions, VFX & Render (Independently scrollable sticky sidebar) */}
+        <div
+          id="s2-render"
+          className="lg:col-span-5 lg:sticky lg:top-20 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto lg:pr-1.5 space-y-5 scroll-mt-20"
+        >
           <Card className="p-4 sm:p-5 space-y-5">
             <div className="flex items-center gap-2 pb-3 border-b border-cf-border">
+              <span className="cf-badge-mono bg-cf-accent text-cf-accent-ink border-cf-accent font-bold">
+                STEP 3
+              </span>
               <SlidersHorizontal className="w-4 h-4 text-cf-accent" />
-              <h2 className="text-base font-bold text-cf-text">Studio 2 Voice, VFX &amp; Captions</h2>
+              <h2 className="text-base font-bold text-cf-text">Captions, Trending VFX &amp; Render</h2>
             </div>
 
-            {/* 1. AI Script Style & Exact Clip Length / Duration */}
-            <div className="space-y-3">
-              <div>
-                <label className="cf-label">Narrative Style (Whole Video Story)</label>
-                <select
-                  value={narrationStyle}
-                  onChange={(e) => setNarrationStyle(e.target.value as NarrationStyle)}
-                  className="cf-select text-xs"
-                >
-                  {NARRATION_STYLES.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.label} — {s.desc}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-cf-text">Clip Target Speech Duration</span>
-                  <span className="font-mono font-semibold text-cf-accent">
-                    {targetDuration}s (~{Math.round(targetDuration * 2.45 * voiceSpeed)} words)
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={15}
-                  max={180}
-                  step={5}
-                  value={targetDuration}
-                  onChange={(e) => setTargetDuration(Number(e.target.value))}
-                  aria-label="Clip Target Speech Duration"
-                  className="w-full accent-cf-accent"
-                />
-                <div className="flex flex-wrap gap-1.5">
-                  {[25, 30, 45, 60, 90, 120].map((sec) => (
-                    <button
-                      key={sec}
-                      type="button"
-                      onClick={() => setTargetDuration(sec)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
-                        targetDuration === sec
-                          ? "bg-cf-moss text-cf-accent border-cf-accent/50 font-semibold"
-                          : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
-                      }`}
-                    >
-                      {sec}s
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] text-cf-dim">
-                  Regenerate script after changing duration to match whole-video coverage &amp; word length.
-                </p>
-              </div>
-            </div>
-
-            {/* 2. 6 Offline Neural TTS Voices (4 Male + 2 Female) */}
-            <div className="space-y-2">
-              <label className="cf-label">AI Narrator Voice (4 Male · 2 Female · Neural Offline)</label>
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {voices.map((v) => {
-                  const active = voiceId === v.id;
-                  return (
-                    <div
-                      key={v.id}
-                      onClick={() => setVoiceId(v.id)}
-                      className={`p-2.5 rounded-lg border cursor-pointer transition-colors flex items-center justify-between gap-2 ${
-                        active
-                          ? "bg-cf-moss border-cf-accent/60"
-                          : "bg-cf-deep border-cf-border hover:border-cf-accent/35"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-cf-text truncate">
-                            {v.name}
-                          </span>
-                          <span className="cf-badge-mono text-[9px] uppercase bg-cf-panel border-cf-border text-cf-accent">
-                            {v.gender}
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-cf-dim truncate">{v.tagline}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          playTtsSample(v.id);
-                        }}
-                        disabled={previewingVoice === v.id}
-                        className="px-2 py-1 rounded bg-cf-panel border border-cf-border hover:border-cf-accent text-[11px] font-medium text-cf-accent shrink-0 inline-flex items-center gap-1"
-                        title="Listen to voice sample"
-                      >
-                        {previewingVoice === v.id ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Volume2 className="w-3 h-3" />
-                        )}
-                        Test
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2.5 pt-2.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-cf-text">Speech Voice Pace (Live Audition)</span>
-                  <span className="font-mono font-semibold text-cf-accent">{voiceSpeed.toFixed(2)}x</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.75}
-                  max={1.45}
-                  step={0.05}
-                  value={voiceSpeed}
-                  onChange={(e) => handlePaceChange(Number(e.target.value), false)}
-                  onPointerUp={() => {
-                    if (autoAuditionPace) playTtsSample(voiceId, undefined, voiceSpeed);
-                  }}
-                  onKeyUp={(e) => {
-                    if (
-                      autoAuditionPace &&
-                      ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)
-                    ) {
-                      playTtsSample(voiceId, undefined, voiceSpeed);
-                    }
-                  }}
-                  aria-label="Speech Voice Pace"
-                  className="w-full accent-cf-accent"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex flex-wrap gap-1">
-                    {[
-                      { v: 0.85, lbl: "0.85x Slow" },
-                      { v: 1.0, lbl: "1.0x" },
-                      { v: 1.1, lbl: "1.1x" },
-                      { v: 1.25, lbl: "1.25x Fast" },
-                      { v: 1.4, lbl: "1.4x" },
-                    ].map((p) => (
-                      <button
-                        key={p.v}
-                        type="button"
-                        onClick={() => handlePaceChange(p.v, true)}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${
-                          Math.abs(voiceSpeed - p.v) < 0.02
-                            ? "bg-cf-moss text-cf-accent border-cf-accent/50 font-semibold"
-                            : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
-                        }`}
-                      >
-                        {p.lbl}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => playTtsSample(voiceId, undefined, voiceSpeed)}
-                    disabled={Boolean(previewingVoice)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cf-panel border border-cf-border hover:border-cf-accent text-[10px] font-medium text-cf-accent"
-                  >
-                    <Volume2 className="w-3 h-3" />
-                    Hear Pace
-                  </button>
-                </div>
-                <label className="flex items-center justify-between gap-2 text-[11px] text-cf-muted cursor-pointer">
-                  <span>Auto-speak sample while adjusting pace</span>
-                  <input
-                    type="checkbox"
-                    checked={autoAuditionPace}
-                    onChange={(e) => setAutoAuditionPace(e.target.checked)}
-                    className="cf-checkbox"
-                  />
-                </label>
-
-                <div className="pt-1 border-t border-cf-border/60">
-                  <label className="cf-label">Source Video Audio Mix</label>
-                  <select
-                    value={originalAudioMode}
-                    onChange={(e) => setOriginalAudioMode(e.target.value as OriginalAudioMode)}
-                    className="cf-select text-xs"
-                  >
-                    <option value="duck_low">Ducked (-18dB Ambience)</option>
-                    <option value="duck_medium">Soft Blend (-12dB)</option>
-                    <option value="mute">Muted (Narrator Only)</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* 3. Jumpy TTS-Synced Captions */}
+            {/* Jumpy TTS-Synced Captions */}
             <div className="space-y-2.5 p-3 rounded-lg bg-cf-deep border border-cf-border">
               <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
                 <span>Jumpy TTS Narration Captions</span>
@@ -1051,12 +1145,12 @@ export default function ProjectStudio2Page() {
                   step={2}
                   value={captionFontSize || 58}
                   onChange={(e) => setCaptionFontSize(Number(e.target.value))}
-                  className="w-full accent-cf-accent"
+                  className="w-full accent-cf-accent cursor-pointer"
                 />
               </div>
             </div>
 
-            {/* 4. Trending Visuals, Transitions & Music */}
+            {/* Trending Visuals, Transitions & Music */}
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1216,6 +1310,14 @@ export default function ProjectStudio2Page() {
           </Card>
         </div>
       </div>
+
+      <ScrollControls
+        sections={[
+          { id: "s2-voices", label: "1. Voices" },
+          { id: "s2-script", label: "2. Script & Beats" },
+          { id: "s2-render", label: "3. FX & Render" },
+        ]}
+      />
     </div>
   );
 }

@@ -61,6 +61,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { ScrollControls } from "@/components/ui/ScrollControls";
 import { useStudio } from "@/components/providers/StudioProvider";
 import { TimelineBar } from "@/components/studio/TimelineBar";
 import { ViralityBreakdown } from "@/components/studio/ViralityBreakdown";
@@ -885,7 +886,7 @@ function ProjectStudioContent() {
       {/* TAB 1: CLIPS & STUDIO (Kept mounted across tab switches so Transcript seek plays cleanly) */}
       <div className={activeTab === "clips" ? "grid grid-cols-1 xl:grid-cols-12 gap-6 items-start" : "hidden"}>
         {/* Left Main Workspace */}
-        <div className="xl:col-span-8 space-y-6">
+        <div id="s1-player" className="xl:col-span-8 space-y-6 scroll-mt-20">
           {/* Proxy Video Player + Timeline Scrubber */}
           {(project.status === "ready" || project.status === "completed") && (
               <Card className="overflow-hidden p-4 space-y-4">
@@ -1213,7 +1214,7 @@ function ProjectStudioContent() {
             )}
 
             {/* Candidate Highlights */}
-            <div className="space-y-4">
+            <div id="s1-clips" className="space-y-4 scroll-mt-20">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-bold tracking-[-0.02em] text-cf-text">
@@ -1463,8 +1464,11 @@ function ProjectStudioContent() {
             </div>
           </div>
 
-          {/* Right Sticky Export Sidebar */}
-          <div className="xl:col-span-4 xl:sticky xl:top-20 space-y-4">
+          {/* Right Sticky Export Sidebar (Independently scrollable so long controls never lock page scroll) */}
+          <div
+            id="s1-export"
+            className="xl:col-span-4 xl:sticky xl:top-20 xl:max-h-[calc(100vh-5.5rem)] xl:overflow-y-auto xl:pr-1.5 space-y-4 scroll-mt-20"
+          >
             <Card className="p-5 space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-cf-border">
                 <h3 className="text-sm font-semibold tracking-tight text-cf-text flex items-center gap-2">
@@ -2463,6 +2467,18 @@ function ProjectStudioContent() {
           </div>
         </div>
       )}
+
+      <ScrollControls
+        sections={
+          activeTab === "clips"
+            ? [
+                { id: "s1-player", label: "Player" },
+                { id: "s1-clips", label: "Clips" },
+                { id: "s1-export", label: "Export Studio" },
+              ]
+            : []
+        }
+      />
     </div>
   );
 }

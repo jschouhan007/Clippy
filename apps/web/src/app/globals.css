@@ -42,6 +42,11 @@ html.dark {
   --foreground: #ECF0EE;
 }
 
+html {
+  scroll-behavior: smooth;
+  overscroll-behavior-y: contain;
+}
+
 body {
   color: var(--foreground);
   background: var(--background);
@@ -77,10 +82,10 @@ body {
   }
 }
 
-/* Custom sleek scrollbars */
+/* Custom sleek scrollbars (wide enough to grab smoothly) */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
@@ -90,8 +95,9 @@ body {
 ::-webkit-scrollbar-thumb {
   background: rgb(var(--cf-border));
   border-radius: 9999px;
+  border: 2px solid rgb(var(--cf-deep));
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--cf-dim));
+  background: rgb(var(--cf-accent) / 0.65);
 }
