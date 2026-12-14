@@ -49,9 +49,9 @@ from viralcut.fx.warp import warp_segments
 from viralcut.ingest.probe import probe_media
 from viralcut.ingest.proxy import generate_proxy_video
 from viralcut.intelligence.scoring_rules import RuleScorer
+from viralcut.editing.export_bundle import create_export_zip
 from viralcut.projects import db as db_ops
 from viralcut.projects.db import get_session_factory, init_db
-from viralcut.publishing.social import create_social_export_zip
 from viralcut.transcription.groq import transcribe_audio_groq
 from viralcut.transcription.stage import TranscriptionStage, TranscriptResult
 from viralcut.workers.stage import PipelineContext
@@ -73,13 +73,6 @@ def test_put_transcript_updates_cache_without_500(
     init_db(tmp_db_url)
     app = create_app()
     client = TestClient(app)
-    assert (
-        client.post(
-            "/api/v1/auth/login",
-            json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
-        ).status_code
-        == 200
-    )
 
     src = tmp_path / "vid.mp4"
     src.write_bytes(b"0")
@@ -307,7 +300,7 @@ def test_social_export_zip_packages_ab_sibling_subtitles(tmp_path: Path) -> None
     mp4.write_bytes(b"mp4")
     mp4.with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
     zpath = tmp_path / "bundle.zip"
-    create_social_export_zip(zip_path=zpath, project_name="Demo", output_paths=[str(mp4)])
+    create_export_zip(zip_path=zpath, project_name="Demo", output_paths=[str(mp4)])
     with zipfile.ZipFile(zpath) as zf:
         names = zf.namelist()
     assert "ab_1_abc.mp4" in names
@@ -539,13 +532,6 @@ def test_needs_web_proxy_and_fast_upload_hash_and_sequential_scenes(
     app = create_app()
     app.dependency_overrides[get_current_settings] = lambda: custom_settings
     client = TestClient(app)
-    assert (
-        client.post(
-            "/api/v1/auth/login",
-            json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
-        ).status_code
-        == 200
-    )
 
     proj_resp = client.post("/api/v1/projects", json={"name": "Fast Ingest Test"})
     assert proj_resp.status_code == 201
@@ -680,7 +666,6 @@ def test_reupload_same_filename_failure_preserves_master(tmp_path: Path, monkeyp
     app = create_app()
     app.dependency_overrides[get_current_settings] = lambda: custom_settings
     client = TestClient(app)
-    assert client.post("/api/v1/auth/login", json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"}).status_code == 200
     proj_id = client.post("/api/v1/projects", json={"name": "Reupload Guard"}).json()["id"]
 
     with open(vid_path, "rb") as fh:
@@ -766,7 +751,6 @@ def test_transcript_reset_failure_and_cancel_error_propagation(tmp_path: Path, m
     app = create_app()
     app.dependency_overrides[get_current_settings] = lambda: settings
     client = TestClient(app)
-    assert client.post("/api/v1/auth/login", json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"}).status_code == 200
 
     # Force StageQueue.reset to raise -> /transcript PATCH must surface 500 instead of swallowing
     from viralcut.workers.queue import StageQueue
@@ -795,7 +779,6 @@ def test_medium_and_low_backend_regressions(tmp_path: Path, monkeypatch: Any) ->
 
     from viralcut.api.app import create_app
     from viralcut.api.deps import get_current_settings
-    from viralcut.api.routes.auth import _client_ip
     from viralcut.api.routes.renders import _render_dedupe_params
     from viralcut.core.cache import CacheKey, StageCache
     from viralcut.core.config import Settings, reset_settings_cache
@@ -810,7 +793,6 @@ def test_medium_and_low_backend_regressions(tmp_path: Path, monkeypatch: Any) ->
         reset_engine,
         update_job,
     )
-    from viralcut.publishing.social import upload_to_social_platform
     from viralcut.transcription.whisper import (
         WhisperConfig,
         _cache_repo_dir,
@@ -904,17 +886,6 @@ def test_medium_and_low_backend_regressions(tmp_path: Path, monkeypatch: Any) ->
     finally:
         clear_handlers()
 
-    # M-06: X-Forwarded-For honored only from trusted_proxies
-    class _StubReq:
-        def __init__(self, host: str, xff: str) -> None:
-            self.client = type("C", (), {"host": host})()
-            self.headers = {"X-Forwarded-For": xff}
-
-    s_untrusted = Settings(trusted_proxies="")
-    s_trusted = Settings(trusted_proxies="10.0.0.5")
-    assert _client_ip(_StubReq("198.51.100.7", "1.2.3.4"), s_untrusted) == "198.51.100.7"
-    assert _client_ip(_StubReq("10.0.0.5", "1.2.3.4, 10.0.0.5"), s_trusted) == "1.2.3.4"
-
     # M-07: InMemoryRateLimiter bounded key eviction
     lim = InMemoryRateLimiter(max_keys=16)
     for i in range(20):
@@ -953,128 +924,6 @@ def test_medium_and_low_backend_regressions(tmp_path: Path, monkeypatch: Any) ->
 
     # L-10: negative rotation folds cleanly into {0, 90, 180, 270}
     assert _extract_rotation({"tags": {"rotate": -90}}) == 270
-
-    # L-02 + L-03 + N-04: Stripe webhook idempotency/400 + Bearer logout + CSP headers
-    auth_rate_limiter.reset()
-    s_api = Settings(
-        app_data_dir=tmp_path / "app",
-        database_url=db_url,
-        stripe_webhook_secret="whsec_test_123456",
-        session_secret="test-session-secret-0123456789abcdef",
-    )
-    app = create_app()
-    app.dependency_overrides[get_current_settings] = lambda: s_api
-    client = TestClient(app)
-
-    # Bearer logout revokes session
-    login_resp = client.post("/api/v1/auth/login", json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"})
-    assert login_resp.status_code == 200
-    assert "content-security-policy" in {k.lower() for k in login_resp.headers}
-    session_tok = login_resp.cookies.get("clipcat_session")
-    assert session_tok
-    # Test logout using Bearer header ONLY (fresh client without cookie jar)
-    bearer_client = TestClient(app)
-    assert bearer_client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {session_tok}"}).json()["authenticated"] is True
-    assert bearer_client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {session_tok}"}).status_code == 200
-    assert bearer_client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {session_tok}"}).json()["authenticated"] is False
-
-    # Stripe malformed JSON -> 400; valid event twice -> idempotent
-    def _sig(body: bytes) -> str:
-        ts = int(_time.time())
-        mac = hmac.new(b"whsec_test_123456", f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
-        return f"t={ts},v1={mac}"
-
-    bad_wh = b"{broken"
-    assert client.post("/api/v1/billing/webhook/stripe", content=bad_wh, headers={"Stripe-Signature": _sig(bad_wh)}).status_code == 400
-
-    with db_ops.get_session_factory(db_url)() as s:
-        u_id = db_ops.get_user_by_email(s, "admin@clipcat.ai").id
-    evt_body = _json.dumps({
-        "id": "evt_unique_1",
-        "type": "checkout.session.completed",
-        "data": {"object": {"id": "cs_1", "metadata": {"user_id": u_id, "plan_id": "pro"}}},
-    }).encode("utf-8")
-    assert client.post("/api/v1/billing/webhook/stripe", content=evt_body, headers={"Stripe-Signature": _sig(evt_body)}).status_code == 200
-    assert client.post("/api/v1/billing/webhook/stripe", content=evt_body, headers={"Stripe-Signature": _sig(evt_body)}).status_code == 200
-    with db_ops.get_session_factory(db_url)() as s:
-        subs = s.scalars(db_ops.select(db_ops.UserSubscription).where(db_ops.UserSubscription.external_ref == "evt_unique_1")).all()
-        assert len(subs) == 1
-
-    # M-09 & M-10: Instagram polls status_code before media_publish; TikTok streams chunks from disk
-    vid_up = tmp_path / "upload_clip.mp4"
-    vid_up.write_bytes(b"mp4bytes" * 64)
-    calls: list[tuple[str, str]] = []
-    status_seq = iter(["IN_PROGRESS", "FINISHED"])
-
-    class _FakeResp:
-        def __init__(self, payload: dict[str, Any]) -> None:
-            self._p = payload
-            self.text = _json.dumps(payload)
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, Any]:
-            return self._p
-
-    class _FakeHttpxClient:
-        def __init__(self, *a: Any, **kw: Any) -> None:
-            pass
-
-        def __enter__(self) -> "_FakeHttpxClient":
-            return self
-
-        def __exit__(self, *a: Any) -> None:
-            return None
-
-        def post(self, url: str, **kw: Any) -> _FakeResp:
-            calls.append(("POST", url))
-            if "tiktokapis.com" in url:
-                return _FakeResp({"data": {"upload_url": "https://upload.tiktok/put", "publish_id": "tt1"}})
-            if "/media_publish" in url:
-                return _FakeResp({"id": "ig_media_1"})
-            return _FakeResp({"id": "ig_container_1"})
-
-        def get(self, url: str, **kw: Any) -> _FakeResp:
-            calls.append(("GET", url))
-            return _FakeResp({"status_code": next(status_seq)})
-
-        def put(self, url: str, **kw: Any) -> _FakeResp:
-            calls.append(("PUT", url))
-            # Consume chunk iterator cleanly
-            content = kw.get("content")
-            if hasattr(content, "__iter__") and not isinstance(content, (bytes, bytearray)):
-                assert b"".join(content) == vid_up.read_bytes()
-            return _FakeResp({})
-
-    import httpx
-
-    monkeypatch.setattr(httpx, "Client", _FakeHttpxClient)
-    monkeypatch.setattr(_time, "sleep", lambda _s: None)
-    ig_out = upload_to_social_platform(
-        platform="instagram_reels",
-        video_path=vid_up,
-        title="t",
-        description="d",
-        tags=[],
-        credentials={"access_token": "tok", "ig_user_id": "ig1"},
-        public_video_url="https://example.com/v.mp4",
-    )
-    assert ig_out.success is True
-    assert any(c[0] == "GET" and "ig_container_1" in c[1] for c in calls)
-    get_idx = next(i for i, c in enumerate(calls) if c[0] == "GET")
-    pub_idx = next(i for i, c in enumerate(calls) if "/media_publish" in c[1])
-    assert get_idx < pub_idx
-
-    tt_out = upload_to_social_platform(
-        platform="tiktok",
-        video_path=vid_up,
-        title="tt",
-        description="",
-        tags=[],
-        credentials={"access_token": "tok"},
-    )
-    assert tt_out.success is True and tt_out.remote_id == "tt1"
 
 
 def test_fx_audit_remaining_regressions(tmp_path: Path, monkeypatch: Any) -> None:
@@ -1224,78 +1073,31 @@ def test_fx_audit_remaining_regressions(tmp_path: Path, monkeypatch: Any) -> Non
     assert s_with_hook >= s_no_hook
 
 
-def test_strict_signup_and_subscription_gate(tmp_path: Path, monkeypatch: Any) -> None:
-    """Verify unauthenticated and unsubscribed users cannot access clipping/studio endpoints."""
+def test_offline_open_studio_routes_without_auth(tmp_path: Path, monkeypatch: Any) -> None:
+    """Verify studio/clipping endpoints are immediately accessible offline without auth or billing."""
     from fastapi.testclient import TestClient
 
     from viralcut.api.app import create_app
     from viralcut.api.deps import get_current_settings
     from viralcut.core.config import Settings, reset_settings_cache
-    from viralcut.core.security import auth_rate_limiter
-    from viralcut.projects import db as db_ops
-    from viralcut.projects.db import get_session_factory, init_db
+    from viralcut.projects.db import init_db
 
     db_url = f"sqlite:///{(tmp_path / 'gate.db').as_posix()}"
     monkeypatch.setenv("VIRALCUT_APP_DATA_DIR", str(tmp_path / "app"))
     monkeypatch.setenv("VIRALCUT_DATABASE_URL", db_url)
-    monkeypatch.setenv("VIRALCUT_ADMIN_EMAIL", "admin@clipcat.ai")
-    monkeypatch.setenv("VIRALCUT_ADMIN_PASSWORD", "AdminTestPass123!")
     reset_settings_cache()
-    auth_rate_limiter.reset()
     init_db(db_url)
 
     settings = Settings(
         app_data_dir=tmp_path / "app",
         database_url=db_url,
-        admin_email="admin@clipcat.ai",
-        admin_password="AdminTestPass123!",
-        session_secret="gate-test-session-secret-0123456789",
     )
     app = create_app()
     app.dependency_overrides[get_current_settings] = lambda: settings
 
-    # 1. Guest (unauthenticated) must receive 401 on all studio/clipping endpoints
-    guest = TestClient(app)
-    for method, path in (
-        ("GET", "/api/v1/projects"),
-        ("POST", "/api/v1/projects"),
-        ("GET", "/api/v1/effects"),
-        ("GET", "/api/v1/presets"),
-        ("GET", "/api/v1/analytics/summary"),
-        ("GET", "/api/v1/publishing/accounts"),
-        ("POST", "/api/v1/projects/p1/autopilot"),
-    ):
-        resp = guest.request(method, path)
-        assert resp.status_code == 401, f"{method} {path} returned {resp.status_code}"
-
-    # 2. Signed-up user WITHOUT subscription must receive 402 SUBSCRIPTION_REQUIRED
-    user_client = TestClient(app)
-    reg = user_client.post(
-        "/api/v1/auth/register",
-        json={"email": "freeuser@example.com", "password": "FreeUserPass123!", "full_name": "Free User"},
-    )
-    assert reg.status_code == 201
-    for method, path in (
-        ("GET", "/api/v1/projects"),
-        ("POST", "/api/v1/projects"),
-        ("GET", "/api/v1/effects"),
-        ("GET", "/api/v1/presets"),
-        ("GET", "/api/v1/analytics/summary"),
-        ("GET", "/api/v1/publishing/accounts"),
-        ("POST", "/api/v1/projects/p1/autopilot"),
-    ):
-        resp = user_client.request(method, path)
-        assert resp.status_code == 402, f"{method} {path} returned {resp.status_code}"
-
-    # 3. After activating subscription, studio/clipping endpoints succeed and autopilot route dispatches cleanly
-    with get_session_factory(db_url)() as s:
-        u = db_ops.get_user_by_email(s, "freeuser@example.com")
-        db_ops.activate_user_subscription(s, user_id=u.id, plan_id="pro", duration_days=30)
-        s.commit()
-
-    assert user_client.get("/api/v1/projects").status_code == 200
-    assert user_client.get("/api/v1/effects").status_code == 200
-    assert user_client.get("/api/v1/presets").status_code == 200
-    assert user_client.get("/api/v1/analytics/summary").status_code == 200
-    # Missing project on autopilot hits start_autopilot -> 404 (not decorator/param validation mismatch)
-    assert user_client.post("/api/v1/projects/missing-proj/autopilot").status_code == 404
+    client = TestClient(app)
+    assert client.get("/api/v1/projects").status_code == 200
+    assert client.get("/api/v1/effects").status_code == 200
+    assert client.get("/api/v1/presets").status_code == 200
+    assert client.get("/api/v1/analytics/summary").status_code == 200
+    assert client.post("/api/v1/projects/missing-proj/autopilot").status_code == 404

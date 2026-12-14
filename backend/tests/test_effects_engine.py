@@ -449,7 +449,6 @@ def test_effects_api_endpoints_and_exact_preview_render(
     )
 
     tc = TestClient(create_app())
-    assert tc.post("/api/v1/auth/login", json={"email": "boss@clipcat.ai", "password": "SuperAdminPass99!"}).status_code == 200
 
     assert len(tc.get("/api/v1/effects").json()) >= 50
     assert len(tc.get("/api/v1/profiles").json()) == 15

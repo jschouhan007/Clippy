@@ -48,11 +48,6 @@ def client(
     init_db(tmp_db_url)
     app = create_app()
     tc = TestClient(app)
-    res = tc.post(
-        "/api/v1/auth/login",
-        json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
-    )
-    assert res.status_code == 200
     return tc
 
 

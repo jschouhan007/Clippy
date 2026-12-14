@@ -710,7 +710,7 @@ def build_ffmpeg_complex(
         from viralcut.fx.framing import blurred_fit_filter
 
         blur_out = "vblur" if pre_tighten_tail else reframe_target
-        chains.append(blurred_fit_filter(width, height, input_label="0:v", output_label=blur_out))
+        chains.append(blurred_fit_filter(width, height, input_label="0:v", output_label=blur_out, downscale_blur=4))
         if pre_tighten_tail:
             chains.append(f"[{blur_out}]" + ",".join(pre_tighten_tail) + f"[{reframe_target}]")
     elif (framing_mode == "shot_mixed" or has_mixed_shots) and shot_plans and len(shot_plans) >= 2:
@@ -735,7 +735,7 @@ def build_ffmpeg_complex(
                 trim_expr = f"trim=start={s_start:.4f}:end={s_end:.4f},setpts=PTS-STARTPTS"
             chains.append(f"[{in_lbl}]{trim_expr}[{trimmed_lbl}]")
             if getattr(sh, "layout", "crop") == "padded":
-                chains.append(blurred_fit_filter(width, height, input_label=trimmed_lbl, output_label=reframed_lbl))
+                chains.append(blurred_fit_filter(width, height, input_label=trimmed_lbl, output_label=reframed_lbl, downscale_blur=4))
             else:
                 sb = getattr(sh, "crop_box", None)
                 skfs = getattr(sh, "keyframes", None) or []
@@ -828,18 +828,26 @@ def build_ffmpeg_complex(
             v_seg_labels: list[str] = []
             a_seg_labels: list[str] = []
             v_seg_durs: list[float] = []
+            seg_total = len(frame_pairs)
             for idx_k, (sf, ef) in enumerate(frame_pairs):
                 s_t = sf / step_fps
                 e_t = ef / step_fps
-                v_seg_durs.append(max(0.05, e_t - s_t))
+                seg_dur = max(0.0, e_t - s_t)
+                v_seg_durs.append(max(0.05, seg_dur))
                 chains.append(
                     f"[vt_{idx_k}]trim=start_frame={sf}:end_frame={ef},setpts=PTS-STARTPTS[vseg_{idx_k}]"
                 )
                 v_seg_labels.append(f"vseg_{idx_k}")
                 if has_audio:
-                    chains.append(
-                        f"[at_{idx_k}]atrim=start={s_t:.6f}:end={e_t:.6f},asetpts=PTS-STARTPTS[aseg_{idx_k}]"
-                    )
+                    a_chain = f"[at_{idx_k}]atrim=start={s_t:.6f}:end={e_t:.6f},asetpts=PTS-STARTPTS"
+                    fade_d = min(0.015, seg_dur * 0.2)
+                    if seg_total > 1 and fade_d >= 0.002:
+                        if idx_k > 0:
+                            a_chain += f",afade=t=in:st=0:d={fade_d:.4f}"
+                        if idx_k < seg_total - 1:
+                            out_st = max(0.0, seg_dur - fade_d)
+                            a_chain += f",afade=t=out:st={out_st:.4f}:d={fade_d:.4f}"
+                    chains.append(f"{a_chain}[aseg_{idx_k}]")
                     a_seg_labels.append(f"aseg_{idx_k}")
 
             cut_tx = getattr(timeline_plan, "transition_between_cuts", "cut") if timeline_plan else "cut"

@@ -733,3 +733,181 @@ def test_build_dynamic_crop_filter_many_keyframes_passes_ffmpeg(tmp_path: Path) 
     ])
     m = probe_media(out_mp4)
     assert (m.width, m.height) == (1080, 1920)
+
+
+def test_deadzone_and_outlier_rejection_eliminates_camera_shake() -> None:
+    """Sub-deadband box jitter and 1-frame outlier spikes must not shake the solved camera path."""
+    n = 30
+    times = [i * 0.20 for i in range(n)]
+    # Gentle shift from 400 -> 660 so common interval doesn't hold, plus +-20px frame jitter & 1 outlier spike
+    prefs = [400.0 + (i / (n - 1)) * 260.0 + ((i % 2) * 40.0 - 20.0) for i in range(n)]
+    prefs[15] += 180.0
+    lb = [max(0, int(p - 110)) for p in prefs]
+    ub = [min(1312, int(p + 110)) for p in prefs]
+
+    sol, is_stat = solve_constrained_camera_path(times, prefs, lb, ub, [1.0] * n, align=2)
+    assert is_stat is False
+    for i in range(n):
+        assert lb[i] <= int(sol[i]) <= ub[i]
+        assert int(sol[i]) % 2 == 0
+
+    diffs = np.diff(sol.astype(np.float64))
+    # Monotonic gentle drift without back-and-forth micro-shake (no sign reversals)
+    signs = [int(np.sign(d)) for d in diffs if abs(d) > 2]
+    reversals = sum(1 for a, b in zip(signs[:-1], signs[1:]) if a * b < 0)
+    assert reversals == 0
+    # Outlier at index 15 must not cause a velocity spike
+    assert abs(float(sol[15] - sol[14])) <= 36.0
+
+
+def test_cropped_wide_group_centers_on_group_of_faces(tmp_path: Path) -> None:
+    """When allow_padded_fallback=False ('cropped') on a silent/simultaneous group, center on the group."""
+    src = tmp_path / "group_cropped.mp4"
+    frames: list[np.ndarray] = []
+    # Two faces symmetrically on left (x=280) and right-center (x=880) -> group center is x=580
+    for _ in range(18):
+        fr = _draw_textured_bg(1280, 720, (35, 45, 65))
+        _draw_face(fr, 280, 300, radius=55)
+        _draw_face(fr, 880, 300, radius=55)
+        frames.append(fr)
+    _write_mp4_with_audio(frames, src, fps=12.0, audio_freq=None)
+
+    from viralcut.vision.face_tracker import CropOverride
+
+    insp = inspect_clip_framing(
+        src,
+        in_point=0.0,
+        out_point=1.5,
+        source_width=1280,
+        source_height=720,
+        target_width=1080,
+        target_height=1920,
+        sample_rate_fps=4.0,
+        override=CropOverride(framing_mode="cropped"),
+    )
+    assert insp.shots and insp.shots[0].layout == "crop"
+    # Crop center (x + width/2) should sit near the midpoint ~580 rather than snapping solely to 280 or 880
+    cb = insp.crop_box
+    crop_cx = cb.x + cb.width / 2.0
+    assert 430.0 <= crop_cx <= 730.0, f"Expected group-centered crop around 580, got {crop_cx}"
+
+
+def test_no_faces_best_visuals_saliency_tracks_visual_subject(tmp_path: Path) -> None:
+    """When no faces exist, framing locks onto high-detail visual saliency instead of blind center."""
+    src = tmp_path / "best_visuals.mp4"
+    frames: list[np.ndarray] = []
+    # Plain dark-ish background with a bright high-detail colorful object exclusively on the right side (x ~ 960..1180)
+    for _ in range(18):
+        fr = np.full((720, 1280, 3), 20, dtype=np.uint8)
+        cv2.rectangle(fr, (930, 180), (1200, 520), (40, 210, 250), -1)
+        for step in range(950, 1190, 22):
+            cv2.line(fr, (step, 195), (step, 505), (255, 60, 120), 4)
+        cv2.circle(fr, (1065, 350), 75, (250, 250, 255), 5)
+        frames.append(fr)
+    _write_mp4_with_audio(frames, src, fps=12.0, audio_freq=400.0)
+
+    insp = inspect_clip_framing(
+        src,
+        in_point=0.0,
+        out_point=1.5,
+        source_width=1280,
+        source_height=720,
+        target_width=1080,
+        target_height=1920,
+        sample_rate_fps=4.0,
+    )
+    assert insp.tracking_mode in ("visual_saliency", "motion")
+    assert insp.shots and insp.shots[0].layout == "crop"
+    crop_cx = insp.crop_box.x + insp.crop_box.width / 2.0
+    assert crop_cx > 760.0, f"Expected crop to shift right toward best visual subject (~1065), got {crop_cx}"
+
+    # Also verify Studio 2's analyze_frame_smart_framing detects the exact same best visuals
+    from viralcut.vision.character_scanner import analyze_frame_smart_framing
+
+    s2 = analyze_frame_smart_framing(src, t_sec=0.5, target_aspect=9.0 / 16.0)
+    assert s2["mode"] in ("best_visual", "motion")
+    assert s2["x_ratio"] > 0.62
+
+
+def test_studio2_smart_framing_covers_complete_face_and_group_center(tmp_path: Path) -> None:
+    """Studio 2's smart framing helper must find off-center single faces, group centers, and wide-group blurred fit."""
+    from viralcut.vision.character_scanner import analyze_frame_smart_framing
+
+    # 1. Single face on far left (x=240 / 1280 = 0.1875)
+    vid_single = tmp_path / "s2_single.mp4"
+    fr_s = _draw_textured_bg(1280, 720, (30, 40, 55))
+    _draw_face(fr_s, 240, 320, radius=62)
+    _write_mp4_with_audio([fr_s] * 12, vid_single, fps=12.0, audio_freq=None)
+    res_s = analyze_frame_smart_framing(vid_single, t_sec=0.3, target_aspect=9.0 / 16.0)
+    assert res_s["mode"] == "face"
+    assert res_s["x_ratio"] < 0.32
+    assert res_s["use_blurred_fit"] is False
+
+    # 2. Close group of 2 faces centered around x=860 (x=760 and x=960) -> fits crop & centers at ~860
+    vid_grp_fit = tmp_path / "s2_grp_fit.mp4"
+    fr_g = _draw_textured_bg(1280, 720, (30, 40, 55))
+    _draw_face(fr_g, 760, 320, radius=52)
+    _draw_face(fr_g, 960, 320, radius=52)
+    _write_mp4_with_audio([fr_g] * 12, vid_grp_fit, fps=12.0, audio_freq=None)
+    res_gf = analyze_frame_smart_framing(vid_grp_fit, t_sec=0.3, target_aspect=9.0 / 16.0)
+    assert res_gf["mode"] == "group_center"
+    assert 0.56 <= res_gf["x_ratio"] <= 0.78
+    assert res_gf["use_blurred_fit"] is False
+
+    # 3. Wide group spanning 200..1080 -> sets use_blurred_fit=True so neither face gets cut off
+    vid_grp_wide = tmp_path / "s2_grp_wide.mp4"
+    fr_w = _draw_textured_bg(1280, 720, (30, 40, 55))
+    _draw_face(fr_w, 200, 320, radius=58)
+    _draw_face(fr_w, 1080, 320, radius=58)
+    _write_mp4_with_audio([fr_w] * 12, vid_grp_wide, fps=12.0, audio_freq=None)
+    res_gw = analyze_frame_smart_framing(vid_grp_wide, t_sec=0.3, target_aspect=9.0 / 16.0)
+    assert res_gw["mode"] == "group_center"
+    assert res_gw["use_blurred_fit"] is True
+
+
+def test_secondary_face_dropout_and_occlusion_bridged(tmp_path: Path) -> None:
+    """When one person stays visible and a co-host briefly drops for ~0.6s, tracking bridges smoothly without losing the group."""
+    src = tmp_path / "cohost_dropout.mp4"
+    frames: list[np.ndarray] = []
+    # 36 frames @ 12 fps = 3.0s.
+    # Left face at x=545, right face at x=735 (fit inside 404px crop); right face vanishes mid-shot (frames 14..18).
+    for i in range(36):
+        fr = _draw_textured_bg(1280, 720, (32, 42, 60))
+        _draw_face(fr, 545, 310, radius=52)
+        if not (14 <= i <= 18):
+            _draw_face(fr, 735, 310, radius=52)
+        frames.append(fr)
+    _write_mp4_with_audio(frames, src, fps=12.0, audio_freq=None)
+
+    insp = inspect_clip_framing(
+        src,
+        in_point=0.0,
+        out_point=3.0,
+        source_width=1280,
+        source_height=720,
+        target_width=1080,
+        target_height=1920,
+        sample_rate_fps=5.0,
+    )
+    assert insp.shots and insp.shots[0].layout == "crop"
+    assert insp.is_two_person is True
+    # Crop stays centered across both speakers throughout the shot without snapping left during dropout
+    mid_obs = [o for o in insp.observations if 1.0 <= o.t <= 1.7 and o.actual_crop_box is not None]
+    assert mid_obs
+    for o in mid_obs:
+        cx = o.actual_crop_box.x + o.actual_crop_box.width / 2.0
+        assert 560.0 <= cx <= 700.0, f"Crop drifted during co-host occlusion at t={o.t}: cx={cx}"
+
+
+def test_tilted_face_detected_by_high_res_rescue() -> None:
+    """A tilted head (rotated -18 deg) must still be caught cleanly by detect_faces_multi(high_res=True)."""
+    from viralcut.vision.tracker import detect_faces_multi
+
+    base = _draw_textured_bg(960, 540, (28, 38, 52))
+    _draw_face(base, 480, 270, radius=74)
+    rot_m = cv2.getRotationMatrix2D((480.0, 270.0), -18.0, 1.0)
+    tilted = cv2.warpAffine(base, rot_m, (960, 540), borderMode=cv2.BORDER_REPLICATE)
+
+    dets = detect_faces_multi(tilted, source_width=960, source_height=540, high_res=True, allow_haar=True)
+    assert len(dets) >= 1
+    assert any(abs(d.center_x - 480) < 60 and abs(d.center_y - 270) < 60 for d in dets)

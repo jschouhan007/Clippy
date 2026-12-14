@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from viralcut.core.ffmpeg import resolve_ffmpeg
+from viralcut.core.resources import apply_opencv_thread_cap, subprocess_priority_kwargs
 from viralcut.fx.keyframes import KeyframeTrack, compile_ffmpeg_expr
 
 if TYPE_CHECKING:
@@ -181,79 +182,91 @@ def _render_particle_frames(
     import cv2
     import numpy as np
 
+    apply_opencv_thread_cap()
     rng = np.random.default_rng(42 + sum(ord(c) for c in kind))
     n_frames = max(12, int(round(fps * seconds)))
     frames = np.zeros((n_frames, height, width, 4), dtype=np.uint8)
+    f_idx = np.arange(n_frames, dtype=np.float32)[:, None]
 
     if kind == "dust":
         count = 55
-        xs = rng.uniform(0, width, count)
-        ys = rng.uniform(0, height, count)
-        vx = rng.uniform(-12, 12, count) / fps
-        vy = rng.uniform(-18, -4, count) / fps
+        xs = rng.uniform(0, width, count).astype(np.float32)
+        ys = rng.uniform(0, height, count).astype(np.float32)
+        vx = (rng.uniform(-12, 12, count) / fps).astype(np.float32)
+        vy = (rng.uniform(-18, -4, count) / fps).astype(np.float32)
         rad = rng.integers(1, 4, count)
+        cx_mat = np.mod(xs + vx * f_idx, width).astype(np.int32)
+        cy_mat = np.mod(ys + vy * f_idx, height).astype(np.int32)
         for fi in range(n_frames):
             img = frames[fi]
+            cxs, cys = cx_mat[fi].tolist(), cy_mat[fi].tolist()
             for j in range(count):
-                cx = int((xs[j] + vx[j] * fi) % width)
-                cy = int((ys[j] + vy[j] * fi) % height)
-                cv2.circle(img, (cx, cy), int(rad[j]), (255, 245, 220, 140), -1, cv2.LINE_AA)
+                cv2.circle(img, (cxs[j], cys[j]), int(rad[j]), (255, 245, 220, 140), -1, cv2.LINE_AA)
     elif kind == "snow":
         count = 70
-        xs = rng.uniform(0, width, count)
-        ys = rng.uniform(0, height, count)
-        vy = rng.uniform(60, 140, count) / fps
+        xs = rng.uniform(0, width, count).astype(np.float32)
+        ys = rng.uniform(0, height, count).astype(np.float32)
+        vy = (rng.uniform(60, 140, count) / fps).astype(np.float32)
         rad = rng.integers(2, 5, count)
+        j_idx = np.arange(count, dtype=np.float32)[None, :]
+        cx_mat = np.mod(xs + np.float32(10.0) * np.sin(f_idx * np.float32(0.3) + j_idx), width).astype(np.int32)
+        cy_mat = np.mod(ys + vy * f_idx, height).astype(np.int32)
         for fi in range(n_frames):
             img = frames[fi]
+            cxs, cys = cx_mat[fi].tolist(), cy_mat[fi].tolist()
             for j in range(count):
-                cx = int((xs[j] + 10 * np.sin(fi * 0.3 + j)) % width)
-                cy = int((ys[j] + vy[j] * fi) % height)
-                cv2.circle(img, (cx, cy), int(rad[j]), (255, 255, 255, 195), -1, cv2.LINE_AA)
+                cv2.circle(img, (cxs[j], cys[j]), int(rad[j]), (255, 255, 255, 195), -1, cv2.LINE_AA)
     elif kind == "rain":
         count = 95
-        xs = rng.uniform(0, width, count)
-        ys = rng.uniform(0, height, count)
-        vy = rng.uniform(350, 620, count) / fps
+        xs = rng.uniform(0, width, count).astype(np.int32).tolist()
+        ys = rng.uniform(0, height, count).astype(np.float32)
+        vy = (rng.uniform(350, 620, count) / fps).astype(np.float32)
+        y0_mat = np.mod(ys + vy * f_idx, height).astype(np.int32)
         for fi in range(n_frames):
             img = frames[fi]
+            y0s = y0_mat[fi].tolist()
             for j in range(count):
-                x0 = int(xs[j])
-                y0 = int((ys[j] + vy[j] * fi) % height)
+                x0 = xs[j]
+                y0 = y0s[j]
                 cv2.line(img, (x0, y0), (x0 - 4, min(height - 1, y0 + 20)), (215, 235, 255, 150), 1, cv2.LINE_AA)
     elif kind == "confetti":
         count = 65
-        xs = rng.uniform(0, width, count)
-        ys = rng.uniform(0, height, count)
-        vy = rng.uniform(120, 240, count) / fps
+        xs = rng.uniform(0, width, count).astype(np.float32)
+        ys = rng.uniform(0, height, count).astype(np.float32)
+        vy = (rng.uniform(120, 240, count) / fps).astype(np.float32)
         palette = [(255, 95, 120, 220), (120, 250, 140, 220), (80, 210, 255, 220), (255, 225, 80, 220)]
+        j_idx = np.arange(count, dtype=np.float32)[None, :]
+        cx_mat = np.mod(xs + np.float32(16.0) * np.sin(f_idx * np.float32(0.4) + j_idx), width).astype(np.int32)
+        cy_mat = np.mod(ys + vy * f_idx, height).astype(np.int32)
         for fi in range(n_frames):
             img = frames[fi]
+            cxs, cys = cx_mat[fi].tolist(), cy_mat[fi].tolist()
             for j in range(count):
-                cx = int((xs[j] + 16 * np.sin(fi * 0.4 + j)) % width)
-                cy = int((ys[j] + vy[j] * fi) % height)
-                col = palette[j % len(palette)]
-                cv2.rectangle(img, (cx, cy), (cx + 7, cy + 4), col, -1)
+                cx, cy = cxs[j], cys[j]
+                cv2.rectangle(img, (cx, cy), (cx + 7, cy + 4), palette[j & 3], -1)
     elif kind == "sparkles":
         count = 40
-        xs = rng.uniform(0, width, count)
-        ys = rng.uniform(0, height, count)
-        phases = rng.uniform(0, 6.28, count)
+        xs = rng.uniform(0, width, count).astype(np.int32).tolist()
+        ys = rng.uniform(0, height, count).astype(np.int32).tolist()
+        phases = rng.uniform(0, 6.28, count).astype(np.float32)
+        alpha_mat = np.maximum(30, (225.0 * (0.5 + 0.5 * np.sin(f_idx * np.float32(0.6) + phases))).astype(np.int32))
         for fi in range(n_frames):
             img = frames[fi]
+            alphas = alpha_mat[fi].tolist()
             for j in range(count):
-                alpha = int(max(30, 225 * (0.5 + 0.5 * np.sin(fi * 0.6 + phases[j]))))
-                cx, cy = int(xs[j]), int(ys[j])
+                cx, cy, alpha = xs[j], ys[j], alphas[j]
                 cv2.line(img, (cx - 6, cy), (cx + 6, cy), (255, 250, 180, alpha), 2, cv2.LINE_AA)
                 cv2.line(img, (cx, cy - 6), (cx, cy + 6), (255, 250, 180, alpha), 2, cv2.LINE_AA)
     else:  # smoke / atmospheric haze bands
+        b_idx = np.arange(4, dtype=np.float32)[None, :]
+        cx_mat = (width // 2 + np.int32(0) + (40.0 * np.sin(f_idx * np.float32(0.25) + b_idx)).astype(np.int32))
+        cy_mat = np.mod(height * (0.2 + 0.2 * b_idx) + f_idx * np.float32(6.0), height).astype(np.int32)
         for fi in range(n_frames):
             img = frames[fi]
             for band in range(4):
-                cy = int((height * (0.2 + 0.2 * band) + fi * 6) % height)
                 cv2.ellipse(
                     img,
-                    (width // 2 + int(40 * np.sin(fi * 0.25 + band)), cy),
+                    (int(cx_mat[fi, band]), int(cy_mat[fi, band])),
                     (width // 2, 42),
                     0,
                     0,
@@ -323,7 +336,13 @@ def generate_particle_overlay_mov(
         str(tmp_out),
     ]
     try:
-        subprocess.run(cmd, input=frames.tobytes(), check=True, timeout=30)
+        subprocess.run(
+            cmd,
+            input=frames.tobytes(),
+            check=True,
+            timeout=30,
+            **subprocess_priority_kwargs(low_priority=True),
+        )
         os.replace(tmp_out, out_path)
     finally:
         tmp_out.unlink(missing_ok=True)

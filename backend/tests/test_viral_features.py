@@ -78,6 +78,23 @@ def test_plan_tightened_cuts_drops_long_silence() -> None:
     assert keeps[1][1] == 4.0
 
 
+def test_plan_tightened_cuts_keeps_2s_post_dialogue_silence() -> None:
+    # A 1.8s natural pause is below the default threshold and stays completely uncut.
+    natural_words = [
+        TranscriptWord(text="Hello", start=0.5, end=1.0),
+        TranscriptWord(text="world", start=2.8, end=3.3),
+    ]
+    assert plan_tightened_cuts(natural_words, 0.0, 4.0) == [(0.0, 4.0)]
+
+    # A 5.0s dead pause holds 2.0s after dialogue ends (1.0 -> 3.0) before cutting excess silence.
+    long_pause_words = [
+        TranscriptWord(text="Hello", start=0.5, end=1.0),
+        TranscriptWord(text="world", start=6.0, end=6.5),
+    ]
+    keeps = plan_tightened_cuts(long_pause_words, 0.0, 7.0)
+    assert keeps == [(0.0, pytest.approx(3.0)), (pytest.approx(5.85), 7.0)]
+
+
 def test_plan_tightened_cuts_drops_filler_words() -> None:
     words = [
         TranscriptWord(text="Start", start=0.5, end=0.8),

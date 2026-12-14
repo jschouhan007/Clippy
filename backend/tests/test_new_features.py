@@ -43,9 +43,9 @@ from viralcut.fx.music_gen import (
     get_music_track_path,
     get_sfx_dir,
 )
+from viralcut.editing.export_bundle import create_export_zip
 from viralcut.projects import db as db_ops
 from viralcut.projects.db import get_session_factory, init_db
-from viralcut.publishing.social import create_social_export_zip
 from viralcut.transcription.diarize import diarize_transcript
 
 
@@ -67,13 +67,6 @@ def client(tmp_db_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     init_db(tmp_db_url)
     app = create_app()
     tc = TestClient(app)
-    assert (
-        tc.post(
-            "/api/v1/auth/login",
-            json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
-        ).status_code
-        == 200
-    )
     return tc
 
 
@@ -215,13 +208,13 @@ def test_acoustic_diarization_two_speakers(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Publishing ZIP Bundle
+# Offline Export ZIP Bundle
 # ---------------------------------------------------------------------------
-def test_social_export_zip_creation(tmp_path: Path) -> None:
+def test_export_zip_creation(tmp_path: Path) -> None:
     clip = tmp_path / "clip_00.mp4"
     clip.write_bytes(b"fake_mp4")
     zip_out = tmp_path / "bundle.zip"
-    created = create_social_export_zip(
+    created = create_export_zip(
         zip_path=zip_out,
         project_name="Demo",
         output_paths=[str(clip)],
@@ -233,7 +226,7 @@ def test_social_export_zip_creation(tmp_path: Path) -> None:
     with zipfile.ZipFile(created, "r") as zf:
         names = zf.namelist()
         assert "clip_00.mp4" in names
-        assert "post_pack.json" in names
+        assert "export_manifest.json" in names
 
 
 # ---------------------------------------------------------------------------
@@ -293,16 +286,6 @@ def test_api_analytics_branding_publishing_lifecycle(client: TestClient, tmp_pat
     assert summary["preferred_duration"] is not None
 
     assert client.delete(f"/api/v1/analytics/{rec_id}").status_code == 204
-
-    # Publishing Accounts
-    acc_save = client.post(
-        "/api/v1/publishing/accounts",
-        json={"platform": "youtube_shorts", "account_label": "Main Shorts", "access_token": "secret_oauth_token_123456"},
-    )
-    assert acc_save.status_code == 200
-    accs = client.get("/api/v1/publishing/accounts").json()
-    assert accs["youtube_shorts"]["connected"] is True
-    assert client.delete("/api/v1/publishing/accounts/youtube_shorts").status_code == 204
 
 
 def test_api_transcript_custom_clip_crop_and_job_cancel(

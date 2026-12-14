@@ -7,6 +7,8 @@ interface ViralityBreakdownProps {
 }
 
 const METRICS: { key: string; label: string; color: string }[] = [
+  { key: "clickbait_hook", label: "Clickbait", color: "bg-amber-400" },
+  { key: "retention_arc", label: "Retention", color: "bg-sky-400" },
   { key: "hook", label: "Hook", color: "bg-cf-accent" },
   { key: "strong_opening", label: "Opening", color: "bg-lime-300" },
   { key: "complete_thought", label: "Complete", color: "bg-emerald-400" },

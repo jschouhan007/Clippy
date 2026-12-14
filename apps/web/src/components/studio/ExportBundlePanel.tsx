@@ -1,0 +1,134 @@
+"use client";
+
+import React from "react";
+import { Archive, Download, Film, FolderOpen, Copy, CheckCircle2 } from "lucide-react";
+import { api } from "@/lib/api";
+import { CandidateClip, RenderJob } from "@/types";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { useStudio } from "@/components/providers/StudioProvider";
+
+interface ExportBundlePanelProps {
+  latestJob: RenderJob | null;
+  clips: CandidateClip[];
+}
+
+export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
+  latestJob,
+  clips,
+}) => {
+  const { toast } = useStudio();
+  const hasDoneRender = Boolean(
+    latestJob && latestJob.status === "done" && latestJob.output_paths.length > 0
+  );
+
+  const handleReveal = async (filePath: string) => {
+    const desktop = (window as unknown as {
+      clipcatDesktop?: { revealInFolder?: (p: string) => Promise<void> };
+    }).clipcatDesktop;
+    if (desktop?.revealInFolder) {
+      await desktop.revealInFolder(filePath);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(filePath);
+      toast.success("Copied local file path to clipboard");
+    } catch {
+      toast.info(filePath);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Offline ZIP Bundle */}
+      <Card className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-cf-accent/35 bg-cf-moss/45">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-sm font-bold text-cf-text">
+            <Archive className="w-4 h-4 text-cf-accent" />
+            Offline Export Bundle (.ZIP)
+          </div>
+          <p className="text-xs text-cf-muted">
+            Download all rendered vertical MP4 clips, matching SRT/ASS subtitles, and JSON manifest in one local archive.
+          </p>
+        </div>
+        {hasDoneRender && latestJob ? (
+          <a href={api.getExportZipUrl(latestJob.id)} download>
+            <Button>
+              <Archive className="w-4 h-4" />
+              Download ZIP Bundle ({latestJob.output_paths.length} clips)
+            </Button>
+          </a>
+        ) : (
+          <Button disabled variant="secondary">
+            Render Clips First
+          </Button>
+        )}
+      </Card>
+
+      {/* Individual Rendered Files */}
+      <Card className="p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-cf-text flex items-center gap-2">
+            <Film className="w-4 h-4 text-cf-accent" />
+            Rendered Local Clips
+          </h3>
+          {hasDoneRender && latestJob?.manifest?.encoder && (
+            <span className="cf-badge-mono bg-cf-moss border-cf-accent/35 text-cf-accent">
+              <CheckCircle2 className="w-3 h-3" /> {latestJob.manifest.encoder}
+            </span>
+          )}
+        </div>
+
+        {!hasDoneRender || !latestJob ? (
+          <div className="py-10 text-center text-xs text-cf-muted border border-dashed border-cf-border rounded-xl">
+            No completed clips yet. Run AI Autopilot or Batch Render on the{" "}
+            <strong>Clips &amp; Studio</strong> tab.
+          </div>
+        ) : (
+          <div className="divide-y divide-cf-border">
+            {latestJob.output_paths.map((filePath, idx) => {
+              const manifestClip =
+                latestJob.manifest?.clips?.[idx] ||
+                latestJob.manifest?.variants?.[idx];
+              const match = clips.find((c) => c.id === manifestClip?.clip_id) || clips[idx];
+              const fileName = filePath.split(/[\\/]/).pop() || `clip_${idx + 1}.mp4`;
+              return (
+                <div
+                  key={filePath}
+                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="font-semibold text-cf-text truncate">
+                      Clip #{idx + 1} · {fileName}
+                    </div>
+                    {match?.text && (
+                      <p className="text-[11px] text-cf-muted line-clamp-1">{match.text}</p>
+                    )}
+                    <div className="text-[11px] font-mono text-cf-dim truncate">{filePath}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => handleReveal(filePath)}
+                      title="Open in folder or copy local path"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <Copy className="w-3 h-3" />
+                      Locate
+                    </Button>
+                    <a href={api.getDownloadUrl(latestJob.id, idx)} download>
+                      <Button size="sm">
+                        <Download className="w-3.5 h-3.5" /> MP4
+                      </Button>
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+};

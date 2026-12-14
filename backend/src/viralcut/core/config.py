@@ -72,7 +72,7 @@ class Settings(BaseSettings):
 
     # --- Transcription (consumed by later stages) ------------------------
     #: Transcription provider: "auto", "faster-whisper" (local), or "groq" (cloud).
-    whisper_provider: Literal["auto", "faster-whisper", "groq"] = "auto"
+    whisper_provider: Literal["auto", "faster-whisper", "groq"] = "faster-whisper"
     groq_whisper_model: str = "whisper-large-v3-turbo"
     #: faster-whisper model id or bundled size name (tiny/base/small/medium/large-v3).
     whisper_model_size: str = "small"
@@ -112,6 +112,8 @@ class Settings(BaseSettings):
     target_clip_duration: float | None = None
     #: Strictly enforce all clips stay < 60.0s (clamped <= 59.0s) for YouTube Shorts / Reels / TikTok.
     strict_under_1min: bool = False
+    #: Prioritize & anchor clips around high-retention clickbait speech dialogues and distill hook captions.
+    clickbait_hooks: bool = False
     #: Minimum acceptable clip duration in seconds.
     clip_min_duration: float = 15.0
     #: Target maximum clip duration in seconds (clamped below the 180s cap).
@@ -148,10 +150,20 @@ class Settings(BaseSettings):
     #: Optional directory of CC0/self-generated SFX samples.
     fx_sfx_dir: Path | None = None
 
-    # --- Local job infrastructure (Phase 5) ------------------------------
-    #: Maximum renders allowed to run concurrently. Admission control admits up
-    #: to this many ``running`` jobs; further jobs stay queued.
-    max_concurrent_renders: int = 2
+    # --- Local job & hardware resource infrastructure --------------------
+    #: Maximum renders allowed to run concurrently. Default 1 prevents multiple
+    #: simultaneous FFmpeg + OpenCV jobs from saturating CPU/iGPU and freezing the PC.
+    max_concurrent_renders: int = 1
+    #: CPU thread cap for transcription/vision (0 = auto: 50% of cores, max 4).
+    cpu_threads: int = 0
+    #: FFmpeg CPU filter/fallback thread cap (0 = auto: matches cpu_threads budget).
+    ffmpeg_threads: int = 0
+    #: Enable GPU hardware video decoding (D3D11VA/DXVA2) when supported.
+    ffmpeg_hwaccel: bool = True
+    #: Prefer GPU hardware encoding (AMF/NVENC/QSV) across all quality tiers.
+    prefer_gpu_encode: bool = True
+    #: Run FFmpeg subprocesses and background AI workers at below-normal OS priority.
+    low_priority_workers: bool = True
     #: Maximum execution attempts before a queued job is dead-lettered.
     job_max_attempts: int = 3
     #: Base delay (seconds) before retrying a failed job (exponential backoff).

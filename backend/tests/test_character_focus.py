@@ -387,8 +387,6 @@ def test_character_api_endpoints_auth_scan_crud_and_thumbnail(
     app = create_app()
     tc = TestClient(app)
 
-    # Admin creates a project + writes synthetic source video
-    assert tc.post("/api/v1/auth/login", json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"}).status_code == 200
     vid_path = tmp_path / "api_vid.mp4"
     _write_two_speaker_mp4(vid_path, duration_s=2.0, fps=6)
 
@@ -436,15 +434,6 @@ def test_character_api_endpoints_auth_scan_crud_and_thumbnail(
     assert len(put_data["timeline_rules"]) == 1
     assert put_data["characters"][0]["name"] == "Host"
 
-    # Unsubscribed registered user cannot access project characters (402)
-    other = TestClient(app)
-    assert other.post(
-        "/api/v1/auth/register",
-        json={"email": "freeuser@example.com", "password": "StrongPassword123!", "full_name": "Free"},
-    ).status_code == 201
-    assert other.get(f"/api/v1/projects/{pid}/characters").status_code == 402
-    assert TestClient(app).get(f"/api/v1/projects/{pid}/characters").status_code == 401
-
 
 def test_pick_face_on_video_frame_and_frame_faces_endpoint(
     tmp_db_url: str,
@@ -463,7 +452,6 @@ def test_pick_face_on_video_frame_and_frame_faces_endpoint(
 
     app = create_app()
     tc = TestClient(app)
-    assert tc.post("/api/v1/auth/login", json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"}).status_code == 200
 
     vid_path = tmp_path / "pick_vid.mp4"
     _write_two_speaker_mp4(vid_path, duration_s=4.0, fps=6)

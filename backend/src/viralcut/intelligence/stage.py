@@ -192,6 +192,7 @@ class CandidateStage(PipelineStage):
             "max_duration": config.resolved_max(),
             "target_duration": config.target_duration,
             "strict_under_1min": bool(getattr(settings, "strict_under_1min", False)),
+            "clickbait_hooks": bool(getattr(settings, "clickbait_hooks", False)),
             "lead_padding": config.lead_padding,
             "tail_padding": config.tail_padding,
             "sentence_pause": segment.sentence_pause_seconds,
@@ -240,14 +241,34 @@ class CandidateStage(PipelineStage):
                 media_duration = float(transcript.segments[-1].end)
             effective_hash = f"{ctx.project_id[:12]}_{ctx.source_hash}" if ctx.project_id else ctx.source_hash
             cand_cfg = self._candidate_config(ctx)
+            settings_resolved = self._resolve_settings(ctx)
+            clickbait_mode = bool(getattr(settings_resolved, "clickbait_hooks", False))
             windows = generate_candidates(
                 segmentation,
                 source_hash=effective_hash,
                 config=cand_cfg,
                 media_duration=media_duration,
             )
+            dialogue_hooks: list[Any] = []
+            if clickbait_mode:
+                from viralcut.intelligence.clickbait import generate_clickbait_anchored_windows
+
+                anchored, dialogue_hooks = generate_clickbait_anchored_windows(
+                    segmentation,
+                    source_hash=effective_hash,
+                    config=cand_cfg,
+                    media_duration=media_duration,
+                )
+                seen_word_spans = {(w.first_word, w.last_word) for w in windows}
+                for aw in anchored:
+                    span_key = (aw.first_word, aw.last_word)
+                    if span_key not in seen_word_spans:
+                        seen_word_spans.add(span_key)
+                        windows.append(aw)
+                windows.sort(key=lambda w: (w.start, w.end))
+
             clips = windows_to_clips(windows)
-            if bool(getattr(self._resolve_settings(ctx), "strict_under_1min", False)):
+            if bool(getattr(settings_resolved, "strict_under_1min", False)):
                 clips = [
                     c.model_copy(update={"end": round(c.start + 59.0, 3)})
                     if (c.end - c.start) > 59.0
@@ -270,9 +291,38 @@ class CandidateStage(PipelineStage):
             scored = []
             for clip in clips:
                 rule = scorer.score(clip)
+                sub_scores = dict(rule.sub_scores)
+                rationale = rule.rationale
+                hook_caption: str | None = None
+                retention_highlights: list[str] = []
+                if clickbait_mode:
+                    from viralcut.intelligence.clickbait import score_clickbait_retention
+
+                    cb = score_clickbait_retention(
+                        clip.text or "",
+                        clip_start=clip.start,
+                        clip_end=clip.end,
+                        dialogue_hooks=dialogue_hooks,
+                    )
+                    sub_scores["clickbait_hook"] = cb.clickbait_hook
+                    sub_scores["retention_arc"] = cb.retention_arc
+                    sub_scores["dialogue_punch"] = cb.dialogue_punch
+                    sub_scores["combined"] = round(
+                        max(0.0, min(1.0, 0.58 * float(sub_scores.get("combined", 0.0)) + 0.42 * cb.combined_bonus)),
+                        4,
+                    )
+                    hook_caption = cb.hook_caption or None
+                    retention_highlights = cb.retention_highlights
+                    if cb.reasons:
+                        rationale = f"{rationale} | retention hooks: {'; '.join(cb.reasons)}"
                 scored.append(
                     clip.model_copy(
-                        update={"scores": rule.sub_scores, "rationale": rule.rationale}
+                        update={
+                            "scores": sub_scores,
+                            "rationale": rationale,
+                            "hook_caption": hook_caption,
+                            "retention_highlights": retention_highlights,
+                        }
                     )
                 )
             result = CandidateResult(
@@ -368,6 +418,7 @@ class RankStage(PipelineStage):
             "llm_weight": settings.llm_weight,
             "target_clip_duration": settings.target_clip_duration,
             "strict_under_1min": bool(getattr(settings, "strict_under_1min", False)),
+            "clickbait_hooks": bool(getattr(settings, "clickbait_hooks", False)),
             "analytics_feedback": analytics_sig,
         }
 
@@ -440,6 +491,51 @@ class RankStage(PipelineStage):
             # Analytics feedback loop: if historical analytics show a strong winning duration
             # preference, apply a small bounded affinity adjustment without overpowering core signals.
             adjusted_candidates = list(outcome.candidates)
+            if bool(getattr(self._resolve_settings(ctx), "clickbait_hooks", False)):
+                from viralcut.intelligence.clickbait import score_clickbait_retention
+
+                boosted: list[CandidateClip] = []
+                for cand in adjusted_candidates:
+                    new_scores = dict(cand.scores)
+                    if "clickbait_hook" in new_scores and "retention_arc" in new_scores and cand.hook_caption:
+                        cb_bonus = (
+                            0.50 * float(new_scores.get("clickbait_hook", 0.0))
+                            + 0.30 * float(new_scores.get("retention_arc", 0.0))
+                            + 0.20 * float(new_scores.get("dialogue_punch", 0.0))
+                        )
+                        hook_caption = cand.hook_caption
+                        highlights = list(cand.retention_highlights)
+                        reasons_note = ""
+                    else:
+                        cb = score_clickbait_retention(
+                            cand.text or "",
+                            clip_start=cand.start,
+                            clip_end=cand.end,
+                        )
+                        new_scores["clickbait_hook"] = cb.clickbait_hook
+                        new_scores["retention_arc"] = cb.retention_arc
+                        new_scores["dialogue_punch"] = cb.dialogue_punch
+                        cb_bonus = cb.combined_bonus
+                        hook_caption = cb.hook_caption or cand.hook_caption
+                        highlights = cb.retention_highlights or list(cand.retention_highlights)
+                        reasons_note = f" | retention hooks: {'; '.join(cb.reasons)}" if cb.reasons else ""
+
+                    base_final = float(new_scores.get("final", new_scores.get("combined", 0.0)))
+                    new_scores["final"] = round(max(0.0, min(1.0, 0.58 * base_final + 0.42 * cb_bonus)), 4)
+                    rationale = cand.rationale or ""
+                    if reasons_note and "retention hooks:" not in rationale:
+                        rationale = f"{rationale}{reasons_note}".strip()
+                    boosted.append(
+                        cand.model_copy(
+                            update={
+                                "scores": new_scores,
+                                "rationale": rationale or None,
+                                "hook_caption": hook_caption,
+                                "retention_highlights": highlights,
+                            }
+                        )
+                    )
+                adjusted_candidates = boosted
             try:
                 from viralcut.projects.db import get_analytics_summary
 

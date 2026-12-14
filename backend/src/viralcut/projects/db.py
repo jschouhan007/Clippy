@@ -1030,6 +1030,15 @@ def save_candidates(session: Session, project_id: str, candidates: Sequence[Any]
 
         seen_ids.add(cid)
 
+        raw_topic = data.get("hook_caption") or data.get("topic")
+        topic_val = str(raw_topic).strip()[:255] if raw_topic else None
+        raw_highlights = data.get("retention_highlights") or data.get("warnings")
+        highlights_val = (
+            [str(item) for item in raw_highlights if str(item).strip()]
+            if isinstance(raw_highlights, list)
+            else None
+        )
+
         session.add(
             CandidateClip(
                 id=cid,
@@ -1037,8 +1046,10 @@ def save_candidates(session: Session, project_id: str, candidates: Sequence[Any]
                 start=float(data["start"]),
                 end=float(data["end"]),
                 text=data.get("text"),
+                topic=topic_val,
                 scores_json=_as_dict(data.get("scores"), default={}),
                 rationale=data.get("rationale"),
+                warnings_json=highlights_val or None,
             )
         )
         count += 1

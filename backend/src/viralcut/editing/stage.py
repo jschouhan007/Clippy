@@ -27,7 +27,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from viralcut.core.cache import StageCache
 from viralcut.core.config import Settings
 from viralcut.core.exceptions import ViralCutError
+from viralcut.core.ffmpeg import FFmpegCancelledError, active_render_job, is_render_job_cancelled
 from viralcut.core.logging import get_logger
+from viralcut.core.resources import get_ffmpeg_thread_cap, low_priority_worker_context
 from viralcut.core.schemas import EditPlan, MediaInfo
 from viralcut.editing.captions import (
     CAPTION_PRESETS,
@@ -251,6 +253,18 @@ class RenderStage(PipelineStage):
         )
 
     # -- edit plan resolution ---------------------------------------------
+    def _resolve_audio_wav(self, ctx: PipelineContext, cache: StageCache) -> Path | None:
+        existing = ctx.artifacts.get("ingest")
+        if isinstance(existing, IngestResult) and existing.audio_path.is_file():
+            return existing.audio_path
+        ingest_stage = IngestStage(cache=cache, database_url=self._database_url_for(ctx))
+        cached = cache.get(ingest_stage.cache_key(ctx))
+        if isinstance(cached, dict) and cached.get("audio_path"):
+            p = Path(str(cached["audio_path"]))
+            if p.is_file():
+                return p
+        return None
+
     def _resolve_media(self, ctx: PipelineContext, cache: StageCache) -> MediaInfo | None:
         existing = ctx.artifacts.get("ingest")
         if isinstance(existing, IngestResult):
@@ -288,9 +302,22 @@ class RenderStage(PipelineStage):
                 for c in candidates
             ]
         media = self._resolve_media(ctx, cache)
+        audio_wav_path = self._resolve_audio_wav(ctx, cache)
         plan_config = self._plan_config_override or PlanConfig()
         if self._character_focus is not None and plan_config.character_focus is None:
             plan_config = replace(plan_config, character_focus=self._character_focus)
+        effective_hook_texts = dict(self._hook_texts or {})
+        if self._burn_hook:
+            from viralcut.intelligence.clickbait import distill_clickbait_caption
+
+            for c in candidates:
+                if not (effective_hook_texts.get(c.id) or "").strip():
+                    derived = (getattr(c, "hook_caption", None) or "").strip()
+                    if not derived and (c.text or "").strip():
+                        derived, _ = distill_clickbait_caption(c.text or "", clip_start=c.start, clip_end=c.end)
+                    if derived:
+                        effective_hook_texts[c.id] = derived
+
         plan = build_edit_plan(
             candidates,
             source_hash=ctx.source_hash,
@@ -300,7 +327,8 @@ class RenderStage(PipelineStage):
             clip_order=[candidate.id for candidate in candidates],
             cache=cache,
             crop_overrides=self._crop_overrides,
-            hook_texts=self._hook_texts,
+            hook_texts=effective_hook_texts or None,
+            audio_wav_path=audio_wav_path,
         )
         ctx.artifacts["edit_plan"] = plan
         return plan
@@ -690,16 +718,16 @@ class RenderStage(PipelineStage):
         rendered: list[RenderedClip] = []
         total = len(plan.clips)
 
-        # Determine parallelism: use settings or default to 2
+        # Determine parallelism: default 1 to keep CPU/iGPU headroom and prevent freezes
         settings = self._resolve_settings(ctx)
         max_workers = min(
-            getattr(settings, "max_concurrent_renders", 2),
+            max(1, int(getattr(settings, "max_concurrent_renders", 1) or 1)),
             max(1, total),
         )
 
         try:
-            if total <= 1 or max_workers <= 1:
-                # Sequential path (single clip or serial mode)
+            if total <= 1:
+                # Single-clip direct path
                 for index, instruction in enumerate(plan.clips):
                     if self._is_watch_cancelled(database_url):
                         raise ViralCutError("Render job cancelled by user.")
@@ -715,6 +743,37 @@ class RenderStage(PipelineStage):
                             session, job_id, status="running", progress=progress,
                             output_paths=[c.output_path for c in rendered],
                         )
+            elif max_workers <= 1:
+                # Heterogeneous 2-stage pipeline: overlap clip[i+1] CPU prep (STFT + AI director + ASS)
+                # with clip[i] VCN hardware video encode so neither CPU nor iGPU sits idle while keeping max 1 encode.
+                with ThreadPoolExecutor(max_workers=1) as prep_exec:
+                    next_prep = prep_exec.submit(
+                        self._prepare_clip_job,
+                        ctx, cache, plan, plan.clips[0], 0,
+                        exports_dir, render_config,
+                    )
+                    for index in range(total):
+                        if self._is_watch_cancelled(database_url):
+                            next_prep.cancel()
+                            raise ViralCutError("Render job cancelled by user.")
+                        prepared = next_prep.result()
+                        if index + 1 < total:
+                            next_prep = prep_exec.submit(
+                                self._prepare_clip_job,
+                                ctx, cache, plan, plan.clips[index + 1], index + 1,
+                                exports_dir, render_config,
+                            )
+                        clip = self._execute_prepared_clip(
+                            prepared, render_config=render_config,
+                        )
+                        rendered.append(clip)
+
+                        progress = (index + 1) / total
+                        with session_scope(database_url) as session:
+                            update_render_job(
+                                session, job_id, status="running", progress=progress,
+                                output_paths=[c.output_path for c in rendered],
+                            )
             else:
                 # Parallel rendering via ThreadPoolExecutor
                 _logger.info(
@@ -769,6 +828,15 @@ class RenderStage(PipelineStage):
                     progress=1.0,
                     output_paths=result.output_paths,
                 )
+        except (FFmpegCancelledError, ViralCutError) as exc:
+            if is_render_job_cancelled(self._watch_job_id) or "cancel" in str(exc).lower():
+                with session_scope(database_url) as session:
+                    update_render_job(session, job_id, status="cancelled", error=str(exc))
+                raise
+            with session_scope(database_url) as session:
+                update_render_job(session, job_id, status="failed", error=str(exc))
+            queue.mark_failed(self.name, self.version, str(exc))
+            raise
         except Exception as exc:
             with session_scope(database_url) as session:
                 update_render_job(session, job_id, status="failed", error=str(exc))
@@ -782,6 +850,148 @@ class RenderStage(PipelineStage):
         )
         return result
 
+    def _prepare_clip_job(
+        self,
+        ctx: PipelineContext,
+        cache: StageCache,
+        plan: Any,
+        instruction: Any,
+        index: int,
+        exports_dir: Path,
+        render_config: RenderConfig,
+    ) -> dict[str, Any]:
+        """Run CPU-side clip preparation (tightener, STFT beats, FX scene, ASS/SRT sidecars)."""
+        with low_priority_worker_context(low_priority=True):
+            video_path, thumbnail_path = compute_output_paths(
+                exports_dir, ctx.project_id, index, instruction.clip_id
+            )
+            keep_ranges = self._resolve_tighten_keep_ranges(ctx, cache, instruction)
+            fx_scene = self._resolve_fx_scene(
+                ctx, cache, plan, instruction, keep_ranges
+            )
+            select_expression = (
+                build_ffmpeg_select_expression(keep_ranges)
+                if keep_ranges is not None
+                else None
+            )
+            ass_path, srt_path, _track = self._write_caption_sidecars(
+                ctx, cache, instruction, index, video_path,
+                render_config=render_config,
+                keep_ranges=keep_ranges, fx_scene=fx_scene,
+            )
+
+            track_mode = getattr(instruction, "tracking_mode", "center")
+            fb_reason = getattr(instruction, "fallback_reason", None)
+            burn_ass = ass_path if render_config.burn_captions else None
+            already = video_path.is_file() and video_path.stat().st_size > 0
+            if already and not self._force:
+                _logger.info(
+                    "Render: clip %s already rendered, skipping",
+                    instruction.clip_id,
+                )
+                skipped_dur = (
+                    float(fx_scene.duration_f)
+                    if (fx_scene is not None and (keep_ranges is not None or (fx_scene.warp is not None and not fx_scene.warp.is_identity())))
+                    else float(instruction.out_point - instruction.in_point)
+                )
+                return {
+                    "skipped_clip": RenderedClip(
+                        clip_id=instruction.clip_id,
+                        index=index,
+                        in_point=float(instruction.in_point),
+                        out_point=float(instruction.out_point),
+                        duration=skipped_dur,
+                        output_path=str(video_path),
+                        thumbnail_path=str(thumbnail_path) if thumbnail_path.is_file() else None,
+                        caption_ass=str(ass_path) if ass_path else None,
+                        caption_srt=str(srt_path) if srt_path else None,
+                        skipped=True,
+                        fx_scene_id=fx_scene.scene_id if fx_scene else None,
+                        fx_applied=fx_scene is not None,
+                        tracking_mode=track_mode,
+                        fallback_reason=fb_reason,
+                    )
+                }
+
+            hook_overlay: HookOverlayConfig | None = None
+            explicit_hook = (getattr(instruction, "hook_text", None) or "").strip() or None
+            if explicit_hook and (fx_scene is None or fx_scene.hook is None):
+                hook_overlay = HookOverlayConfig(text=explicit_hook)
+
+            resolved_media = self._resolve_media(ctx, cache)
+            has_audio = resolved_media.has_audio if resolved_media is not None else True
+            tl_plan = self._resolve_timeline_plan(ctx, cache, instruction, keep_ranges=keep_ranges)
+            request = ClipRenderRequest(
+                clip_id=instruction.clip_id,
+                index=index,
+                source_path=Path(ctx.source_path),
+                in_point=float(instruction.in_point),
+                out_point=float(instruction.out_point),
+                crop_strategy=instruction.crop_strategy,
+                crop_box=instruction.crop_box,
+                crop_keyframes=getattr(instruction, "crop_keyframes", None),
+                caption_ass_path=burn_ass,
+                output_path=video_path,
+                thumbnail_path=thumbnail_path,
+                has_audio=has_audio,
+                visual_effect=getattr(instruction, "visual_effect", "none") or render_config.visual_effect,
+                fx_scene=fx_scene,
+                select_expression=select_expression,
+                keep_ranges=keep_ranges,
+                hook_overlay=hook_overlay,
+                framing_mode=getattr(instruction, "framing_mode", "single_speaker"),
+                shot_plans=getattr(instruction, "shot_plans", None),
+                timeline_plan=tl_plan,
+                cache_dir=self._resolve_settings(ctx).resolved_cache_dir(),
+            )
+            return {
+                "skipped_clip": None,
+                "request": request,
+                "index": index,
+                "instruction": instruction,
+                "burn_ass": burn_ass,
+                "fx_scene": fx_scene,
+                "track_mode": track_mode,
+                "fb_reason": fb_reason,
+            }
+
+    def _execute_prepared_clip(
+        self,
+        prepared: dict[str, Any],
+        *,
+        render_config: RenderConfig,
+    ) -> RenderedClip:
+        """Execute hardware-accelerated encode for a prepared clip request."""
+        if prepared.get("skipped_clip") is not None:
+            return prepared["skipped_clip"]
+        instruction = prepared["instruction"]
+        burn_ass = prepared["burn_ass"]
+        fx_scene = prepared["fx_scene"]
+        result: ClipRenderResult
+        with active_render_job(self._watch_job_id):
+            if is_render_job_cancelled(self._watch_job_id):
+                raise ViralCutError("Render job cancelled by user.")
+            result = render_clip(prepared["request"], config=render_config)
+        return RenderedClip(
+            clip_id=result.clip_id,
+            index=prepared["index"],
+            in_point=float(instruction.in_point),
+            out_point=float(instruction.out_point),
+            duration=result.duration,
+            output_path=str(result.output_path),
+            thumbnail_path=str(result.thumbnail_path)
+            if result.thumbnail_path and result.thumbnail_path.is_file()
+            else None,
+            caption_ass=str(burn_ass) if burn_ass else None,
+            caption_srt=str(burn_ass.with_suffix(".srt")) if burn_ass else None,
+            has_audio=result.has_audio,
+            skipped=result.skipped,
+            fx_scene_id=fx_scene.scene_id if fx_scene else None,
+            fx_applied=fx_scene is not None,
+            tracking_mode=prepared["track_mode"],
+            fallback_reason=prepared["fb_reason"],
+        )
+
     def _prepare_and_render_clip(
         self,
         ctx: PipelineContext,
@@ -794,72 +1004,10 @@ class RenderStage(PipelineStage):
         database_url: str | None,
     ) -> RenderedClip:
         """Prepare captions/FX and render a single clip (thread-safe)."""
-        video_path, thumbnail_path = compute_output_paths(
-            exports_dir, ctx.project_id, index, instruction.clip_id
+        prepared = self._prepare_clip_job(
+            ctx, cache, plan, instruction, index, exports_dir, render_config
         )
-        keep_ranges = self._resolve_tighten_keep_ranges(ctx, cache, instruction)
-        fx_scene = self._resolve_fx_scene(
-            ctx, cache, plan, instruction, keep_ranges
-        )
-        select_expression = (
-            build_ffmpeg_select_expression(keep_ranges)
-            if keep_ranges is not None
-            else None
-        )
-        ass_path, srt_path, track = self._write_caption_sidecars(
-            ctx, cache, instruction, index, video_path,
-            render_config=render_config,
-            keep_ranges=keep_ranges, fx_scene=fx_scene,
-        )
-
-        track_mode = getattr(instruction, "tracking_mode", "center")
-        fb_reason = getattr(instruction, "fallback_reason", None)
-
-        burn_ass = ass_path if render_config.burn_captions else None
-        already = video_path.is_file() and video_path.stat().st_size > 0
-        if already and not self._force:
-            _logger.info(
-                "Render: clip %s already rendered, skipping",
-                instruction.clip_id,
-            )
-            skipped_dur = (
-                float(fx_scene.duration_f)
-                if (fx_scene is not None and (keep_ranges is not None or (fx_scene.warp is not None and not fx_scene.warp.is_identity())))
-                else float(instruction.out_point - instruction.in_point)
-            )
-            return RenderedClip(
-                clip_id=instruction.clip_id,
-                index=index,
-                in_point=float(instruction.in_point),
-                out_point=float(instruction.out_point),
-                duration=skipped_dur,
-                output_path=str(video_path),
-                thumbnail_path=str(thumbnail_path)
-                if thumbnail_path.is_file()
-                else None,
-                caption_ass=str(ass_path) if ass_path else None,
-                caption_srt=str(srt_path) if srt_path else None,
-                skipped=True,
-                fx_scene_id=fx_scene.scene_id if fx_scene else None,
-                fx_applied=fx_scene is not None,
-                tracking_mode=track_mode,
-                fallback_reason=fb_reason,
-            )
-
-        # Only burn opening hook overlay when explicit custom hook_text is supplied;
-        # never duplicate the first spoken transcript line at the top of every clip.
-        hook_overlay: HookOverlayConfig | None = None
-        explicit_hook = (getattr(instruction, "hook_text", None) or "").strip() or None
-        if explicit_hook and (fx_scene is None or fx_scene.hook is None):
-            hook_overlay = HookOverlayConfig(text=explicit_hook)
-
-        return self._render_one(
-            ctx, instruction, index, video_path, thumbnail_path,
-            burn_ass, render_config,
-            fx_scene=fx_scene, select_expression=select_expression,
-            keep_ranges=keep_ranges,
-            hook_overlay=hook_overlay,
-        )
+        return self._execute_prepared_clip(prepared, render_config=render_config)
 
     def _resolve_timeline_plan(
         self,

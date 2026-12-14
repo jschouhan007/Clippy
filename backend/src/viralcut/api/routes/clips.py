@@ -22,6 +22,7 @@ from viralcut.core.config import Settings
 from viralcut.core.ffmpeg import run_ffmpeg
 from viralcut.core.hashing import hash_dict, short_hash
 from viralcut.core.logging import get_logger
+from viralcut.core.resources import low_priority_worker_context
 from viralcut.core.schemas import CandidateClip
 from viralcut.ingest.stage import IngestStage
 from viralcut.intelligence.metadata import SocialMetadata, generate_social_metadata
@@ -44,6 +45,8 @@ class CandidateClipResponse(BaseModel):
     text: str | None = None
     scores: dict[str, float] = Field(default_factory=dict)
     rationale: str | None = None
+    hook_caption: str | None = None
+    retention_highlights: list[str] = Field(default_factory=list)
 
 
 def _format_candidate(c: db_ops.CandidateClip) -> dict[str, Any]:
@@ -55,6 +58,8 @@ def _format_candidate(c: db_ops.CandidateClip) -> dict[str, Any]:
         "text": c.text,
         "scores": c.scores_json or {},
         "rationale": c.rationale,
+        "hook_caption": getattr(c, "topic", None),
+        "retention_highlights": list(getattr(c, "warnings_json", None) or []),
     }
 
 
@@ -76,6 +81,7 @@ def suggest_clips(
     count: int = Query(default=5, ge=1, le=20),
     target_duration: float | None = Query(default=None, ge=10.0, le=180.0),
     strict_under_1min: bool = Query(default=False),
+    clickbait_hooks: bool = Query(default=False),
     filter_by_characters: bool | None = Query(default=None),
     user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
@@ -103,6 +109,7 @@ def suggest_clips(
     settings_update: dict[str, Any] = {
         "clip_count": count,
         "strict_under_1min": strict_under_1min,
+        "clickbait_hooks": clickbait_hooks,
     }
     if target_duration:
         settings_update["target_clip_duration"] = (
@@ -119,38 +126,39 @@ def suggest_clips(
     )
 
     try:
-        # 0. Ingest (ensure audio is extracted and media info cached/available)
-        ingest_stage = IngestStage()
-        ingest_stage.run(ctx)
+        with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
+            # 0. Ingest (ensure audio is extracted and media info cached/available)
+            ingest_stage = IngestStage()
+            ingest_stage.run(ctx)
 
-        # 1. Transcribe
-        transcribe_stage = TranscriptionStage()
-        transcribe_stage.run(ctx)
+            # 1. Transcribe
+            transcribe_stage = TranscriptionStage()
+            transcribe_stage.run(ctx)
 
-        # 2. Candidate generation
-        candidate_stage = CandidateStage()
-        candidate_stage.run(ctx)
+            # 2. Candidate generation
+            candidate_stage = CandidateStage()
+            candidate_stage.run(ctx)
 
-        # 3. Ranking & selection
-        rank_stage = RankStage()
-        rank_result = rank_stage.run(ctx)
+            # 3. Ranking & selection
+            rank_stage = RankStage()
+            rank_result = rank_stage.run(ctx)
 
-        char_focus = (project.settings_json or {}).get("character_focus")
-        should_filter = (
-            filter_by_characters
-            if filter_by_characters is not None
-            else bool(isinstance(char_focus, dict) and char_focus.get("filter_clips_by_selected"))
-        )
-        candidates_to_save = rank_result.candidates
-        if should_filter and isinstance(char_focus, dict):
-            candidates_to_save = filter_candidates_by_characters(candidates_to_save, char_focus)
+            char_focus = (project.settings_json or {}).get("character_focus")
+            should_filter = (
+                filter_by_characters
+                if filter_by_characters is not None
+                else bool(isinstance(char_focus, dict) and char_focus.get("filter_clips_by_selected"))
+            )
+            candidates_to_save = rank_result.candidates
+            if should_filter and isinstance(char_focus, dict):
+                candidates_to_save = filter_candidates_by_characters(candidates_to_save, char_focus)
 
-        # Persist ranked candidates into DB
-        db_ops.save_candidates(db, project_id, candidates_to_save)
-        db.commit()
+            # Persist ranked candidates into DB
+            db_ops.save_candidates(db, project_id, candidates_to_save)
+            db.commit()
 
-        candidates = db_ops.get_candidates(db, project_id)
-        return [_format_candidate(c) for c in candidates]
+            candidates = db_ops.get_candidates(db, project_id)
+            return [_format_candidate(c) for c in candidates]
 
     except Exception as exc:
         _logger.exception("Clip discovery failed for project %s: %s", project_id, exc)
@@ -648,10 +656,17 @@ def get_clip_crop_preview(
             "rules": list(char_focus.get("timeline_rules") or []),
             "preset": char_focus.get("smoothness_preset", "ultra_steady"),
         }
+    try:
+        from viralcut.vision.face_trainer import get_active_face_adapter
+
+        _adp = get_active_face_adapter(app_data_dir=settings.resolved_app_data_dir())
+        cache_params_preview["adapter_ver"] = _adp.version_hash if _adp is not None else "base"
+    except Exception:
+        cache_params_preview["adapter_ver"] = "base"
     cache_key = CacheKey.from_params(
         source_hash=project.source_hash or project_id,
         stage_name="crop_preview",
-        stage_version="4.2.0",
+        stage_version="4.4.0",
         params=cache_params_preview,
     )
     cached_res = cache.get(cache_key)

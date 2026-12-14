@@ -15,6 +15,7 @@ Implements:
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import deque
@@ -35,11 +36,13 @@ __all__ = [
     "HardCutDetector",
     "RealtimeSceneFaceTracker",
     "Track",
+    "detect_best_visual_region",
     "detect_faces_multi",
     "detect_upper_bodies",
     "interpolate_track_gaps",
     "map_box_to_source",
     "normalize_frame_orientation",
+    "summarize_smart_framing",
 ]
 
 _logger = get_logger("vision.tracker")
@@ -245,6 +248,8 @@ def _get_yunet_detector(scan_w: int, scan_h: int, score_threshold: float) -> Any
                 score_threshold=float(score_threshold),
                 nms_threshold=0.30,
                 top_k=24,
+                backend_id=cv2.dnn.DNN_BACKEND_OPENCV,
+                target_id=cv2.dnn.DNN_TARGET_CPU,
             )
             cache[key] = det
         else:
@@ -253,6 +258,80 @@ def _get_yunet_detector(scan_w: int, scan_h: int, score_threshold: float) -> Any
     except Exception as exc:  # pragma: no cover
         _logger.debug("YuNet initialization failed: %s", exc)
         return None
+
+
+def _run_yunet_scan(
+    bgr: Any,
+    *,
+    score_threshold: float,
+    fw: int,
+    fh: int,
+    sw: int,
+    sh: int,
+    offset_x: int,
+    offset_y: int,
+    yn_scale: float,
+    src_tag: str,
+    pad_x: float = 0.0,
+    pad_y: float = 0.0,
+) -> list[Detection]:
+    """Run YuNet on ``bgr`` and map coordinates cleanly back to ``(sw, sh)``."""
+    bh_in, bw_in = bgr.shape[:2]
+    yunet = _get_yunet_detector(bw_in, bh_in, score_threshold=score_threshold)
+    if yunet is None:
+        return []
+    _, yn_faces = yunet.detect(bgr)
+    if yn_faces is None or len(yn_faces) == 0:
+        return []
+
+    dets: list[Detection] = []
+    for row in yn_faces:
+        bx, by, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+        score = float(row[14]) if len(row) > 14 else 0.85
+        if bw < 6 or bh < 6:
+            continue
+        frame_x = offset_x + ((bx - pad_x) / yn_scale)
+        frame_y = offset_y + ((by - pad_y) / yn_scale)
+        frame_w = bw / yn_scale
+        frame_h = bh / yn_scale
+        mx, my, mw, mh = map_box_to_source(
+            frame_x, frame_y, frame_w, frame_h,
+            det_width=fw, det_height=fh,
+            source_width=sw, source_height=sh,
+        )
+        aspect = mw / max(1.0, float(mh))
+        if aspect < 0.48 or aspect > 1.90 or mw > sw * 0.90:
+            continue
+        m_box: tuple[int, int, int, int] | None = None
+        if len(row) >= 14:
+            mr_x = offset_x + (float(row[10]) - pad_x) / yn_scale
+            mr_y = offset_y + (float(row[11]) - pad_y) / yn_scale
+            ml_x = offset_x + (float(row[12]) - pad_x) / yn_scale
+            ml_y = offset_y + (float(row[13]) - pad_y) / yn_scale
+            mcx = 0.5 * (mr_x + ml_x)
+            mcy = 0.5 * (mr_y + ml_y)
+            mouth_w = max(8.0, abs(ml_x - mr_x) * 1.45)
+            mouth_h = max(8.0, mouth_w * 0.70)
+            mbx, mby, mbw, mbh = map_box_to_source(
+                mcx - mouth_w / 2.0, mcy - mouth_h / 2.0, mouth_w, mouth_h,
+                det_width=fw, det_height=fh,
+                source_width=sw, source_height=sh,
+            )
+            m_box = (mbx, mby, mbw, mbh)
+
+        dets.append(
+            Detection(
+                x=mx,
+                y=my,
+                width=mw,
+                height=mh,
+                confidence=min(0.99, max(0.32, score)),
+                kind="face",
+                source=src_tag,
+                mouth_box=m_box,
+            )
+        )
+    return dets
 
 
 def detect_faces_multi(
@@ -264,13 +343,66 @@ def detect_faces_multi(
     cascade_override: Any = None,
     roi: tuple[int, int, int, int] | None = None,
     allow_haar: bool = True,
+    score_threshold: float | None = None,
+    use_adapter: bool = True,
 ) -> list[Detection]:
-    """Detect faces + mouth landmarks via local YuNet CNN with gated Haar fallback.
+    """Detect faces + mouth landmarks via multi-scale YuNet, profile Haar, and trained FaceAdapter."""
+    if frame is None:
+        return []
+    fh, fw = frame.shape[:2]
+    sw = int(source_width or fw)
+    sh = int(source_height or fh)
+    base_dets = _detect_faces_multi_base(
+        frame,
+        source_width=sw,
+        source_height=sh,
+        high_res=high_res,
+        cascade_override=cascade_override,
+        roi=roi,
+        allow_haar=allow_haar,
+        score_threshold=score_threshold,
+    )
+    if use_adapter and cascade_override is None and roi is None:
+        try:
+            from viralcut.vision.face_trainer import (
+                apply_face_adapter_to_detections,
+                get_active_face_adapter,
+            )
 
-    YuNet runs in ~8-15 ms/frame on CPU with near-zero background false positives,
-    full +/-60 deg yaw/pitch coverage, calibrated confidences, and exact mouth
-    landmarks. When ``allow_haar=False`` and YuNet is active, misses return ``[]``
-    directly so caller high-res/ROI YuNet passes run cleanly without Haar ghosts.
+            adapter = get_active_face_adapter()
+            if adapter is not None:
+                return apply_face_adapter_to_detections(
+                    frame,
+                    base_dets,
+                    adapter=adapter,
+                    source_width=sw,
+                    source_height=sh,
+                    enable_rescue=(high_res or not base_dets),
+                )
+        except Exception:
+            pass
+    return base_dets
+
+
+def _detect_faces_multi_base(
+    frame: Any,
+    *,
+    source_width: int | None = None,
+    source_height: int | None = None,
+    high_res: bool = False,
+    cascade_override: Any = None,
+    roi: tuple[int, int, int, int] | None = None,
+    allow_haar: bool = True,
+    score_threshold: float | None = None,
+) -> list[Detection]:
+    """Detect faces + mouth landmarks via multi-scale/border-padded YuNet + profile Haar fallback.
+
+    Upgraded recall:
+    - Scans normal frames at 800 px (1280 px + CLAHE when ``high_res=True``) so
+      medium/smaller co-host faces remain well above YuNet's minimum stride size.
+    - When ``high_res=True`` misses upright/unpadded, automatically retries with
+      edge border padding (edge-clipped & large close-up faces) and +/-18 deg roll
+      rotation before falling back to frontal/alt2/profile Haar when permitted.
     """
     if frame is None:
         return []
@@ -300,8 +432,9 @@ def detect_faces_multi(
     wh, ww = work.shape[:2]
 
     # 1. Fast neural YuNet detector (primary on real footage)
+    yn_dets: list[Detection] = []
     if cascade_override is None and _YUNET_MODEL_PATH.is_file():
-        max_yn_w = 1280.0 if high_res else 640.0
+        max_yn_w = 1280.0 if high_res else 800.0
         yn_scale = min(1.0, max_yn_w / max(1, ww))
         yn_w = max(32, int(round(ww * yn_scale)))
         yn_h = max(32, int(round(wh * yn_scale)))
@@ -311,71 +444,118 @@ def detect_faces_multi(
         else:
             scan_bgr = work_bgr
 
+        eff_thresh = float(score_threshold) if score_threshold is not None else (0.35 if high_res else 0.38)
+        src_tag = "yunet_hr" if high_res else "yunet"
+        yn_dets = _run_yunet_scan(
+            scan_bgr,
+            score_threshold=eff_thresh,
+            fw=fw, fh=fh, sw=sw, sh=sh,
+            offset_x=offset_x, offset_y=offset_y,
+            yn_scale=yn_scale,
+            src_tag=src_tag,
+        )
+
+        # In high_res mode, fuse CLAHE (shadow/contrast rescue) + 0.55x coarse scale (close-up rescue)
+        # so multi-face shots never drop one face due to single-scale or lighting extremes.
         if high_res:
             lab = cv2.cvtColor(scan_bgr, cv2.COLOR_BGR2LAB)
             l_ch, a_ch, b_ch = cv2.split(lab)
-            clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
-            scan_bgr = cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            clahe_bgr = cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+            yn_dets.extend(
+                _run_yunet_scan(
+                    clahe_bgr,
+                    score_threshold=min(eff_thresh, 0.34),
+                    fw=fw, fh=fh, sw=sw, sh=sh,
+                    offset_x=offset_x, offset_y=offset_y,
+                    yn_scale=yn_scale,
+                    src_tag="yunet_hr",
+                )
+            )
+            if yn_w >= 720 and yn_h >= 400:
+                c_scale = 0.55
+                cw_s = max(64, int(round(yn_w * c_scale)))
+                ch_s = max(64, int(round(yn_h * c_scale)))
+                coarse_bgr = cv2.resize(scan_bgr, (cw_s, ch_s), interpolation=cv2.INTER_AREA)
+                yn_dets.extend(
+                    _run_yunet_scan(
+                        coarse_bgr,
+                        score_threshold=max(eff_thresh, 0.38),
+                        fw=fw, fh=fh, sw=sw, sh=sh,
+                        offset_x=offset_x, offset_y=offset_y,
+                        yn_scale=yn_scale * (cw_s / float(yn_w)),
+                        src_tag="yunet_hr",
+                    )
+                )
+            if yn_dets:
+                yn_dets = _nms_detections(yn_dets, iou_thresh=0.35)
 
-        yunet = _get_yunet_detector(yn_w, yn_h, score_threshold=0.40 if high_res else 0.46)
-        if yunet is not None:
-            _, yn_faces = yunet.detect(scan_bgr)
-            if yn_faces is not None and len(yn_faces) > 0:
-                yn_dets: list[Detection] = []
-                for row in yn_faces:
+        # Rescue pass A: border-padded scan catches large foreground close-ups & frame-edge faces
+        if high_res and not yn_dets:
+            pad_x = max(16, int(round(yn_w * 0.14)))
+            pad_y = max(16, int(round(yn_h * 0.14)))
+            padded = cv2.copyMakeBorder(scan_bgr, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_REPLICATE)
+            yn_dets = _run_yunet_scan(
+                padded,
+                score_threshold=min(eff_thresh, 0.32),
+                fw=fw, fh=fh, sw=sw, sh=sh,
+                offset_x=offset_x, offset_y=offset_y,
+                yn_scale=yn_scale,
+                src_tag="yunet_hr",
+                pad_x=float(pad_x),
+                pad_y=float(pad_y),
+            )
+
+        # Rescue pass B: +/-18 deg head-tilt scan when angled heads miss upright anchors
+        if high_res and not yn_dets:
+            center_pt = (yn_w / 2.0, yn_h / 2.0)
+            for angle in (-18.0, 18.0):
+                rot_m = cv2.getRotationMatrix2D(center_pt, angle, 1.0)
+                inv_m = cv2.getRotationMatrix2D(center_pt, -angle, 1.0)
+                tilted = cv2.warpAffine(scan_bgr, rot_m, (yn_w, yn_h), borderMode=cv2.BORDER_REPLICATE)
+                det_t = _get_yunet_detector(yn_w, yn_h, score_threshold=min(eff_thresh, 0.34))
+                if det_t is None:
+                    continue
+                _, tf = det_t.detect(tilted)
+                if tf is None or len(tf) == 0:
+                    continue
+                for row in tf:
                     bx, by, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
-                    score = float(row[14]) if len(row) > 14 else 0.85
-                    if bw < 6 or bh < 6:
+                    score = float(row[14]) if len(row) > 14 else 0.70
+                    if bw < 8 or bh < 8:
                         continue
-                    frame_x = offset_x + (bx / yn_scale)
-                    frame_y = offset_y + (by / yn_scale)
-                    frame_w = bw / yn_scale
-                    frame_h = bh / yn_scale
+                    tcx, tcy = bx + bw / 2.0, by + bh / 2.0
+                    ucx = float(inv_m[0, 0] * tcx + inv_m[0, 1] * tcy + inv_m[0, 2])
+                    ucy = float(inv_m[1, 0] * tcx + inv_m[1, 1] * tcy + inv_m[1, 2])
                     mx, my, mw, mh = map_box_to_source(
-                        frame_x, frame_y, frame_w, frame_h,
+                        offset_x + (ucx - bw / 2.0) / yn_scale,
+                        offset_y + (ucy - bh / 2.0) / yn_scale,
+                        bw / yn_scale,
+                        bh / yn_scale,
                         det_width=fw, det_height=fh,
                         source_width=sw, source_height=sh,
                     )
-                    aspect = mw / max(1.0, float(mh))
-                    if aspect < 0.50 or aspect > 1.85 or mw > sw * 0.88:
-                        continue
-                    # Build exact mouth ROI from YuNet right/left mouth corners (indices 10..13)
-                    m_box: tuple[int, int, int, int] | None = None
-                    if len(row) >= 14:
-                        mr_x = offset_x + float(row[10]) / yn_scale
-                        mr_y = offset_y + float(row[11]) / yn_scale
-                        ml_x = offset_x + float(row[12]) / yn_scale
-                        ml_y = offset_y + float(row[13]) / yn_scale
-                        mcx = 0.5 * (mr_x + ml_x)
-                        mcy = 0.5 * (mr_y + ml_y)
-                        mouth_w = max(8.0, abs(ml_x - mr_x) * 1.45)
-                        mouth_h = max(8.0, mouth_w * 0.70)
-                        mbx, mby, mbw, mbh = map_box_to_source(
-                            mcx - mouth_w / 2.0, mcy - mouth_h / 2.0, mouth_w, mouth_h,
-                            det_width=fw, det_height=fh,
-                            source_width=sw, source_height=sh,
+                    if 0.48 <= (mw / max(1.0, float(mh))) <= 1.90 and mw <= sw * 0.88:
+                        yn_dets.append(
+                            Detection(
+                                x=mx, y=my, width=mw, height=mh,
+                                confidence=min(0.95, max(0.35, score)),
+                                kind="face", source="yunet_hr",
+                            )
                         )
-                        m_box = (mbx, mby, mbw, mbh)
-
-                    yn_dets.append(
-                        Detection(
-                            x=mx,
-                            y=my,
-                            width=mw,
-                            height=mh,
-                            confidence=min(0.99, max(0.55, score)),
-                            kind="face",
-                            source="yunet_hr" if high_res else "yunet",
-                            mouth_box=m_box,
-                        )
-                    )
                 if yn_dets:
-                    return _nms_detections(yn_dets, iou_thresh=0.35)
+                    break
 
-    # 2. Fast Haar fallback (only for explicit override, synthetic frames, or unavailable YuNet)
+        max_yn_conf = max((d.confidence for d in yn_dets), default=0.0)
+        # Keep complementary Haar off on fast non-high-res passes when a clear neural face is present,
+        # but when high_res=True & allow_haar=True, still run complementary Haar to catch co-hosts / profiles.
+        if yn_dets and ((not allow_haar) or ((not high_res) and max_yn_conf >= 0.58)):
+            return _nms_detections(yn_dets, iou_thresh=0.35)
+
+    # 2. Haar frontal / alt2 / side-profile fallback & low-conf complement
     yunet_active = (cascade_override is None and _YUNET_MODEL_PATH.is_file())
-    if yunet_active and (high_res or not allow_haar):
-        return []
+    if yunet_active and not allow_haar:
+        return _nms_detections(yn_dets, iou_thresh=0.35)
 
     gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY) if len(work.shape) == 3 else work
     gh, gw = gray.shape[:2]
@@ -393,16 +573,20 @@ def detect_faces_multi(
 
     cascades = _load_cascades()
     frontal = cascade_override or cascades.get("frontal")
-    alt2 = cascades.get("alt2") if (not yunet_active and cascade_override is None and high_res) else None
-    profile = cascades.get("profile") if (not yunet_active and cascade_override is None and high_res) else None
+    alt2 = cascades.get("alt2") if cascade_override is None else None
+    profile = cascades.get("profile") if cascade_override is None else None
 
-    min_neighbors = 5 if high_res else 6
+    min_neighbors = (
+        4
+        if (roi is not None and cascade_override is None)
+        else (6 if (yn_dets and cascade_override is None) else (5 if high_res else 6))
+    )
     if cascade_override is not None:
         min_neighbors = 4
     scale_factor = 1.08
-    min_sz = (24, 24) if yunet_active else (20, 20)
+    min_sz = (22, 22)
 
-    raw_dets: list[Detection] = []
+    raw_dets: list[Detection] = list(yn_dets)
     scan_h, scan_w = gray_scan.shape[:2]
 
     def _emit(rects: Any, conf: float, src_tag: str, flipped: bool = False) -> None:
@@ -420,19 +604,20 @@ def detect_faces_multi(
                 det_width=fw, det_height=fh,
                 source_width=sw, source_height=sh,
             )
-            if yunet_active and cascade_override is None and (mw > sw * 0.45 or mh > sh * 0.60):
+            if yunet_active and cascade_override is None and (mw > sw * 0.65 or mh > sh * 0.72):
                 continue
             raw_dets.append(Detection(x=mx, y=my, width=mw, height=mh, confidence=conf, kind="face", source=src_tag))
 
+    haar_before = len(raw_dets)
     if frontal is not None:
         _emit(
             frontal.detectMultiScale(gray_scan, scaleFactor=scale_factor, minNeighbors=min_neighbors, minSize=min_sz),
             0.80 if not high_res else 0.76,
             "highres" if high_res else "frontal",
         )
-    if alt2 is not None and not raw_dets:
+    if alt2 is not None and len(raw_dets) == haar_before:
         _emit(alt2.detectMultiScale(gray_scan, scaleFactor=scale_factor, minNeighbors=min_neighbors, minSize=min_sz), 0.74, "alt2")
-    if profile is not None and not raw_dets:
+    if profile is not None and len(raw_dets) == haar_before:
         _emit(profile.detectMultiScale(gray_scan, scaleFactor=1.08, minNeighbors=min_neighbors, minSize=min_sz), 0.66, "profile", flipped=False)
         gray_flip = cv2.flip(gray_scan, 1)
         _emit(profile.detectMultiScale(gray_flip, scaleFactor=1.08, minNeighbors=min_neighbors, minSize=min_sz), 0.66, "profile", flipped=True)
@@ -497,6 +682,275 @@ def detect_upper_bodies(
     return _nms_detections(dets, iou_thresh=0.45)
 
 
+def detect_best_visual_region(
+    frame: Any,
+    *,
+    prev_gray: Any | None = None,
+    source_width: int | None = None,
+    source_height: int | None = None,
+    target_aspect: float = 9.0 / 16.0,
+) -> Detection | None:
+    """Locate the highest-interest visual focal region when no faces appear in frame.
+
+    Combines fast spatial edge density (Sobel gradient magnitude), local luminance/color
+    contrast saliency, colorfulness, and optional temporal motion energy on a compact grid
+    (<2 ms/frame). Returns ``None`` on near-blank/uniform frames so genuine empty-frame
+    safeguards still trigger cleanly.
+    """
+    if frame is None:
+        return None
+    try:
+        import cv2
+    except ImportError:
+        return None
+
+    fh, fw = frame.shape[:2]
+    if fh < 8 or fw < 8:
+        return None
+    sw = int(source_width or fw)
+    sh = int(source_height or fh)
+
+    scan_w = 160
+    scan_h = max(48, min(160, int(round(scan_w * fh / max(1, fw)))))
+    small_bgr = cv2.resize(frame, (scan_w, scan_h), interpolation=cv2.INTER_AREA)
+    gray_f = (
+        cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        if len(small_bgr.shape) == 3
+        else small_bgr.astype(np.float32)
+    )
+
+    # 1. Edge / detail density
+    gx = cv2.Sobel(gray_f, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray_f, cv2.CV_32F, 0, 1, ksize=3)
+    edge_mag = cv2.magnitude(gx, gy)
+    edge_blur = cv2.GaussianBlur(edge_mag, (9, 9), 0)
+    p95_e = float(np.percentile(edge_blur, 95))
+    if p95_e > 1e-3:
+        edge_norm = np.clip(edge_blur / p95_e, 0.0, 1.0)
+    else:
+        edge_norm = np.zeros_like(edge_blur)
+
+    # 2. Local contrast + HSV saturation standout
+    blur_l = cv2.GaussianBlur(gray_f, (21, 21), 0)
+    local_contrast = np.abs(gray_f - blur_l)
+    p95_c = float(np.percentile(local_contrast, 95))
+    contrast_norm = np.clip(local_contrast / p95_c, 0.0, 1.0) if p95_c > 1e-3 else np.zeros_like(local_contrast)
+
+    if len(small_bgr.shape) == 3:
+        hsv = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
+        sat = hsv[:, :, 1] / 255.0
+        sat_med = float(np.median(sat))
+        sat_sal = np.clip(np.abs(sat - sat_med) * 1.8, 0.0, 1.0)
+    else:
+        sat_sal = np.zeros_like(edge_norm)
+
+    sal_map = 0.50 * edge_norm + 0.30 * contrast_norm + 0.20 * sat_sal
+
+    # 3. Optional temporal motion signal (boosts real moving action when prev_gray matches)
+    if prev_gray is not None:
+        try:
+            pg = cv2.resize(prev_gray, (scan_w, scan_h), interpolation=cv2.INTER_AREA).astype(np.float32)
+            diff = np.abs(gray_f - pg)
+            diff_b = cv2.GaussianBlur(diff, (9, 9), 0)
+            max_d = float(np.max(diff_b))
+            if max_d >= 12.0:
+                sal_map = sal_map + 0.45 * np.clip(diff_b / max(24.0, float(np.percentile(diff_b, 97))), 0.0, 1.0)
+        except Exception:
+            pass
+
+    # Gently down-weight extreme top/bottom letterbox bars & corner edge noise
+    wy = np.ones((scan_h, 1), dtype=np.float32)
+    margin_y = max(2, int(scan_h * 0.08))
+    wy[:margin_y, 0] = 0.35
+    wy[scan_h - margin_y :, 0] = 0.35
+    sal_map = sal_map * wy
+
+    col_energy = np.mean(sal_map, axis=0)
+    row_energy = np.mean(sal_map, axis=1)
+    if float(np.std(col_energy)) < 0.025 and float(np.max(col_energy) - np.min(col_energy)) < 0.08:
+        return None
+
+    # Find highest-scoring horizontal crop window matching target aspect
+    est_crop_frac = min(0.92, max(0.22, (sh * max(0.25, target_aspect)) / float(max(1, sw))))
+    win_cols = max(8, min(scan_w - 1, int(round(scan_w * est_crop_frac))))
+    csum = np.concatenate([[0.0], np.cumsum(col_energy, dtype=np.float64)])
+    window_scores = csum[win_cols:] - csum[:-win_cols]
+    if window_scores.size == 0:
+        return None
+
+    best_x0 = int(np.argmax(window_scores))
+    best_score = float(window_scores[best_x0]) / float(win_cols)
+    mean_score = float(np.mean(col_energy))
+    # Require noticeable visual focus concentration (avoid panning for uniform backgrounds)
+    if best_score < max(0.10, mean_score * 1.12):
+        return None
+
+    # Refine focal centroid INSIDE the winning horizontal window so box tracks visual peak cleanly
+    sub_col = col_energy[best_x0 : best_x0 + win_cols]
+    thresh_c = float(np.max(sub_col)) * 0.55
+    active_cols = np.where(sub_col >= thresh_c)[0]
+    if active_cols.size > 0:
+        lx0 = best_x0 + int(active_cols[0])
+        lx1 = best_x0 + int(active_cols[-1]) + 1
+    else:
+        lx0 = best_x0
+        lx1 = best_x0 + win_cols
+
+    # Keep visual subject box reasonably compact so QP solver keeps whole subject framed cleanly
+    max_box_cols = max(12, int(win_cols * 0.72))
+    if (lx1 - lx0) > max_box_cols:
+        cx_sub = best_x0 + float(np.average(np.arange(win_cols), weights=np.maximum(sub_col, 1e-4)))
+        lx0 = max(0, int(round(cx_sub - max_box_cols / 2.0)))
+        lx1 = min(scan_w, lx0 + max_box_cols)
+
+    # Vertical focus inside the winning slice
+    sal_slice = sal_map[:, lx0:lx1]
+    row_slice = np.mean(sal_slice, axis=1) if sal_slice.size else row_energy
+    thresh_r = float(np.max(row_slice)) * 0.50
+    active_rows = np.where(row_slice >= thresh_r)[0]
+    if active_rows.size > 0:
+        ly0 = int(active_rows[0])
+        ly1 = int(active_rows[-1]) + 1
+    else:
+        ly0 = max(0, int(scan_h * 0.15))
+        ly1 = min(scan_h, int(scan_h * 0.85))
+
+    mx, my, mw, mh = map_box_to_source(
+        lx0,
+        ly0,
+        max(4, lx1 - lx0),
+        max(4, ly1 - ly0),
+        det_width=scan_w,
+        det_height=scan_h,
+        source_width=sw,
+        source_height=sh,
+    )
+    conf = min(0.88, max(0.45, best_score / max(0.25, mean_score * 2.0)))
+    return Detection(x=mx, y=my, width=mw, height=mh, confidence=conf, kind="visual", source="saliency")
+
+
+def summarize_smart_framing(
+    detections: Sequence[Detection],
+    *,
+    source_width: int,
+    source_height: int,
+    crop_width: int,
+    crop_height: int,
+    fallback_visual: Detection | None = None,
+) -> dict[str, Any]:
+    """Compute complete-face, group-center, or best-visual framing coordinates for one frame.
+
+    Rules:
+    - Single face: protect full head (margin left/right/top/bottom) and center smoothly;
+      flag ``use_blurred_fit=True`` if a close-up face physically exceeds ``crop_width``.
+    - Group of faces (>= 2 foreground faces): frame the exact bounding-box center of those faces,
+      flagging ``use_blurred_fit=True`` when the group spans wider than ``crop_width``.
+    - No faces: frame around ``fallback_visual`` (motion / visual saliency) or center fallback.
+    """
+    sw = max(1, int(source_width))
+    sh = max(1, int(source_height))
+    cw = max(1, min(sw, int(crop_width)))
+    ch = max(1, min(sh, int(crop_height)))
+
+    faces = [d for d in detections if d.kind in ("face", "head")]
+    if faces:
+        max_area = max(d.area for d in faces)
+        fg_faces = [d for d in faces if d.area >= max_area * 0.22]
+        if not fg_faces:
+            fg_faces = [max(faces, key=lambda d: (d.area, d.confidence))]
+
+        if len(fg_faces) == 1:
+            d = fg_faces[0]
+            pad_w = d.width * 0.26
+            pad_top = d.height * 0.36
+            pad_bot = d.height * 0.24
+            ul = max(0, int(math.floor(d.x - pad_w)))
+            ur = min(sw, int(math.ceil(d.x + d.width + pad_w)))
+            ut = max(0, int(math.floor(d.y - pad_top)))
+            ub = min(sh, int(math.ceil(d.y + d.height + pad_bot)))
+            cx = 0.5 * (ul + ur)
+            cy = 0.5 * (ut + ub)
+            needs_blurred = (d.width * 1.12 > cw) or ((ur - ul) > cw * 1.08)
+            return {
+                "mode": "face",
+                "center_x": cx,
+                "center_y": cy,
+                "x_ratio": max(0.0, min(1.0, cx / float(sw))),
+                "y_ratio": max(0.0, min(1.0, cy / float(sh))),
+                "union": (ul, ut, ur, ub),
+                "face_count": 1,
+                "use_blurred_fit": needs_blurred,
+            }
+
+        # Group of faces (>= 2): center cleanly on the midpoint of ALL foreground faces
+        ul = max(0, int(math.floor(min(d.x - d.width * 0.22 for d in fg_faces))))
+        ur = min(sw, int(math.ceil(max(d.x + d.width * 1.22 for d in fg_faces))))
+        ut = max(0, int(math.floor(min(d.y - d.height * 0.32 for d in fg_faces))))
+        ub = min(sh, int(math.ceil(max(d.y + d.height * 1.20 for d in fg_faces))))
+        group_mid_x = 0.5 * (ul + ur)
+        group_mid_y = 0.5 * (ut + ub)
+        group_span = ur - ul
+        return {
+            "mode": "group_center",
+            "center_x": group_mid_x,
+            "center_y": group_mid_y,
+            "x_ratio": max(0.0, min(1.0, group_mid_x / float(sw))),
+            "y_ratio": max(0.0, min(1.0, group_mid_y / float(sh))),
+            "union": (ul, ut, ur, ub),
+            "face_count": len(fg_faces),
+            "use_blurred_fit": group_span > int(cw * 1.05),
+        }
+
+    bodies = [d for d in detections if d.kind in ("person", "upper_body")]
+    if bodies:
+        ul = max(0, min(d.x for d in bodies))
+        ur = min(sw, max(d.x + d.width for d in bodies))
+        ut = max(0, min(d.y for d in bodies))
+        ub = min(sh, max(d.y + d.height for d in bodies))
+        cx = 0.5 * (ul + ur)
+        cy = 0.5 * (ut + ub)
+        return {
+            "mode": "person_group" if len(bodies) >= 2 else "person",
+            "center_x": cx,
+            "center_y": cy,
+            "x_ratio": max(0.0, min(1.0, cx / float(sw))),
+            "y_ratio": max(0.0, min(1.0, cy / float(sh))),
+            "union": (ul, ut, ur, ub),
+            "face_count": 0,
+            "use_blurred_fit": False,
+        }
+
+    if fallback_visual is not None:
+        cx = fallback_visual.center_x
+        cy = fallback_visual.center_y
+        return {
+            "mode": "best_visual" if fallback_visual.kind == "visual" else "motion",
+            "center_x": cx,
+            "center_y": cy,
+            "x_ratio": max(0.0, min(1.0, cx / float(sw))),
+            "y_ratio": max(0.0, min(1.0, cy / float(sh))),
+            "union": (
+                fallback_visual.x,
+                fallback_visual.y,
+                fallback_visual.x + fallback_visual.width,
+                fallback_visual.y + fallback_visual.height,
+            ),
+            "face_count": 0,
+            "use_blurred_fit": False,
+        }
+
+    return {
+        "mode": "center",
+        "center_x": sw / 2.0,
+        "center_y": sh / 2.0,
+        "x_ratio": 0.5,
+        "y_ratio": 0.5,
+        "union": None,
+        "face_count": 0,
+        "use_blurred_fit": False,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Lightweight Hard-Cut Detector (Flash & Fast-Pan Resistant)
 # ---------------------------------------------------------------------------
@@ -537,9 +991,13 @@ class HardCutDetector:
         self.scene_id = 0
         self._prev_thumb: np.ndarray | None = None
         self._prev_zero_mean: np.ndarray | None = None
+        self._prev_zm_raw: np.ndarray | None = None
+        self._prev_zm_norm: float = 0.0
         self._prev_hist: Any = None
         self._anchor_thumb: np.ndarray | None = None
         self._anchor_zero_mean: np.ndarray | None = None
+        self._anchor_zm_raw: np.ndarray | None = None
+        self._anchor_zm_norm: float = 0.0
         self._anchor_hist: Any = None
         self._in_flash = False
         self._last_cut_ts: float = -10.0
@@ -549,9 +1007,13 @@ class HardCutDetector:
         self.scene_id += 1
         self._prev_thumb = None
         self._prev_zero_mean = None
+        self._prev_zm_raw = None
+        self._prev_zm_norm = 0.0
         self._prev_hist = None
         self._anchor_thumb = None
         self._anchor_zero_mean = None
+        self._anchor_zm_raw = None
+        self._anchor_zm_norm = 0.0
         self._anchor_hist = None
         self._in_flash = False
         self._last_cut_ts = -10.0
@@ -569,7 +1031,8 @@ class HardCutDetector:
         # Resize once to tiny 160x90 thumbnail before histogram & luma conversion (130x faster than full-HD gray).
         if len(frame.shape) == 3 and frame.shape[2] == 3:
             bgr_thumb = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_NEAREST)
-            thumb = cv2.cvtColor(bgr_thumb, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            thumb_u8 = cv2.cvtColor(bgr_thumb, cv2.COLOR_BGR2GRAY)
+            thumb = thumb_u8.astype(np.float32)
             color_hist = cv2.calcHist([bgr_thumb], [0, 1, 2], None, [8, 8, 8], [0, 256, 0, 256, 0, 256])
             cv2.normalize(color_hist, color_hist)
         else:
@@ -578,40 +1041,60 @@ class HardCutDetector:
             color_hist = cv2.calcHist([thumb_u8], [0], None, [64], [0, 256])
             cv2.normalize(color_hist, color_hist)
 
-        luma_hist = cv2.calcHist([thumb.astype(np.uint8)], [0], None, [64], [0, 256])
+        luma_hist = cv2.calcHist([thumb_u8], [0], None, [64], [0, 256])
         cv2.normalize(luma_hist, luma_hist)
 
         mean_val = float(np.mean(thumb))
         std_val = max(8.0, float(np.std(thumb)))
-        zero_mean = ((thumb - mean_val) / std_val) * 32.0 + 128.0
+        zm_raw = thumb - np.float32(mean_val)
+        zm_norm = float(np.linalg.norm(zm_raw))
+        zero_mean = zm_raw * np.float32(32.0 / std_val) + np.float32(128.0)
 
-        if self._prev_hist is None or self._prev_zero_mean is None or self._prev_thumb is None:
+        if self._prev_hist is None or self._prev_zero_mean is None or self._prev_thumb is None or self._prev_zm_raw is None:
             self._prev_thumb = thumb
             self._prev_zero_mean = zero_mean
+            self._prev_zm_raw = zm_raw
+            self._prev_zm_norm = zm_norm
             self._prev_hist = (luma_hist, color_hist)
             self._anchor_thumb = thumb
             self._anchor_zero_mean = zero_mean
+            self._anchor_zm_raw = zm_raw
+            self._anchor_zm_norm = zm_norm
             self._anchor_hist = (luma_hist, color_hist)
             self._in_flash = False
             return CutDecision(False, self.scene_id, frame_id, timestamp_s, 0.0, 0.0, "first_frame")
 
-        def _compare(ref_thumb: np.ndarray, ref_zm: np.ndarray, ref_hist: Any) -> tuple[float, float, float, float]:
+        def _compare(
+            ref_thumb: np.ndarray,
+            ref_zm: np.ndarray,
+            ref_zm_raw: np.ndarray,
+            ref_zm_norm: float,
+            ref_hist: Any,
+        ) -> tuple[float, float, float, float]:
             r_luma, r_color = ref_hist
             ld = float(cv2.compareHist(r_luma, luma_hist, cv2.HISTCMP_BHATTACHARYYA))
             cd = float(cv2.compareHist(r_color, color_hist, cv2.HISTCMP_BHATTACHARYYA))
             hd = max(ld, cd)
-            zm_ref = ref_thumb - float(np.mean(ref_thumb))
-            zm_cur = thumb - mean_val
-            np_prod = float(np.linalg.norm(zm_ref) * np.linalg.norm(zm_cur))
-            c_val = float(np.sum(zm_ref * zm_cur) / np_prod) if np_prod > 1e-4 else 1.0
+            np_prod = ref_zm_norm * zm_norm
+            c_val = float(np.sum(ref_zm_raw * zm_raw) / np_prod) if np_prod > 1e-4 else 1.0
             nm = float(np.mean(np.abs(zero_mean - ref_zm)))
             rm = float(np.mean(np.abs(thumb - ref_thumb)))
             return hd, c_val, nm, rm
 
-        hist_dist, corr, norm_mad, raw_mad = _compare(self._prev_thumb, self._prev_zero_mean, self._prev_hist)
+        hist_dist, corr, norm_mad, raw_mad = _compare(
+            self._prev_thumb, self._prev_zero_mean, self._prev_zm_raw, self._prev_zm_norm, self._prev_hist
+        )
         # If previous frame was a flash pulse, compare against pre-flash anchor as well so recovery isn't flagged!
-        if self._in_flash and self._anchor_thumb is not None and self._anchor_zero_mean is not None and self._anchor_hist is not None:
-            a_hd, a_corr, a_nm, a_rm = _compare(self._anchor_thumb, self._anchor_zero_mean, self._anchor_hist)
+        if (
+            self._in_flash
+            and self._anchor_thumb is not None
+            and self._anchor_zero_mean is not None
+            and self._anchor_zm_raw is not None
+            and self._anchor_hist is not None
+        ):
+            a_hd, a_corr, a_nm, a_rm = _compare(
+                self._anchor_thumb, self._anchor_zero_mean, self._anchor_zm_raw, self._anchor_zm_norm, self._anchor_hist
+            )
             if a_hd < hist_dist:
                 hist_dist, corr, norm_mad, raw_mad = a_hd, a_corr, a_nm, a_rm
 
@@ -639,6 +1122,8 @@ class HardCutDetector:
 
         self._prev_thumb = thumb
         self._prev_zero_mean = zero_mean
+        self._prev_zm_raw = zm_raw
+        self._prev_zm_norm = zm_norm
         self._prev_hist = (luma_hist, color_hist)
         if flash_like and not is_cut:
             self._in_flash = True
@@ -646,6 +1131,8 @@ class HardCutDetector:
             self._in_flash = False
             self._anchor_thumb = thumb
             self._anchor_zero_mean = zero_mean
+            self._anchor_zm_raw = zm_raw
+            self._anchor_zm_norm = zm_norm
             self._anchor_hist = (luma_hist, color_hist)
 
         if is_cut:
@@ -706,7 +1193,7 @@ class ByteStyleTracker:
     shot can never bleed into the new shot.
     """
 
-    def __init__(self, *, max_gap_s: float = 0.30, max_lost_s: float = 0.90) -> None:
+    def __init__(self, *, max_gap_s: float = 0.85, max_lost_s: float = 1.45) -> None:
         self.max_gap_s = max_gap_s
         self.max_lost_s = max_lost_s
         self._next_id = 1
@@ -756,7 +1243,7 @@ class ByteStyleTracker:
         # vs secondary (upper_body/person/low-conf only used to recover lost existing tracks)
         # Deduplicate by object identity (not Detection value equality) so distinct
         # identically-valued detections are never dropped.
-        primary = [d for d in detections if d.kind in ("face", "head") and d.confidence >= 0.45]
+        primary = [d for d in detections if d.kind in ("face", "head") and d.confidence >= 0.36]
         primary_ids = {id(d) for d in primary}
         secondary = [d for d in detections if id(d) not in primary_ids]
 
@@ -815,7 +1302,7 @@ class ByteStyleTracker:
 
         # Stage 2: Secondary detections (profile/highres/upper_body recover occluded tracks)
         if unmatched_track_ids and secondary:
-            for tid, j in _associate(secondary, min_iou=0.10, max_dist_ratio=2.0):
+            for tid, j in _associate(secondary, min_iou=0.08, max_dist_ratio=2.3):
                 det = secondary[j]
                 tr = self._tracks[tid]
                 tr.box = det

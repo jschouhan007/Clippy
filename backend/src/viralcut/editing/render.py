@@ -20,12 +20,23 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from viralcut.core.exceptions import RenderError
-from viralcut.core.ffmpeg import detect_hw_encoder, get_hw_encoder_args, run_ffmpeg
+from viralcut.core.ffmpeg import (
+    detect_hw_decoder,
+    detect_hw_encoder,
+    get_hw_decoder_args,
+    get_hw_encoder_args,
+    run_ffmpeg,
+)
+from viralcut.core.resources import (
+    get_ffmpeg_gpu_filter_threads,
+    get_ffmpeg_thread_cap,
+    low_priority_worker_context,
+)
 from viralcut.core.hashing import hash_dict, short_hash
 from viralcut.core.logging import get_logger
 from viralcut.core.paths import sanitize_name
@@ -305,6 +316,16 @@ class RenderConfig:
     outro_text: str | None = None
     #: Optional hard ceiling for rendered clip duration (e.g. 59.2s for <1m mode).
     max_duration: float | None = None
+    #: Offload video decoding to GPU (e.g. D3D11VA on Windows AMD Radeon).
+    hwaccel: bool = True
+    #: Cap FFmpeg CPU filter/fallback threads (None => auto safe budget).
+    ffmpeg_threads: int | None = None
+    #: Use SIMD-fast bicubic scale flags instead of lanczos+accurate_rnd+full_chroma_int.
+    fast_scale: bool = False
+
+    @property
+    def scale_flags(self) -> str:
+        return "bicubic" if self.fast_scale else "lanczos+accurate_rnd+full_chroma_int"
 
     def resolved_watermark(self) -> WatermarkConfig | None:
         if self.watermark is not None:
@@ -510,7 +531,7 @@ def _simplify_keyframes(keyframes: list[CropKeyframe], max_kfs: int = 140) -> li
 
     # Run RDP inside each continuous segment, escalating epsilon only if needed to stay <= max_kfs
     kept: list[CropKeyframe] = dedup
-    for eps in (2.5, 5.0, 9.0, 16.0):
+    for eps in (3.5, 6.0, 10.0, 16.0):
         indices: set[int] = set()
         for a, b in zip(segment_starts[:-1], segment_starts[1:]):
             seg = [(dedup[k].t, float(dedup[k].crop_x), float(dedup[k].crop_y)) for k in range(a, b)]
@@ -591,8 +612,8 @@ def _build_piecewise_expr(
             segment_expr = str(v0)
         else:
             # Continuous glide over intervals up to 1.50s for RDP-simplified trajectories;
-            # quick 0.20s glide for sparse manual transitions.
-            pan_dur = dt if (dense_mode and dt <= 1.50) else min(dt, 0.20)
+            # smooth 0.55s glide on dense gaps or 0.20s responsive glide for sparse 2-keyframe pairs.
+            pan_dur = dt if (dense_mode and dt <= 1.50) else (min(dt, 0.55) if dense_mode else min(dt, 0.20))
             dv = v1 - v0
             if pan_dur < dt - 0.05:
                 t_end = t0 + pan_dur
@@ -616,6 +637,7 @@ def build_dynamic_crop_filter(
     target_width: int,
     target_height: int,
     max_keyframes: int = 140,
+    scale_flags: str = "lanczos+accurate_rnd+full_chroma_int",
 ) -> str:
     """Build a fast, accurate time-varying FFmpeg crop expression from face-tracking keyframes.
 
@@ -629,7 +651,7 @@ def build_dynamic_crop_filter(
         y = keyframes[0].crop_y if keyframes else 0
         return (
             f"crop={crop_width}:{crop_height}:{x}:{y},"
-            f"scale={target_width}:{target_height}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1"
+            f"scale={target_width}:{target_height}:flags={scale_flags},setsar=1"
         )
 
     kfs = sorted(keyframes, key=lambda k: k.t)
@@ -648,7 +670,7 @@ def build_dynamic_crop_filter(
 
     return (
         f"crop={crop_width}:{crop_height}:'{safe_x}':{y_arg},"
-        f"scale={target_width}:{target_height}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1"
+        f"scale={target_width}:{target_height}:flags={scale_flags},setsar=1"
     )
 
 
@@ -683,10 +705,11 @@ def build_video_filter(
     """Build the ``-vf`` filter chain (scale/crop-or-pad [+ punch-in zoom] [+ visual effect] [+ hook overlay] [+ caption burn])."""
     width = config.width
     height = config.height
+    sflags = config.scale_flags
     if strategy == CropStrategy.PAD:
         base = (
             "setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,"
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags={sflags},"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={config.pad_colour},"
             "setsar=1"
         )
@@ -703,6 +726,7 @@ def build_video_filter(
             crop_height=crop_box.height,
             target_width=width,
             target_height=height,
+            scale_flags=sflags,
         )
     elif crop_box is not None and (
         strategy in (CropStrategy.SMART_FACE, CropStrategy.CENTER)
@@ -712,13 +736,13 @@ def build_video_filter(
         base = (
             "setpts=PTS-STARTPTS,"
             f"crop={crop_box.width}:{crop_box.height}:{crop_box.x}:{crop_box.y},"
-            f"scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int,"
+            f"scale={width}:{height}:flags={sflags},"
             "setsar=1"
         )
     else:
         base = (
             "setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd+full_chroma_int,"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags={sflags},"
             f"crop={width}:{height},"
             "setsar=1"
         )
@@ -856,11 +880,65 @@ def _build_command(
             if config.max_duration is not None
             else request.duration
         )
+        encoder = detect_hw_encoder(getattr(config, "video_codec", "h264"))
+        use_gpu_enc = (
+            encoder in ("h264_amf", "hevc_amf", "h264_nvenc", "hevc_nvenc", "h264_qsv")
+            and not bool(getattr(config, "prefer_cpu_quality", False))
+        )
+        use_gpu_dec = bool(getattr(config, "hwaccel", True)) and not getattr(config, "source_is_hdr", False)
+        hw_dec_args = get_hw_decoder_args(enabled=use_gpu_dec)
+        thread_cap = (
+            get_ffmpeg_gpu_filter_threads(config.ffmpeg_threads)
+            if (use_gpu_enc and hw_dec_args)
+            else get_ffmpeg_thread_cap(config.ffmpeg_threads)
+        )
+
+        # Offload heavy target scaling onto D3D11 GPU when no CPU post-filters follow scaling
+        hw_scale_init: list[str] = []
+        drop_pix_fmt = False
+        can_d3d11_scale = (
+            use_gpu_enc
+            and encoder == "h264_amf"
+            and use_gpu_dec
+            and detect_hw_decoder() == "d3d11va"
+            and caption is None
+            and request.hook_overlay is None
+            and not config.punch_in
+            and request.punch_in_config is None
+            and (request.visual_effect in (None, "none"))
+            and (config.visual_effect in (None, "none"))
+            and request.crop_strategy in (CropStrategy.CENTER, CropStrategy.SMART_FACE)
+        )
+        scale_marker = f",scale={config.width}:{config.height}:"
+        if can_d3d11_scale and scale_marker in video_filter and video_filter.endswith(",setsar=1"):
+            prefix_filter = video_filter[: video_filter.index(scale_marker)]
+            if "force_original_aspect_ratio" not in video_filter[video_filter.index(scale_marker) :]:
+                video_filter = (
+                    f"{prefix_filter},setsar=1,hwupload,"
+                    f"scale_d3d11=width={config.width}:height={config.height}:format=nv12"
+                )
+                hw_scale_init = ["-init_hw_device", "d3d11va=hw", "-filter_hw_device", "hw"]
+                drop_pix_fmt = True
+
+        encode_args = _encode_args(config, with_audio=request.has_audio)
+        if drop_pix_fmt:
+            encode_args = [
+                arg
+                for i, arg in enumerate(encode_args)
+                if arg != "-pix_fmt" and (i == 0 or encode_args[i - 1] != "-pix_fmt")
+            ]
+
         args: list[str] = [
             "-hide_banner",
             "-loglevel",
             "error",
             "-y",
+            "-threads",
+            str(thread_cap),
+            "-filter_threads",
+            str(thread_cap),
+            *hw_scale_init,
+            *hw_dec_args,
             # Accurate seek: -ss before -i is fast and decodes precisely.
             "-ss",
             f"{request.in_point:.3f}",
@@ -876,7 +954,7 @@ def _build_command(
             "0:a:0?",
             "-vf",
             video_filter,
-            *_encode_args(config, with_audio=request.has_audio),
+            *encode_args,
             "-f",
             "mp4",
             str(output_path),
@@ -910,7 +988,7 @@ def _encode_args(
     ``-filter_complex`` graph (FFmpeg forbids mixing simple and complex filters
     on the same stream).
     """
-    encoder = detect_hw_encoder()
+    encoder = detect_hw_encoder(getattr(config, "video_codec", "h264"))
     args: list[str] = []
     if config.fps and config.fps > 0 and not getattr(config, "preserve_source_fps", False):
         args += ["-r", f"{config.fps:g}"]
@@ -1031,11 +1109,31 @@ def _build_fx_command(
     if config.max_duration is not None:
         out_cap = min(out_cap, float(config.max_duration))
 
+    encoder = detect_hw_encoder(getattr(config, "video_codec", "h264"))
+    use_gpu_enc = (
+        encoder in ("h264_amf", "hevc_amf", "h264_nvenc", "hevc_nvenc", "h264_qsv")
+        and not bool(getattr(config, "prefer_cpu_quality", False))
+    )
+    hw_dec_args = get_hw_decoder_args(
+        enabled=bool(getattr(config, "hwaccel", True)) and not getattr(config, "source_is_hdr", False)
+    )
+    thread_cap = (
+        get_ffmpeg_gpu_filter_threads(config.ffmpeg_threads)
+        if (use_gpu_enc and hw_dec_args)
+        else get_ffmpeg_thread_cap(config.ffmpeg_threads)
+    )
     args: list[str] = [
         "-hide_banner",
         "-loglevel",
         "error",
         "-y",
+        "-threads",
+        str(thread_cap),
+        "-filter_threads",
+        str(thread_cap),
+        "-filter_complex_threads",
+        str(thread_cap),
+        *hw_dec_args,
         "-ss",
         f"{request.in_point:.3f}",
         "-accurate_seek",
@@ -1099,15 +1197,40 @@ def render_clip(
     )
 
     try:
-        runner(command[1:], timeout=resolved.timeout)
-    except Exception as exc:  # surface a clean domain error, keep stderr tail
+        with low_priority_worker_context(low_priority=True):
+            runner(command[1:], timeout=resolved.timeout)
+    except Exception as exc:  # surface a clean domain error or retry on CPU fallback
         if part_path.exists():
             part_path.unlink(missing_ok=True)
-        stderr = getattr(exc, "stderr", None)
-        message = f"Failed to render clip {request.clip_id!r}: {exc}"
-        if stderr:
-            message = f"{message}\nffmpeg stderr tail:\n{stderr}"
-        raise RenderError(message) from exc
+        # If GPU decode/encode failed on an unusual stream, fall back cleanly to capped CPU render
+        if resolved.hwaccel or not resolved.prefer_cpu_quality:
+            _logger.warning(
+                "GPU-assisted render failed for clip %s (%s); retrying with CPU-capped fallback",
+                request.clip_id,
+                exc,
+            )
+            cpu_cfg = replace(resolved, hwaccel=False, prefer_cpu_quality=True)
+            cpu_cmd = _build_command(
+                request, cpu_cfg, output_path=part_path, ffmpeg_path=ffmpeg_path
+            )
+            try:
+                with low_priority_worker_context(low_priority=True):
+                    runner(cpu_cmd[1:], timeout=cpu_cfg.timeout)
+                command = cpu_cmd
+            except Exception as cpu_exc:
+                if part_path.exists():
+                    part_path.unlink(missing_ok=True)
+                stderr = getattr(cpu_exc, "stderr", None)
+                message = f"Failed to render clip {request.clip_id!r}: {cpu_exc}"
+                if stderr:
+                    message = f"{message}\nffmpeg stderr tail:\n{stderr}"
+                raise RenderError(message) from cpu_exc
+        else:
+            stderr = getattr(exc, "stderr", None)
+            message = f"Failed to render clip {request.clip_id!r}: {exc}"
+            if stderr:
+                message = f"{message}\nffmpeg stderr tail:\n{stderr}"
+            raise RenderError(message) from exc
 
     if not part_path.is_file() or part_path.stat().st_size == 0:
         part_path.unlink(missing_ok=True)

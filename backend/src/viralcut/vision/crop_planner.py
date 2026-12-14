@@ -167,7 +167,7 @@ def expand_face_to_protected_head(
         raw_r = cx + head_w / 2.0
         raw_t = y - head_h * 0.12
         raw_b = y + head_h * 0.95
-    elif kind == "motion":
+    elif kind in ("motion", "visual"):
         raw_l = x - w * 0.05
         raw_r = x + w * 1.05
         raw_t = y - h * 0.05
@@ -273,13 +273,44 @@ def compute_feasible_interval_for_union(
 class MotionLimits:
     """Tuning knobs for shot-level constrained QP smoothing & fallback thresholds."""
 
-    speed_weight: float = 8.5
-    accel_weight: float = 3.0
-    max_speed_ratio: float = 2.40  # max speed in crop_widths / second
-    max_accel_ratio: float = 8.5   # max accel in crop_widths / s^2
-    brief_gap_max_s: float = 1.20  # gaps <= this hold/bridge surrounding composition
+    speed_weight: float = 16.0
+    accel_weight: float = 5.5
+    max_speed_ratio: float = 1.60  # max speed in crop_widths / second
+    max_accel_ratio: float = 5.5   # max accel in crop_widths / s^2
+    brief_gap_max_s: float = 1.50  # gaps <= this hold/bridge surrounding composition
     min_subject_presence_ratio: float = 0.22
     alignment: int = 2
+    deadzone_px: float = 28.0      # suppress sub-deadband box jitter when anchor stays valid
+
+
+def _apply_hysteresis_deadband(
+    pref: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    deadzone_px: float,
+) -> np.ndarray:
+    """Suppress frame-to-frame box tremor via 3-tap median + virtual tripod deadband."""
+    n = int(pref.size)
+    if n < 3 or deadzone_px <= 0.0:
+        return np.clip(pref, lb, ub)
+
+    clipped = np.clip(pref, lb, ub)
+    smoothed = clipped.copy()
+    for i in range(1, n - 1):
+        smoothed[i] = float(np.median(clipped[i - 1 : i + 2]))
+    smoothed = np.clip(smoothed, lb, ub)
+
+    anchor = float(np.clip(np.median(smoothed[: min(5, n)]), lb[0], ub[0]))
+    out = np.empty_like(smoothed)
+    for i in range(n):
+        lo_i = float(lb[i])
+        hi_i = float(ub[i])
+        if lo_i <= anchor <= hi_i and abs(smoothed[i] - anchor) <= deadzone_px:
+            out[i] = anchor
+        else:
+            anchor = float(min(hi_i, max(lo_i, smoothed[i])))
+            out[i] = anchor
+    return out
 
 
 def solve_constrained_camera_path(
@@ -289,9 +320,10 @@ def solve_constrained_camera_path(
     ub: Sequence[int],
     weights: Sequence[float],
     *,
-    speed_weight: float = 10.0,
-    accel_weight: float = 3.0,
+    speed_weight: float = 16.0,
+    accel_weight: float = 5.5,
     align: int = 2,
+    deadzone_px: float = 28.0,
 ) -> tuple[np.ndarray, bool]:
     """Solve box-constrained convex QP for smooth camera trajectory within [lb, ub].
 
@@ -348,7 +380,8 @@ def solve_constrained_camera_path(
     diag_w = w_arr * np.maximum(0.02, q_w) + 1e-3
 
     H = np.diag(diag_w)
-    g = diag_w * np.clip(pref_arr, lb_arr, ub_arr)
+    stabilized_pref = _apply_hysteresis_deadband(pref_arr, lb_arr, ub_arr, deadzone_px)
+    g = diag_w * stabilized_pref
 
     # First-derivative term: speed_weight * sum((x_{i+1}-x_i)^2 / dt_i)
     if speed_weight > 0.0:
@@ -500,7 +533,7 @@ def evaluate_piecewise_crop_at(
                 if dt <= 0 or v0 == v1 or is_cut:
                     return v0
                 # Dense solver path interpolates smoothly over intervals <= 1.50s
-                pan_dur = dt if (dense_mode and dt <= 1.50) else min(dt, 0.20)
+                pan_dur = dt if (dense_mode and dt <= 1.50) else (min(dt, 0.55) if dense_mode else min(dt, 0.20))
                 if pan_dur < dt - 0.05:
                     if t <= t0 + pan_dur:
                         return v0 + (v1 - v0) * ((t - t0) / pan_dur)
@@ -717,7 +750,8 @@ def plan_shot_crop(
                     validation_passed=False,
                     clipped_subject_logged=clipped_subject_logged,
                 )
-            rep = sub_sols[0].crop_box
+            longest_sub = max(sub_sols, key=lambda s: max(0.0, s.end_t - s.start_t))
+            rep = longest_sub.crop_box
             return ShotCropSolution(
                 shot_id=shot_id,
                 scene_id=scene_id,
@@ -953,6 +987,7 @@ def plan_shot_crop(
         speed_weight=cfg.speed_weight,
         accel_weight=cfg.accel_weight,
         align=cfg.alignment,
+        deadzone_px=cfg.deadzone_px,
     )
     sol_y, stat_y = solve_constrained_camera_path(
         sample_times,
@@ -963,6 +998,7 @@ def plan_shot_crop(
         speed_weight=cfg.speed_weight,
         accel_weight=cfg.accel_weight,
         align=cfg.alignment,
+        deadzone_px=cfg.deadzone_px,
     )
 
     # Check velocity & acceleration limits against abrupt jumps
@@ -995,6 +1031,7 @@ def plan_shot_crop(
             speed_weight=cfg.speed_weight * 3.5,
             accel_weight=cfg.accel_weight * 3.5,
             align=cfg.alignment,
+            deadzone_px=cfg.deadzone_px * 1.25,
         )
         sol_y2, stat_y2 = solve_constrained_camera_path(
             sample_times,
@@ -1005,6 +1042,7 @@ def plan_shot_crop(
             speed_weight=cfg.speed_weight * 3.5,
             accel_weight=cfg.accel_weight * 3.5,
             align=cfg.alignment,
+            deadzone_px=cfg.deadzone_px * 1.25,
         )
         dts = np.maximum(0.03, np.diff(np.asarray(sample_times, dtype=np.float64)))
         speeds2 = np.hypot(np.diff(sol_x2.astype(np.float64)) / dts, np.diff(sol_y2.astype(np.float64)) / dts)

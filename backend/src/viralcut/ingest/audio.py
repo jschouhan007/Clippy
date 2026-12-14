@@ -17,6 +17,7 @@ from pathlib import Path
 
 from viralcut.core.exceptions import AudioExtractionError, NoAudioTrackError
 from viralcut.core.ffmpeg import FFmpegExecutionError, run_ffmpeg
+from viralcut.core.resources import get_ffmpeg_thread_cap
 
 __all__ = [
     "AUDIO_CHANNELS",
@@ -41,6 +42,8 @@ def build_extract_args(source: str | Path, target: str | Path) -> list[str]:
         "error",
         "-nostdin",
         "-y",
+        "-threads",
+        str(get_ffmpeg_thread_cap()),
         "-i",
         str(source),
         "-vn",  # drop any video stream

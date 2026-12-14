@@ -1,3 +1,17 @@
+export interface ProbedUrlInfo {
+  url: string;
+  title: string;
+  duration?: number | null;
+  thumbnail?: string | null;
+  uploader?: string | null;
+  video_id?: string | null;
+  max_width?: number | null;
+  max_height?: number | null;
+  available_heights: number[];
+  best_quality_label: string;
+  preview_url?: string | null;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -25,6 +39,8 @@ export interface CandidateClip {
   text?: string;
   scores: Record<string, number>;
   rationale?: string;
+  hook_caption?: string | null;
+  retention_highlights?: string[];
 }
 
 export interface RenderManifestClip {
@@ -96,7 +112,9 @@ export interface ProviderStatus {
   whisper_device: string;
   active_tier: "local" | "hosted";
   hw_encoder?: string;
+  hw_decoder?: string | null;
   gpu_accelerated?: boolean;
+  cpu_thread_budget?: number;
 }
 
 export interface SocialMetadata {
@@ -761,4 +779,181 @@ export interface PickFaceResponse {
   picked_character: CharacterProfile;
   matched_existing: boolean;
   plan: CharacterFocusPlan;
+}
+
+// ---------------------------------------------------------------------------
+// Creator Studio No. 2 — AI Narration, 6 Neural Voices & Trending Edits
+// ---------------------------------------------------------------------------
+export type NarratorVoiceId =
+  | "male_deep"
+  | "male_hype"
+  | "male_natural"
+  | "male_british"
+  | "female_story"
+  | "female_warm";
+export type NarrationStyle = "viral_storyteller" | "dramatic_doc" | "fast_recap" | "hot_take";
+export type TransitionPack = "viral_max" | "story_cinematic" | "chaotic_memes" | "clean_recap";
+export type CaptionAnimStyle = "bounce" | "pop" | "wiggle" | "glitch_reveal" | "pulse";
+export type OriginalAudioMode = "duck_low" | "duck_medium" | "mute";
+
+export interface NarratorVoiceSpec {
+  id: NarratorVoiceId;
+  name: string;
+  gender: "male" | "female";
+  tagline: string;
+  sample_text: string;
+  available: boolean;
+}
+
+export interface NarrationBeat {
+  id: string;
+  order: number;
+  role: "hook" | "setup" | "escalation" | "twist" | "payoff";
+  narration_text: string;
+  source_start: number;
+  source_end: number;
+  dialogue_context: string;
+  visual_effect: "zoom_in" | "punch_in" | "slow_zoom" | "shake" | "flash_pop" | "none";
+  transition_in:
+    | "cut"
+    | "whip_pan"
+    | "zoom_punch"
+    | "flash_tx"
+    | "glitch_tx"
+    | "slide_left"
+    | "slide_right"
+    | "cross_dissolve"
+    | "spin";
+}
+
+export interface NarrationPlan {
+  project_id: string;
+  source_hash: string;
+  title: string;
+  hook_headline: string;
+  style: NarrationStyle;
+  voice_id: NarratorVoiceId;
+  target_duration_sec: number;
+  beats: NarrationBeat[];
+  generator: string;
+}
+
+export interface NarratedRenderConfigPayload {
+  plan?: NarrationPlan;
+  voice_id: NarratorVoiceId;
+  voice_speed: number;
+  original_audio_mode: OriginalAudioMode;
+  platform: string;
+  caption_style: string;
+  caption_animation: CaptionAnimStyle;
+  caption_font_size?: number | null;
+  transition_pack: TransitionPack;
+  rapid_visual_cuts: boolean;
+  motion_vfx: boolean;
+  transition_sfx: boolean;
+  burn_hook_headline: boolean;
+  progress_bar: boolean;
+  music_track?: string | null;
+  quality_level: ExportQualityLevel;
+  resolution_profile: ExportResolutionProfile;
+  fps_mode: ExportFpsMode;
+  video_codec: ExportVideoCodec;
+}
+
+// ---------------------------------------------------------------------------
+// Face Trainer — Smart Annotation & Non-Degrading Model Fine-Tuning
+// ---------------------------------------------------------------------------
+export interface AnnotatedFaceBox {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  source: "ai" | "manual";
+  confidence: number;
+  selected: boolean;
+}
+
+export interface FaceTrainerFrame {
+  frame_id: string;
+  t_sec: number;
+  image_filename: string;
+  frame_width: number;
+  frame_height: number;
+  priority_reason: string;
+  annotated: boolean;
+  no_faces: boolean;
+  boxes: AnnotatedFaceBox[];
+}
+
+export interface FaceTrainerDataset {
+  project_id: string;
+  project_name: string;
+  source_path: string;
+  media_duration: number;
+  sampling_mode: string;
+  updated_at: string;
+  frames: FaceTrainerFrame[];
+}
+
+export interface FaceAdapterMetrics {
+  samples_frames: number;
+  positive_boxes: number;
+  negative_samples: number;
+  val_frames: number;
+  base_recall: number;
+  base_precision: number;
+  base_f1: number;
+  tuned_recall: number;
+  tuned_precision: number;
+  tuned_f1: number;
+  rescued_missed_faces: number;
+  suppressed_false_positives: number;
+  safety_gate_passed: boolean;
+  promoted: boolean;
+  message: string;
+}
+
+export interface FaceAdapterModel {
+  version: string;
+  version_hash: string;
+  trained_at: string;
+  rescue_score_threshold: number;
+  accept_prob: number;
+  metrics: FaceAdapterMetrics;
+}
+
+export interface FaceTrainerStatusResponse {
+  adapter_active: boolean;
+  adapter: FaceAdapterModel | null;
+  datasets_count: number;
+  total_frames: number;
+  annotated_frames: number;
+  total_positive_boxes: number;
+  datasets: {
+    project_id: string;
+    project_name: string;
+    media_duration: number;
+    frames_count: number;
+    annotated_count: number;
+    updated_at: string;
+  }[];
+}
+
+export interface FaceCompareBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  confidence: number;
+  source: string;
+}
+
+export interface FaceFrameCompareResponse {
+  frame_width: number;
+  frame_height: number;
+  adapter_active: boolean;
+  adapter_version: string;
+  base_boxes: FaceCompareBox[];
+  tuned_boxes: FaceCompareBox[];
 }

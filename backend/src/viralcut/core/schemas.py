@@ -152,6 +152,8 @@ class CandidateClip(BaseModel):
     text: str | None = None
     scores: dict[str, float] = Field(default_factory=dict)
     rationale: str | None = None
+    hook_caption: str | None = None
+    retention_highlights: list[str] = Field(default_factory=list)
 
     model_config = StrictModelConfig
 

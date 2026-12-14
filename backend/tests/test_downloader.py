@@ -15,8 +15,10 @@ from viralcut.core.schemas import MediaInfo
 from viralcut.ingest.downloader import (
     DownloadedVideo,
     DownloaderError,
+    ProbedVideoUrl,
     build_ydl_ssl_opts,
     download_video,
+    probe_video_url,
     validate_video_url,
 )
 from viralcut.projects.db import get_session_factory, init_db
@@ -185,11 +187,6 @@ def _authenticated_test_client(
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_current_settings] = lambda: test_settings
     client = TestClient(app)
-    login_res = client.post(
-        "/api/v1/auth/login",
-        json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
-    )
-    assert login_res.status_code == 200
     return client
 
 
@@ -247,5 +244,193 @@ def test_api_create_project_from_url_success(
         assert data["status"] == "downloading"
         assert data["name"] == "Importing Video..."
         assert data["id"]  # project id is always returned
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_probe_video_url_and_highest_quality_trim_download(tmp_path: Path) -> None:
+    fake_info = {
+        "id": "yt4k123",
+        "title": "4K Podcast Episode",
+        "duration": 960.0,
+        "uploader": "ClipCat Studio",
+        "thumbnail": "https://i.ytimg.com/vi/yt4k123/maxresdefault.jpg",
+        "formats": [
+            {"height": 720, "width": 1280, "vcodec": "avc1", "acodec": "mp4a", "ext": "mp4", "url": "https://cdn.example/720.mp4"},
+            {"height": 2160, "width": 3840, "vcodec": "vp9", "acodec": "none", "ext": "webm"},
+            {"height": 1440, "width": 2560, "vcodec": "vp9", "acodec": "none", "ext": "webm"},
+        ],
+    }
+    mock_ydl_instance = MagicMock()
+    mock_ydl_instance.extract_info.return_value = fake_info
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_ydl_instance
+    mock_ctx.__exit__.return_value = None
+    mock_cls = MagicMock(return_value=mock_ctx)
+
+    with patch("yt_dlp.YoutubeDL", mock_cls):
+        probed = probe_video_url("https://www.youtube.com/watch?v=yt4k123")
+    assert isinstance(probed, ProbedVideoUrl)
+    assert probed.max_height == 2160
+    assert "4K" in probed.best_quality_label
+    assert probed.available_heights == (2160, 1440, 720)
+    assert probed.preview_url == "https://cdn.example/720.mp4"
+
+    fake_file = tmp_path / "source_yt4k123.mp4"
+    fake_file.write_bytes(b"4k trimmed stream")
+    with patch("yt_dlp.YoutubeDL", mock_cls):
+        dl = download_video(
+            "https://www.youtube.com/watch?v=yt4k123",
+            tmp_path,
+            trim_start=120.0,
+            trim_end=300.0,
+        )
+    assert dl.file_path == fake_file
+    assert dl.is_range_trimmed is True
+    passed_opts = mock_cls.call_args.args[0]
+    assert passed_opts["format"] == "bestvideo+bestaudio/best"
+    assert "download_ranges" in passed_opts
+    assert passed_opts.get("force_keyframes_at_cuts") is False
+
+
+def test_trimmed_url_downloads_only_range_via_ffmpeg_no_full_download(tmp_path: Path) -> None:
+    """Direct HTTP-range seeking must extract only the trimmed segment via -ss/-t + -c copy
+    without ever calling yt-dlp download=True for the full video."""
+    resolved_info = {
+        "id": "yt4k999",
+        "title": "4K Deep Dive",
+        "duration": 1800.0,
+        "width": 3840,
+        "height": 2160,
+        "requested_formats": [
+            {
+                "url": "https://cdn.example/v4k.webm",
+                "protocol": "https",
+                "ext": "webm",
+                "vcodec": "vp9",
+                "acodec": "none",
+                "http_headers": {"User-Agent": "ClipCatTest"},
+            },
+            {
+                "url": "https://cdn.example/aopus.webm",
+                "protocol": "https",
+                "ext": "webm",
+                "vcodec": "none",
+                "acodec": "opus",
+            },
+        ],
+    }
+
+    mock_ydl_instance = MagicMock()
+    mock_ydl_instance.extract_info.return_value = resolved_info
+    mock_ctx = MagicMock()
+    mock_ctx.__enter__.return_value = mock_ydl_instance
+    mock_ctx.__exit__.return_value = None
+
+    captured_cmds: list[list[str]] = []
+    progress_updates: list[tuple[float, str]] = []
+
+    class _FakeProc:
+        def __init__(self, cmd: list[str], **_kwargs: object) -> None:
+            captured_cmds.append(cmd)
+            out_file = Path(cmd[-1])
+            out_file.write_bytes(b"trimmed mkv bytes")
+            self.stdout = MagicMock()
+            self.stdout.readline = MagicMock(
+                side_effect=[
+                    "out_time_us=90000000\n",
+                    "total_size=10485760\n",
+                    "progress=continue\n",
+                    "out_time_us=180000000\n",
+                    "progress=end\n",
+                    "",
+                ]
+            )
+            self.stderr = MagicMock()
+            self.stderr.read.return_value = ""
+            self._polled = False
+
+        def poll(self) -> int | None:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    fake_ffmpeg_bin = MagicMock()
+    fake_ffmpeg_bin.path = Path("C:/ffmpeg/bin/ffmpeg.exe")
+
+    with (
+        patch("yt_dlp.YoutubeDL", return_value=mock_ctx),
+        patch("viralcut.ingest.downloader.resolve_ffmpeg", return_value=fake_ffmpeg_bin),
+        patch("viralcut.ingest.downloader.subprocess.Popen", side_effect=_FakeProc),
+    ):
+        dl = download_video(
+            "https://www.youtube.com/watch?v=yt4k999",
+            tmp_path,
+            trim_start=120.0,
+            trim_end=300.0,
+            progress_callback=lambda pct, msg: progress_updates.append((pct, msg)),
+        )
+
+    # Full-video download (download=True) must never be called for our URL
+    yt4k_calls = [
+        c
+        for c in mock_ydl_instance.extract_info.call_args_list
+        if c.args and c.args[0] == "https://www.youtube.com/watch?v=yt4k999"
+    ]
+    assert len(yt4k_calls) == 1
+    assert yt4k_calls[0].kwargs.get("download") is False
+    assert dl.is_range_trimmed is True
+    assert dl.file_path == tmp_path / "source_yt4k999.mkv"
+    assert dl.file_path.is_file()
+
+    our_cmds = [
+        cmd
+        for cmd in captured_cmds
+        if cmd and "ffmpeg.exe" in cmd[0].lower() and "source_yt4k999" in cmd[-1]
+    ]
+    assert len(our_cmds) == 3
+    stream_cmds = [cmd for cmd in our_cmds if "-ss" in cmd]
+    mux_cmds = [cmd for cmd in our_cmds if "-ss" not in cmd]
+    assert len(stream_cmds) == 2
+    assert len(mux_cmds) == 1
+
+    # Both split-stream range fetches must put -ss before -i for HTTP byte-range input seeking
+    for cmd in stream_cmds:
+        assert cmd.index("-ss") < cmd.index("-i")
+        assert "-c" in cmd and cmd[cmd.index("-c") + 1] == "copy"
+        assert "-threads" in cmd and cmd[cmd.index("-threads") + 1] == "1"
+
+    mux_cmd = mux_cmds[0]
+    assert "-c" in mux_cmd and mux_cmd[mux_cmd.index("-c") + 1] == "copy"
+    assert "-f" in mux_cmd and mux_cmd[mux_cmd.index("-f") + 1] == "matroska"
+    assert "-threads" in mux_cmd
+    assert len(progress_updates) >= 2
+
+
+def test_api_probe_url_and_trim_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    try:
+        client = _authenticated_test_client(tmp_path, monkeypatch)
+        probed_stub = ProbedVideoUrl(
+            url="https://www.youtube.com/watch?v=yt4k123",
+            title="4K Podcast Episode",
+            duration=600.0,
+            max_width=3840,
+            max_height=2160,
+            available_heights=(2160, 1080),
+            best_quality_label="2160p (4K Ultra HD)",
+        )
+        with patch("viralcut.api.routes.projects.probe_video_url", return_value=probed_stub):
+            res = client.post("/api/v1/projects/probe-url", json={"url": "https://www.youtube.com/watch?v=yt4k123"})
+        assert res.status_code == 200
+        assert res.json()["max_height"] == 2160
+
+        bad_trim = client.post(
+            "/api/v1/projects/from-url",
+            json={"url": "https://www.youtube.com/watch?v=yt4k123", "trim_start": 100.0, "trim_end": 90.0},
+        )
+        assert bad_trim.status_code == 400
     finally:
         app.dependency_overrides.clear()

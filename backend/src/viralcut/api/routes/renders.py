@@ -23,8 +23,15 @@ from viralcut.api.deps import (
 )
 from viralcut.core.cache import StageCache
 from viralcut.core.config import Settings, get_settings
-from viralcut.core.ffmpeg import detect_hw_encoder
+from viralcut.core.ffmpeg import (
+    FFmpegCancelledError,
+    active_render_job,
+    cancel_render_job_processes,
+    detect_hw_encoder,
+    is_render_job_cancelled,
+)
 from viralcut.core.logging import get_logger
+from viralcut.core.resources import get_ffmpeg_thread_cap, low_priority_worker_context
 from viralcut.editing.captions import CAPTION_PRESETS
 from viralcut.editing.plan import PlanConfig
 from viralcut.editing.presets import get_all_presets
@@ -146,6 +153,7 @@ def _run_autopilot_task(
     explicit_style: bool = False,
     caption_font_size: int | None = None,
     strict_under_1min: bool = False,
+    clickbait_hooks: bool = False,
     profile_id: str | None = None,
     quality_level: str = "high",
     resolution_profile: str = "auto_source",
@@ -159,8 +167,12 @@ def _run_autopilot_task(
     from viralcut.projects.db import get_project, get_session_factory, update_render_job
 
     session_factory = get_session_factory(settings.resolved_database_url())
-    with session_factory() as session:
-        if _check_cancelled(session, job_id):
+    with (
+        low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))),
+        active_render_job(job_id),
+        session_factory() as session,
+    ):
+        if _check_cancelled(session, job_id) or is_render_job_cancelled(job_id):
             return
         project = get_project(session, project_id)
         if not project or not project.source_path:
@@ -211,6 +223,7 @@ def _run_autopilot_task(
         pipeline_settings_update: dict[str, Any] = {
             "clip_count": clips_count,
             "strict_under_1min": strict_under_1min,
+            "clickbait_hooks": clickbait_hooks,
         }
         if target_duration:
             pipeline_settings_update["target_clip_duration"] = (
@@ -292,6 +305,8 @@ def _run_autopilot_task(
                         text=c.text,
                         scores=c.scores_json or {},
                         rationale=c.rationale,
+                        hook_caption=getattr(c, "topic", None),
+                        retention_highlights=list(getattr(c, "warnings_json", None) or []),
                     )
                     for c in all_candidates
                     if c.id in selected_set
@@ -327,20 +342,22 @@ def _run_autopilot_task(
             if _check_cancelled(session, job_id):
                 return
 
+            prefer_gpu = bool(getattr(settings, "prefer_gpu_encode", True))
+            use_cpu_master = bool(tier.prefer_cpu_quality and not prefer_gpu)
             encoder_label = "GPU"
-            if tier.prefer_cpu_quality:
+            if use_cpu_master:
                 encoder_label = f"CPU Master ({'libx265' if resolved_codec == 'h265' else 'libx264'})"
                 hw = "libx265" if resolved_codec == "h265" else "libx264"
             elif resolved_codec == "h265":
                 try:
-                    hw = detect_hw_encoder(codec="h265")
+                    hw = detect_hw_encoder("h265")
                     encoder_label = f"GPU ({hw})" if hw != "libx265" else "CPU (libx265)"
                 except Exception:
                     hw = "libx265"
                     encoder_label = "CPU (libx265)"
             else:
                 try:
-                    hw = detect_hw_encoder()
+                    hw = detect_hw_encoder("h264")
                     encoder_label = f"GPU ({hw})" if hw != "libx264" else "CPU (libx264)"
                 except Exception:
                     hw = "libx264"
@@ -402,7 +419,10 @@ def _run_autopilot_task(
                 audio_bitrate=tier.audio_bitrate,
                 video_codec=resolved_codec,
                 quality_level=tier.id,
-                prefer_cpu_quality=tier.prefer_cpu_quality,
+                prefer_cpu_quality=use_cpu_master,
+                hwaccel=bool(getattr(settings, "ffmpeg_hwaccel", True)),
+                ffmpeg_threads=get_ffmpeg_thread_cap(getattr(settings, "ffmpeg_threads", 0) or None),
+                fast_scale=(tier.id != "maximum"),
                 preserve_source_fps=preserve_source_fps,
                 source_is_hdr=bool(getattr(media, "is_hdr", False)),
                 burn_captions=burn_captions,
@@ -521,11 +541,14 @@ def _run_autopilot_task(
                     )
             session.commit()
 
+        except FFmpegCancelledError:
+            _logger.info("Autopilot pipeline cancelled by user for job %s", job_id)
+            return
         except Exception as exc:
             _logger.exception("Autopilot pipeline failed for project %s: %s", project_id, exc)
             session.expire_all()
             j_row = db_ops.get_render_job(session, job_id)
-            if j_row and j_row.status == "cancelled":
+            if (j_row and j_row.status == "cancelled") or is_render_job_cancelled(job_id):
                 return
             _set_job_progress(
                 session,
@@ -537,20 +560,8 @@ def _run_autopilot_task(
 
 
 def _enforce_render_quota(db: Session, user: db_ops.User, requested_clips: int) -> None:
-    if user.is_admin:
-        return
-    ent = resolve_user_entitlement(db, user)
-    limit = int(ent.get("clips_limit", 0))
-    used = int(ent.get("clips_used", 0))
-    if limit >= 0 and used >= limit:
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail={
-                "code": "QUOTA_EXCEEDED",
-                "message": f"Monthly clip quota ({used}/{limit}) reached. Upgrade your plan to continue.",
-                "redirect": "/plans",
-            },
-        )
+    """No-op in 100% offline local mode (unlimited local rendering)."""
+    return None
 
 
 def _render_dedupe_params(payload: dict[str, Any]) -> dict[str, Any]:
@@ -582,6 +593,7 @@ def start_autopilot(
     preset_id: str | None = Query(default=None),
     caption_font_size: int | None = Query(default=None, ge=24, le=120),
     strict_under_1min: bool = Query(default=False),
+    clickbait_hooks: bool = Query(default=False),
     profile_id: str | None = Query(default=None),
     quality_level: str = Query(default="high"),
     resolution_profile: str = Query(default="auto_source"),
@@ -625,6 +637,7 @@ def start_autopilot(
         preset_id=preset_id,
         caption_font_size=caption_font_size,
         strict_under_1min=strict_under_1min,
+        clickbait_hooks=clickbait_hooks,
         profile_id=profile_id,
         quality_level=quality_level,
         resolution_profile=resolution_profile,
@@ -930,6 +943,7 @@ class BatchRenderRequest(BaseModel):
     preset_id: str | None = None
     caption_font_size: int | None = Field(default=None, ge=24, le=120)
     strict_under_1min: bool = False
+    clickbait_hooks: bool = False
     profile_id: str | None = None
     quality_level: str = "high"
     resolution_profile: str = "auto_source"
@@ -988,6 +1002,7 @@ def batch_render_clips(
         preset_id=payload.preset_id,
         caption_font_size=payload.caption_font_size,
         strict_under_1min=payload.strict_under_1min,
+        clickbait_hooks=payload.clickbait_hooks,
         profile_id=payload.profile_id,
         quality_level=payload.quality_level,
         resolution_profile=payload.resolution_profile,
@@ -1056,6 +1071,7 @@ def _build_render_payload(
     preset_id: str | None = None,
     caption_font_size: int | None = None,
     strict_under_1min: bool = False,
+    clickbait_hooks: bool = False,
     profile_id: str | None = None,
     quality_level: str = "high",
     resolution_profile: str = "auto_source",
@@ -1087,6 +1103,7 @@ def _build_render_payload(
         "preset_id": preset_id,
         "caption_font_size": caption_font_size,
         "strict_under_1min": strict_under_1min,
+        "clickbait_hooks": clickbait_hooks,
         "profile_id": profile_id,
         "quality_level": quality_level,
         "resolution_profile": resolution_profile,
@@ -1131,6 +1148,7 @@ def _execute_queued_job(payload: dict[str, Any], settings: Settings) -> str | No
         explicit_style=bool(payload.get("explicit_style", False)),
         caption_font_size=payload.get("caption_font_size"),
         strict_under_1min=bool(payload.get("strict_under_1min", False)),
+        clickbait_hooks=bool(payload.get("clickbait_hooks", False)),
         profile_id=payload.get("profile_id"),
         quality_level=str(payload.get("quality_level", "high")),
         resolution_profile=str(payload.get("resolution_profile", "auto_source")),
@@ -1171,7 +1189,7 @@ _INFLIGHT_RENDER_FUTURES: set[Future[Any]] = set()
 def _get_render_executor(settings: Settings) -> ThreadPoolExecutor:
     """Return a bounded ThreadPoolExecutor dedicated solely to render jobs."""
     global _RENDER_EXECUTOR, _RENDER_EXECUTOR_WORKERS
-    desired = max(1, int(getattr(settings, "max_concurrent_renders", 2) or 2))
+    desired = max(1, int(getattr(settings, "max_concurrent_renders", 1) or 1))
     with _RENDER_EXECUTOR_LOCK:
         if _RENDER_EXECUTOR is None or _RENDER_EXECUTOR_WORKERS != desired:
             if _RENDER_EXECUTOR is not None:
@@ -1359,7 +1377,12 @@ def cancel_render_job(
         from sqlalchemy import select
         from viralcut.workers.scheduler import JobQueue
 
-        db_ops.update_render_job(db, job_id, status="cancelled")
+        db_ops.update_render_job(
+            db,
+            job_id,
+            status="cancelled",
+            logs=json.dumps({"stage_message": "Render cancelled by user"}),
+        )
         pending_rows = db.scalars(
             select(JobQueue).where(
                 JobQueue.project_id == job.project_id,
@@ -1371,6 +1394,9 @@ def cancel_render_job(
             if (q_row.payload_json or {}).get("render_job_id") == job_id:
                 jobs.dead_letter(db, q_row.id, error="Cancelled by user")
         db.commit()
+        killed = cancel_render_job_processes(job_id)
+        if killed:
+            _logger.info("Cancelled render job %s and terminated %d active FFmpeg process(es)", job_id, killed)
     except Exception as exc:
         db.rollback()
         _logger.exception("Failed to cancel queued render job %s atomically: %s", job_id, exc)
@@ -1497,8 +1523,12 @@ def _run_ab_variants_task(
     from viralcut.transcription.stage import TranscriptResult
 
     session_factory = get_session_factory(settings.resolved_database_url())
-    with session_factory() as session:
-        if _check_cancelled(session, job_id):
+    with (
+        low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))),
+        active_render_job(job_id),
+        session_factory() as session,
+    ):
+        if _check_cancelled(session, job_id) or is_render_job_cancelled(job_id):
             return
         project = db_ops.get_project(session, project_id)
         if not project or not project.source_path:
@@ -1583,6 +1613,10 @@ def _run_ab_variants_task(
         brand_ass = RenderStage._brand_color_to_ass(brand_color)
 
         def _render_variant(v_idx: int, spec: ABVariantSpec) -> tuple[int, str, dict[str, Any]]:
+            with active_render_job(job_id):
+                return _render_variant_inner(v_idx, spec)
+
+        def _render_variant_inner(v_idx: int, spec: ABVariantSpec) -> tuple[int, str, dict[str, Any]]:
             override_map = (
                 {clip_id: {"target_face_index": spec.target_face_index}}
                 if spec.target_face_index is not None
@@ -1746,9 +1780,12 @@ def _run_ab_variants_task(
                 manifest=manifest,
                 stage_message=manifest["stage_message"],
             )
+        except FFmpegCancelledError:
+            _logger.info("A/B variant render cancelled by user for job %s", job_id)
+            return
         except Exception as exc:
             _logger.exception("A/B variant generation failed: %s", exc)
-            if not _check_cancelled(session, job_id):
+            if not _check_cancelled(session, job_id) and not is_render_job_cancelled(job_id):
                 _set_job_progress(session, job_id, status="failed", error=str(exc), stage_message=f"Failed: {exc}")
 
 
@@ -1839,7 +1876,7 @@ def export_job_zip(
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
     """Download a ZIP archive containing all rendered clips, captions, and metadata."""
-    from viralcut.publishing.social import create_social_export_zip
+    from viralcut.editing.export_bundle import create_export_zip
 
     job = db_ops.get_render_job(db, job_id)
     if not job or job.status != "done":
@@ -1850,7 +1887,7 @@ def export_job_zip(
     _, manifest = _parse_job_logs(getattr(job, "logs", None))
 
     zip_dir = settings.resolved_exports_dir() / "_bundles"
-    zip_path = create_social_export_zip(
+    zip_path = create_export_zip(
         zip_path=zip_dir / f"clipcat_bundle_{job_id[:10]}.zip",
         project_name=proj_name,
         output_paths=outputs,

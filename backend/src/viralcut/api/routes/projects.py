@@ -9,10 +9,11 @@ import shutil
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -30,14 +31,21 @@ from viralcut.core.config import Settings
 from viralcut.core.hashing import hash_file
 from viralcut.core.logging import get_logger
 from viralcut.core.paths import sanitize_name
+from viralcut.core.resources import apply_opencv_thread_cap, low_priority_worker_context
 from viralcut.core.schemas import (
     CharacterFocusPlan,
     CharacterProfile,
     TimelineCharacterRule,
 )
-from viralcut.ingest.downloader import DownloaderError, download_video, validate_video_url
+from viralcut.ingest.downloader import (
+    DownloaderError,
+    download_video,
+    probe_video_url,
+    validate_video_url,
+)
 from viralcut.ingest.probe import probe_media
 from viralcut.ingest.proxy import generate_proxy_video
+from viralcut.ingest.trim import trim_video_segment
 from viralcut.projects import db as db_ops
 from viralcut.vision.character_scanner import (
     character_thumbnail_path,
@@ -57,10 +65,17 @@ class ProjectCreateRequest(BaseModel):
     settings: dict[str, Any] | None = None
 
 
+class ProbeUrlRequest(BaseModel):
+    url: str = Field(..., min_length=4)
+
+
 class ProjectFromUrlRequest(BaseModel):
     url: str = Field(..., min_length=4)
     name: str | None = None
     settings: dict[str, Any] | None = None
+    max_height: int | None = Field(default=None, ge=144)
+    trim_start: float | None = Field(default=None, ge=0.0)
+    trim_end: float | None = Field(default=None, gt=0.0)
 
 
 class BatchUrlsRequest(BaseModel):
@@ -95,6 +110,31 @@ class ProjectResponse(BaseModel):
     error: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
+
+
+def _get_proxy_executor() -> ThreadPoolExecutor:
+    """Bounded single-worker executor so iGPU VCN proxy encodes never contend."""
+    executor = globals().get("_PROXY_EXECUTOR")
+    if executor is None:
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clipcat-proxy")
+        globals()["_PROXY_EXECUTOR"] = executor
+    return executor
+
+
+def _probe_and_hash_parallel(path: Path) -> tuple[Any, str]:
+    """Run ``probe_media`` and streaming ``hash_file`` concurrently under low priority."""
+    def _run_probe() -> Any:
+        with low_priority_worker_context(low_priority=True):
+            return probe_media(path)
+
+    def _run_hash() -> str:
+        with low_priority_worker_context(low_priority=True):
+            return hash_file(path)
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="clipcat-ingest") as pool:
+        probe_fut = pool.submit(_run_probe)
+        hash_fut = pool.submit(_run_hash)
+        return probe_fut.result(), hash_fut.result()
 
 
 def _needs_web_proxy(dest_path: Path, media_info: Any) -> bool:
@@ -154,49 +194,59 @@ def _format_project(proj: db_ops.Project) -> dict[str, Any]:
     }
 
 
-def _enforce_project_quota(db: Session, user: db_ops.User) -> None:
-    if user.is_admin:
-        return
-    ent = resolve_user_entitlement(db, user)
-    limit = int(ent.get("projects_limit", 0))
-    if limit >= 0 and len(db_ops.list_projects(db, user_id=user.id)) >= limit:
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail={
-                "code": "QUOTA_EXCEEDED",
-                "message": f"Project limit ({limit}) reached on your plan. Upgrade or delete an older project.",
-                "redirect": "/plans",
-            },
-        )
+def _enforce_project_quota(db: Session, user: Any) -> None:
+    """No-op in 100% offline local mode (unlimited local projects)."""
+    return None
 
 
 @router.get("", response_model=list[ProjectResponse])
 def list_projects(
-    user: db_ops.User = Depends(require_subscribed_user),
+    user: Any = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    """List projects owned by the authenticated user (or all for admin)."""
-    projects = db_ops.list_projects(db, user_id=None if user.is_admin else user.id)
+    """List all local projects."""
+    projects = db_ops.list_projects(db, user_id=None)
     return [_format_project(p) for p in projects]
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project(
     payload: ProjectCreateRequest,
-    user: db_ops.User = Depends(require_subscribed_user),
+    user: Any = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Create a new project record (requires active subscription or admin)."""
-    _enforce_project_quota(db, user)
+    """Create a new local project record."""
     project = db_ops.create_project(
         db,
-        user_id=user.id,
+        user_id=None,
         name=payload.name,
         source_path=payload.source_path,
         settings=payload.settings,
     )
     db.commit()
     return _format_project(project)
+
+
+@router.post("/probe-url")
+def probe_project_url(
+    payload: ProbeUrlRequest,
+    user: Any = Depends(require_subscribed_user),
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Fetch video metadata (title, duration, max resolution, thumbnail) before downloading."""
+    if not validate_video_url(payload.url):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid video URL: '{payload.url}'",
+        )
+    try:
+        info = probe_video_url(payload.url, settings=settings)
+        return info.as_dict()
+    except DownloaderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post("/from-url", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -207,7 +257,7 @@ def create_project_from_url(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
-    """Create a project and kick off video download in the background.
+    """Create a project and kick off highest-quality (optionally trimmed) URL download.
 
     Returns 201 immediately with status='downloading'.  The frontend polls
     ``GET /projects/{id}`` until ``status`` becomes ``ready`` or ``error``.
@@ -218,17 +268,26 @@ def create_project_from_url(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid video URL: '{payload.url}'",
         )
+    if (
+        payload.trim_start is not None
+        and payload.trim_end is not None
+        and float(payload.trim_end) <= float(payload.trim_start) + 0.5
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid trim range: start ({payload.trim_start:.2f}s) must be earlier than end ({payload.trim_end:.2f}s).",
+        )
 
     initial_name = payload.name.strip() if payload.name and payload.name.strip() else "Importing Video..."
     project = db_ops.create_project(
         db,
-        user_id=user.id,
+        user_id=None,
         name=initial_name,
         source_path="",
         settings=payload.settings,
     )
     project.status = "downloading"
-    _set_import_status(project, progress=0.02, stage_message="Starting URL download...")
+    _set_import_status(project, progress=0.02, stage_message="Starting highest-quality URL download...")
     db.commit()
 
     # Capture serialisable values for the background thread (no ORM objects).
@@ -236,102 +295,161 @@ def create_project_from_url(
     project_data = _format_project(project)
     url = payload.url
     user_name = payload.name
+    req_max_height = payload.max_height
+    req_trim_start = payload.trim_start
+    req_trim_end = payload.trim_end
     db_url = settings.resolved_database_url()
 
     def _bg_download() -> None:
-        """Run the download + probe in a background thread with its own DB session."""
+        """Run the download + optional post-trim + probe in a background thread."""
         from viralcut.projects.db import get_session_factory
 
         SessionLocal = get_session_factory(db_url)
         session = SessionLocal()
         try:
-            safe = sanitize_name(project_id, fallback="project")
-            dest_dir = settings.resolved_projects_dir() / safe
-            dest_dir.mkdir(parents=True, exist_ok=True)
+            with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
+                safe = sanitize_name(project_id, fallback="project")
+                dest_dir = settings.resolved_projects_dir() / safe
+                dest_dir.mkdir(parents=True, exist_ok=True)
 
-            proj = db_ops.get_project(session, project_id)
-            if not proj:
-                _logger.error("BG download: project %s vanished", project_id)
-                return
-
-            last_report_ts = 0.0
-            last_report_frac = -1.0
-
-            def _on_dl_progress(frac: float, message: str) -> None:
-                nonlocal last_report_ts, last_report_frac
-                now = time.monotonic()
-                if frac < 0.99 and abs(frac - last_report_frac) < 0.02 and (now - last_report_ts) < 0.4:
+                proj = db_ops.get_project(session, project_id)
+                if not proj:
+                    _logger.error("BG download: project %s vanished", project_id)
                     return
-                last_report_ts = now
-                last_report_frac = frac
-                scaled = 0.03 + max(0.0, min(1.0, frac)) * 0.82
-                _set_import_status(proj, progress=scaled, stage_message=message)
+
+                last_report_ts = 0.0
+                last_report_frac = -1.0
+
+                def _on_dl_progress(frac: float, message: str) -> None:
+                    nonlocal last_report_ts, last_report_frac
+                    now = time.monotonic()
+                    if frac < 0.99 and abs(frac - last_report_frac) < 0.02 and (now - last_report_ts) < 0.4:
+                        return
+                    last_report_ts = now
+                    last_report_frac = frac
+                    scaled = 0.03 + max(0.0, min(1.0, frac)) * 0.80
+                    _set_import_status(proj, progress=scaled, stage_message=message)
+                    try:
+                        session.commit()
+                    except Exception:
+                        session.rollback()
+
                 try:
+                    downloaded = download_video(
+                        url,
+                        dest_dir,
+                        max_height=req_max_height,
+                        trim_start=req_trim_start,
+                        trim_end=req_trim_end,
+                        settings=settings,
+                        progress_callback=_on_dl_progress,
+                    )
+                except DownloaderError as exc:
+                    _logger.error("BG download failed for %s: %s", project_id, exc)
+                    proj.status = "error"
+                    _set_import_status(
+                        proj,
+                        progress=0.0,
+                        stage_message="URL download failed",
+                        error=str(exc),
+                    )
                     session.commit()
-                except Exception:
-                    session.rollback()
+                    return
 
-            try:
-                downloaded = download_video(
-                    url,
-                    dest_dir,
-                    settings=settings,
-                    progress_callback=_on_dl_progress,
-                )
-            except DownloaderError as exc:
-                _logger.error("BG download failed for %s: %s", project_id, exc)
-                proj.status = "error"
-                _set_import_status(
-                    proj,
-                    progress=0.0,
-                    stage_message="URL download failed",
-                    error=str(exc),
-                )
+                if not (user_name and user_name.strip()) and downloaded.title:
+                    proj.name = downloaded.title
+
+                dest_path = downloaded.file_path
+                _set_import_status(proj, progress=0.86, stage_message="Verifying & fingerprinting media...")
                 session.commit()
-                return
 
-            if not (user_name and user_name.strip()) and downloaded.title:
-                proj.name = downloaded.title
-
-            _set_import_status(proj, progress=0.88, stage_message="Fingerprinting downloaded video...")
-            session.commit()
-
-            dest_path = downloaded.file_path
-            source_hash = hash_file(dest_path)
-
-            _set_import_status(proj, progress=0.94, stage_message="Probing video metadata...")
-            session.commit()
-
-            try:
-                media_info = probe_media(dest_path)
-            except Exception as exc:
-                _logger.error("BG probe failed for %s: %s", project_id, exc)
-                proj.status = "error"
-                _set_import_status(
-                    proj,
-                    progress=0.0,
-                    stage_message="Media probe failed",
-                    error=str(exc),
-                )
-                session.commit()
-                return
-
-            proj.source_path = str(dest_path.resolve())
-            db_ops.update_project_media(session, project_id, media_info, source_hash=source_hash)
-            proj.status = "ready"
-            _set_import_status(proj, progress=1.0, stage_message="Ready")
-            session.commit()
-            _logger.info("BG download complete for %s", project_id)
-
-            # Auto-generate lightweight 720p web proxy only when needed for smooth scrubbing
-            if _needs_web_proxy(dest_path, media_info):
                 try:
-                    proxy_path = dest_dir / "proxy_720p.mp4"
-                    if not proxy_path.is_file():
-                        generate_proxy_video(dest_path, proxy_path)
-                        _logger.info("Auto-generated 720p web proxy for %s", project_id)
-                except Exception as p_exc:
-                    _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
+                    media_info, source_hash = _probe_and_hash_parallel(dest_path)
+                except Exception as exc:
+                    _logger.error("BG probe failed for %s: %s", project_id, exc)
+                    proj.status = "error"
+                    _set_import_status(
+                        proj,
+                        progress=0.0,
+                        stage_message="Media probe failed",
+                        error=str(exc),
+                    )
+                    session.commit()
+                    return
+
+                # Range-trimmed downloads already start near trim_start; only trim full downloads
+                # or excessively wide keyframe snaps (>6s over target span).
+                did_local_trim = False
+                if (req_trim_start is not None or req_trim_end is not None) and media_info.duration:
+                    t_s = max(0.0, float(req_trim_start or 0.0))
+                    orig_dur = float(downloaded.duration or media_info.duration or 0.0)
+                    t_e = float(req_trim_end) if req_trim_end is not None else orig_dur
+                    target_span = max(0.5, t_e - t_s)
+                    local_dur = float(media_info.duration)
+                    is_range_trimmed = bool(getattr(downloaded, "is_range_trimmed", False))
+
+                    trim_bounds: tuple[float, float] | None = None
+                    if not is_range_trimmed and local_dur > target_span + 2.5:
+                        trim_bounds = (t_s, min(local_dur, t_e))
+                    elif is_range_trimmed and local_dur > target_span + 6.0:
+                        lead = max(0.0, local_dur - target_span)
+                        trim_bounds = (lead, local_dur)
+
+                    if trim_bounds is not None and trim_bounds[1] > trim_bounds[0] + 0.5:
+                        _set_import_status(proj, progress=0.90, stage_message="Refining trimmed range...")
+                        session.commit()
+                        trimmed_path = dest_dir / f"source_trimmed_{int(t_s)}_{int(t_e)}{dest_path.suffix or '.mp4'}"
+                        try:
+                            trim_video_segment(
+                                dest_path,
+                                trimmed_path,
+                                start_time=trim_bounds[0],
+                                end_time=trim_bounds[1],
+                                hwaccel=bool(getattr(settings, "ffmpeg_hwaccel", True)),
+                            )
+                            dest_path.unlink(missing_ok=True)
+                            dest_path = trimmed_path
+                            media_info, source_hash = _probe_and_hash_parallel(dest_path)
+                            did_local_trim = True
+                        except Exception as trim_exc:
+                            _logger.warning("Post-download trim skipped (%s); keeping downloaded range", trim_exc)
+                    settings_json = dict(proj.settings_json or {})
+                    settings_json["trim_range"] = {
+                        "start": round(t_s, 3),
+                        "end": round(t_e, 3),
+                        "original_duration": orig_dur,
+                    }
+                    proj.settings_json = settings_json
+
+                if not did_local_trim:
+                    _set_import_status(proj, progress=0.95, stage_message="Finalizing imported video...")
+                    session.commit()
+
+                proj.source_path = str(dest_path.resolve())
+                db_ops.update_project_media(session, project_id, media_info, source_hash=source_hash)
+                proj.status = "ready"
+                _set_import_status(proj, progress=1.0, stage_message="Ready")
+                session.commit()
+                _logger.info("BG download complete for %s", project_id)
+
+                if _needs_web_proxy(dest_path, media_info):
+                    def _run_proxy() -> None:
+                        with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
+                            proxy_path = dest_dir / "proxy_720p.mp4"
+                            if not proxy_path.is_file():
+                                generate_proxy_video(
+                                    dest_path,
+                                    proxy_path,
+                                    source_width=media_info.width,
+                                    source_height=media_info.height,
+                                    source_rotation=int(media_info.rotation or 0),
+                                )
+                                _logger.info("Auto-generated 720p web proxy for %s", project_id)
+
+                    try:
+                        _get_proxy_executor().submit(_run_proxy).result()
+                    except Exception as p_exc:
+                        _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
         except Exception as exc:
             _logger.exception("BG download unexpected error for %s: %s", project_id, exc)
             try:
@@ -389,15 +507,158 @@ def delete_project(
     db.commit()
 
 
+def _resolve_effective_trim(
+    trim_start: float | None,
+    trim_end: float | None,
+    media_duration: float,
+) -> tuple[float, float] | None:
+    """Return validated ``(start, end)`` when a strict sub-range of the video is requested."""
+    if trim_start is None and trim_end is None:
+        return None
+    s = max(0.0, float(trim_start or 0.0))
+    e = float(trim_end) if trim_end is not None else float(media_duration)
+    if media_duration > 0:
+        e = min(e, float(media_duration))
+    if e <= s + 0.5:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid trim range: start ({s:.2f}s) must be earlier than end ({e:.2f}s).",
+        )
+    # Skip trimming if range covers effectively the entire file
+    if s <= 0.15 and (media_duration <= 0 or abs(media_duration - e) <= 0.5):
+        return None
+    return round(s, 3), round(e, 3)
+
+
+def _schedule_auto_proxy(project_id: str, dest_path: Path, dest_dir: Path, media_info: Any) -> None:
+    if not _needs_web_proxy(dest_path, media_info):
+        return
+    resolved_src = dest_path.resolve()
+    proxy_target = dest_dir / "proxy_720p.mp4"
+    src_w = getattr(media_info, "width", None)
+    src_h = getattr(media_info, "height", None)
+    src_rot = int(getattr(media_info, "rotation", 0) or 0)
+
+    def _bg_upload_proxy() -> None:
+        try:
+            with low_priority_worker_context(low_priority=True):
+                if not proxy_target.is_file():
+                    generate_proxy_video(
+                        resolved_src,
+                        proxy_target,
+                        source_width=src_w,
+                        source_height=src_h,
+                        source_rotation=src_rot,
+                    )
+                    _logger.info("Auto-generated 720p web proxy for %s", project_id)
+        except Exception as p_exc:
+            _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
+
+    _get_proxy_executor().submit(_bg_upload_proxy)
+
+
+class LocalImportRequest(BaseModel):
+    local_path: str = Field(..., min_length=1)
+    trim_start: float | None = Field(default=None, ge=0.0)
+    trim_end: float | None = Field(default=None, gt=0.0)
+
+
+@router.post("/{project_id}/import-local", response_model=ProjectResponse)
+def import_local_asset(
+    project_id: str,
+    payload: LocalImportRequest,
+    user: Any = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Import a local video file directly by disk path (zero HTTP upload, optional pre-trim).
+
+    The original file on disk is NEVER modified or overwritten. When ``trim_start`` /
+    ``trim_end`` selects a sub-range, only that trimmed segment is extracted into the
+    project workspace.
+    """
+    project = require_owned_project(db, project_id, user)
+    src = Path(payload.local_path).expanduser()
+    if not src.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Local video file not found: '{payload.local_path}'",
+        )
+    extension = src.suffix.lower()
+    allowed_extensions = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+    if extension not in allowed_extensions:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file format '{extension}'. Allowed: {', '.join(allowed_extensions)}",
+        )
+
+    try:
+        orig_media = probe_media(src)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"ffprobe media analysis failed: {exc}",
+        ) from exc
+
+    trim_bounds = _resolve_effective_trim(payload.trim_start, payload.trim_end, float(orig_media.duration or 0.0))
+    safe_name = sanitize_name(project_id, fallback="project")
+    dest_dir = settings.resolved_projects_dir() / safe_name
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    if trim_bounds is not None:
+        t_start, t_end = trim_bounds
+        trimmed_name = f"source_trimmed_{int(t_start)}_{int(t_end)}{extension}"
+        dest_path = dest_dir / trimmed_name
+        try:
+            with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
+                trim_video_segment(
+                    src,
+                    dest_path,
+                    start_time=t_start,
+                    end_time=t_end,
+                    hwaccel=bool(getattr(settings, "ffmpeg_hwaccel", True)),
+                )
+            media_info, source_hash = _probe_and_hash_parallel(dest_path)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to trim selected video range: {exc}",
+            ) from exc
+        settings_json = dict(project.settings_json or {})
+        settings_json["trim_range"] = {
+            "start": t_start,
+            "end": t_end,
+            "original_duration": float(orig_media.duration or 0.0),
+        }
+        project.settings_json = settings_json
+        final_path = dest_path
+    else:
+        # Read-only reference to original local source without copying multi-GB files
+        final_path = src.resolve()
+        media_info = orig_media
+        source_hash = hash_file(final_path)
+
+    project.source_path = str(final_path.resolve())
+    db_ops.update_project_media(db, project_id, media_info, source_hash=source_hash)
+    project.status = "ready"
+    _set_import_status(project, progress=1.0, stage_message="Ready")
+    db.commit()
+    db.refresh(project)
+    _schedule_auto_proxy(project_id, final_path, dest_dir, media_info)
+    return _format_project(project)
+
+
 @router.post("/{project_id}/assets", response_model=ProjectResponse)
 async def upload_asset(
     project_id: str,
     file: UploadFile = File(...),
-    user: db_ops.User = Depends(require_subscribed_user),
+    trim_start: float | None = Form(default=None),
+    trim_end: float | None = Form(default=None),
+    user: Any = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
-    """Upload a source video asset for the project, probe it, and update project metadata."""
+    """Upload a source video asset for the project (with optional pre-processing range trim)."""
     project = require_owned_project(db, project_id, user)
 
     # Validate file extension
@@ -458,7 +719,30 @@ async def upload_asset(
                 detail=f"ffprobe media analysis failed: {exc}",
             ) from exc
 
-        os.replace(tmp_path, dest_path)
+        trim_bounds = _resolve_effective_trim(trim_start, trim_end, float(media_info.duration or 0.0))
+        if trim_bounds is not None:
+            t_start, t_end = trim_bounds
+            trimmed_path = dest_dir / f"source_trimmed_{int(t_start)}_{int(t_end)}_{Path(filename).stem}{extension}"
+            with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
+                trim_video_segment(
+                    tmp_path,
+                    trimmed_path,
+                    start_time=t_start,
+                    end_time=t_end,
+                    hwaccel=bool(getattr(settings, "ffmpeg_hwaccel", True)),
+                )
+            settings_json = dict(project.settings_json or {})
+            settings_json["trim_range"] = {
+                "start": t_start,
+                "end": t_end,
+                "original_duration": float(media_info.duration or 0.0),
+            }
+            project.settings_json = settings_json
+            media_info, source_hash = _probe_and_hash_parallel(trimmed_path)
+            dest_path = trimmed_path
+            tmp_path.unlink(missing_ok=True)
+        else:
+            os.replace(tmp_path, dest_path)
     finally:
         if tmp_path.exists():
             try:
@@ -478,20 +762,7 @@ async def upload_asset(
     db.commit()
     db.refresh(project)
 
-    # Auto-generate lightweight 720p web proxy in background only when helpful
-    if _needs_web_proxy(dest_path, media_info):
-        resolved_src = dest_path.resolve()
-        proxy_target = dest_dir / "proxy_720p.mp4"
-
-        def _bg_upload_proxy() -> None:
-            try:
-                if not proxy_target.is_file():
-                    generate_proxy_video(resolved_src, proxy_target)
-                    _logger.info("Auto-generated 720p web proxy for upload %s", project_id)
-            except Exception as p_exc:
-                _logger.warning("Non-fatal auto-proxy generation skipped for %s: %s", project_id, p_exc)
-
-        threading.Thread(target=_bg_upload_proxy, daemon=True, name=f"proxy-{project_id[:8]}").start()
+    _schedule_auto_proxy(project_id, dest_path, dest_dir, media_info)
 
     return _format_project(project)
 
@@ -665,52 +936,54 @@ def get_project_scenes(
     try:
         import cv2
 
-        proxy_candidate = source.parent / "proxy_720p.mp4"
-        scan_source = proxy_candidate if proxy_candidate.is_file() else source
-        cap = cv2.VideoCapture(str(scan_source))
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-        if fps <= 0:
-            fps = 30.0
-        duration = float(project.duration or 0.0)
-        if duration <= 0 and cap.isOpened():
-            frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
-            duration = frames / max(1.0, fps)
+        apply_opencv_thread_cap()
+        with low_priority_worker_context(low_priority=True):
+            proxy_candidate = source.parent / "proxy_720p.mp4"
+            scan_source = proxy_candidate if proxy_candidate.is_file() else source
+            cap = cv2.VideoCapture(str(scan_source))
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+            if fps <= 0:
+                fps = 30.0
+            duration = float(project.duration or 0.0)
+            if duration <= 0 and cap.isOpened():
+                frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+                duration = frames / max(1.0, fps)
 
-        prev_hist = None
-        last_cut = 0.0
-        # Target <= 180 sequential histogram samples (zero keyframe random-seek stalls).
-        step_sec = max(0.5, duration / 180.0) if duration > 0 else 0.5
-        frame_stride = max(1, int(round(fps * step_sec)))
-        frame_idx = 0
-        idx = 0
+            prev_hist = None
+            last_cut = 0.0
+            # Target <= 180 sequential histogram samples (zero keyframe random-seek stalls).
+            step_sec = max(0.5, duration / 180.0) if duration > 0 else 0.5
+            frame_stride = max(1, int(round(fps * step_sec)))
+            frame_idx = 0
+            idx = 0
 
-        while cap.isOpened():
-            grabbed = cap.grab()
-            if not grabbed:
-                break
-            if frame_idx % frame_stride == 0:
-                ret, frame = cap.retrieve()
-                if not ret or frame is None:
+            while cap.isOpened():
+                grabbed = cap.grab()
+                if not grabbed:
                     break
-                t = frame_idx / fps
-                tiny = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
-                gray = cv2.cvtColor(tiny, cv2.COLOR_BGR2GRAY)
-                hist = cv2.calcHist([gray], [0], None, [64], [0, 256])
-                cv2.normalize(hist, hist)
-                if prev_hist is not None:
-                    dist = float(cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA))
-                    if dist > 0.45 and (t - last_cut) >= 2.0:
-                        scenes.append({
-                            "index": idx,
-                            "start": round(last_cut, 2),
-                            "end": round(t, 2),
-                            "score": round(dist, 3),
-                        })
-                        last_cut = t
-                        idx += 1
-                prev_hist = hist
-            frame_idx += 1
-        cap.release()
+                if frame_idx % frame_stride == 0:
+                    ret, frame = cap.retrieve()
+                    if not ret or frame is None:
+                        break
+                    t = frame_idx / fps
+                    tiny = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+                    gray = cv2.cvtColor(tiny, cv2.COLOR_BGR2GRAY)
+                    hist = cv2.calcHist([gray], [0], None, [64], [0, 256])
+                    cv2.normalize(hist, hist)
+                    if prev_hist is not None:
+                        dist = float(cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA))
+                        if dist > 0.45 and (t - last_cut) >= 2.0:
+                            scenes.append({
+                                "index": idx,
+                                "start": round(last_cut, 2),
+                                "end": round(t, 2),
+                                "score": round(dist, 3),
+                            })
+                            last_cut = t
+                            idx += 1
+                    prev_hist = hist
+                frame_idx += 1
+            cap.release()
         if duration > last_cut + 0.5:
             scenes.append({"index": idx, "start": round(last_cut, 2), "end": round(duration, 2), "score": 0.0})
     except Exception as exc:
@@ -912,16 +1185,17 @@ def scan_project_characters(
     except Exception:
         rotation = 0
 
-    scanned = scan_video_characters(
-        source_path,
-        project_id=project_id,
-        cache_dir=settings.resolved_cache_dir(),
-        stage_cache=cache,
-        source_hash=project.source_hash or "",
-        rotation=rotation,
-        max_samples=max(8, min(120, int(max_samples))),
-        force=bool(force),
-    )
+    with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
+        scanned = scan_video_characters(
+            source_path,
+            project_id=project_id,
+            cache_dir=settings.resolved_cache_dir(),
+            stage_cache=cache,
+            source_hash=project.source_hash or "",
+            rotation=rotation,
+            max_samples=max(8, min(120, int(max_samples))),
+            force=bool(force),
+        )
 
     existing_raw = (project.settings_json or {}).get("character_focus")
     existing_plan = CharacterFocusPlan()

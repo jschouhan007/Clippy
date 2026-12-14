@@ -18,10 +18,22 @@ from typing import Any
 from viralcut.core.cache import CacheKey, StageCache
 from viralcut.core.logging import get_logger
 from viralcut.core.paths import sanitize_name
+from viralcut.core.resources import (
+    apply_opencv_thread_cap,
+    downsample_and_gray_igpu,
+    low_priority_worker_context,
+)
 from viralcut.core.schemas import CharacterAppearance, CharacterProfile
-from viralcut.vision.tracker import detect_faces_multi, normalize_frame_orientation
+from viralcut.vision.tracker import (
+    detect_best_visual_region,
+    detect_faces_multi,
+    detect_upper_bodies,
+    normalize_frame_orientation,
+    summarize_smart_framing,
+)
 
 __all__ = [
+    "analyze_frame_smart_framing",
     "character_thumbnail_path",
     "compute_face_descriptor",
     "descriptor_similarity",
@@ -58,6 +70,8 @@ def compute_face_descriptor(
     """
     import cv2
     import numpy as np
+
+    apply_opencv_thread_cap()
 
     if frame_bgr is None or frame_bgr.size == 0 or width <= 0 or height <= 0:
         return []
@@ -106,12 +120,35 @@ def descriptor_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     """Cosine similarity in [0.0, 1.0] between two L2-normalized descriptors."""
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(float(x) * float(y) for x, y in zip(a, b, strict=False))
-    na = math.sqrt(sum(float(x) * float(x) for x in a))
-    nb = math.sqrt(sum(float(y) * float(y) for y in b))
+    import numpy as np
+
+    va = np.asarray(a, dtype=np.float32)
+    vb = np.asarray(b, dtype=np.float32)
+    na = float(np.linalg.norm(va))
+    nb = float(np.linalg.norm(vb))
     if na <= 1e-8 or nb <= 1e-8:
         return 0.0
-    return max(0.0, min(1.0, dot / (na * nb)))
+    return max(0.0, min(1.0, float(np.dot(va, vb)) / (na * nb)))
+
+
+def _compact_portrait_crop(
+    frame_bgr: Any,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+) -> tuple[Any, int, int, int, int]:
+    """Slice only the padded portrait region so cluster cache never retains full 1080p/4K frames."""
+    fh, fw = frame_bgr.shape[:2]
+    pad_w = max(int(width * 0.45), 16)
+    pad_top = max(int(height * 0.40), 14)
+    pad_bot = max(int(height * 0.55), 18)
+    x0 = max(0, int(x - pad_w))
+    y0 = max(0, int(y - pad_top))
+    x1 = min(fw, int(x + width + pad_w))
+    y1 = min(fh, int(y + height + pad_bot))
+    crop = frame_bgr[y0:y1, x0:x1].copy()
+    return crop, max(0, int(x - x0)), max(0, int(y - y0)), int(width), int(height)
 
 
 def _save_face_thumbnail(
@@ -174,6 +211,8 @@ def scan_video_characters(
     import cv2
     import numpy as np
 
+    apply_opencv_thread_cap()
+
     path = Path(source_path)
     if not path.is_file():
         return []
@@ -184,7 +223,7 @@ def scan_video_characters(
         cache_key = CacheKey.from_params(
             source_hash=source_hash,
             stage_name="character_scan",
-            stage_version="1.0.0",
+            stage_version="1.2.0",
             params={"rot": int(rotation) % 360, "samples": int(max_samples)},
         )
         cached = None if force else cache.get(cache_key)
@@ -201,111 +240,110 @@ def scan_video_characters(
     if not cap.isOpened():
         return []
 
-    try:
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-        if fps <= 0:
-            fps = 30.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        duration = total_frames / fps if total_frames > 0 else 0.0
-        if duration <= 0:
-            return []
+    with low_priority_worker_context(low_priority=True):
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+            if fps <= 0:
+                fps = 30.0
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            duration = total_frames / fps if total_frames > 0 else 0.0
+            if duration <= 0:
+                return []
 
-        sample_count = max(8, min(int(max_samples), max(8, int(duration * 1.2))))
-        step_sec = duration / sample_count
-        target_times = [min(max(0.1, i * step_sec + step_sec * 0.35), max(0.1, duration - 0.1)) for i in range(sample_count)]
-        # Decode in single sequential grab pass (never random seek bursts)
-        frame_targets = sorted({int(round(t * fps)) for t in target_times})
+            sample_count = max(8, min(int(max_samples), max(8, int(duration * 1.2))))
+            step_sec = duration / sample_count
+            target_times = [min(max(0.1, i * step_sec + step_sec * 0.35), max(0.1, duration - 0.1)) for i in range(sample_count)]
+            # Decode in single sequential grab pass (never random seek bursts)
+            frame_targets = sorted({int(round(t * fps)) for t in target_times})
 
-        # Accumulate detections along with descriptors & best portrait snapshot
-        clusters: list[dict[str, Any]] = []
-        target_idx = 0
-        frame_idx = 0
-        while cap.isOpened() and target_idx < len(frame_targets):
-            grabbed = cap.grab()
-            if not grabbed:
-                break
-            if frame_idx >= frame_targets[target_idx]:
-                while target_idx < len(frame_targets) and frame_targets[target_idx] <= frame_idx:
-                    target_idx += 1
-                ret, raw_frame = cap.retrieve()
-                if not ret or raw_frame is None:
-                    frame_idx += 1
-                    continue
-                raw_fh, raw_fw = raw_frame.shape[:2]
-                if int(rotation) % 360 in (90, 270):
-                    disp_w, disp_h = raw_fh, raw_fw
-                else:
-                    disp_w, disp_h = raw_fw, raw_fh
-                frame = normalize_frame_orientation(raw_frame, disp_w, disp_h, rotation)
-                fh, fw = frame.shape[:2]
-                t_sec = round(frame_idx / fps, 3)
-
-                dets = detect_faces_multi(
-                    frame,
-                    source_width=fw,
-                    source_height=fh,
-                    high_res=True,
-                    allow_haar=(len(clusters) == 0),
-                )
-                # Keep clear foreground faces (>= 36px min dim)
-                valid_dets = [d for d in dets if d.width >= 28 and d.height >= 28 and d.confidence >= 0.42]
-                # Prevent two distinct people in the same frame from merging into the same cluster
-                used_clusters_this_frame: set[int] = set()
-                for det in sorted(valid_dets, key=lambda d: d.area, reverse=True):
-                    desc = compute_face_descriptor(frame, det.x, det.y, det.width, det.height)
-                    if not desc:
+            # Accumulate detections along with descriptors & best portrait snapshot
+            clusters: list[dict[str, Any]] = []
+            target_idx = 0
+            frame_idx = 0
+            while cap.isOpened() and target_idx < len(frame_targets):
+                grabbed = cap.grab()
+                if not grabbed:
+                    break
+                if frame_idx >= frame_targets[target_idx]:
+                    while target_idx < len(frame_targets) and frame_targets[target_idx] <= frame_idx:
+                        target_idx += 1
+                    ret, raw_frame = cap.retrieve()
+                    if not ret or raw_frame is None:
+                        frame_idx += 1
                         continue
-                    x_ratio = max(0.0, min(1.0, (det.x + det.width / 2.0) / max(1, fw)))
-                    best_ci = -1
-                    best_score = 0.0
-                    for ci, cl in enumerate(clusters):
-                        if ci in used_clusters_this_frame:
-                            continue
-                        sim = descriptor_similarity(desc, cl["centroid"])
-                        # Small spatial tie-break bonus if reasonably close horizontally
-                        if sim >= 0.79 and sim > best_score:
-                            best_score = sim
-                            best_ci = ci
-
-                    app = CharacterAppearance(
-                        t=t_sec,
-                        x=det.x,
-                        y=det.y,
-                        width=det.width,
-                        height=det.height,
-                        confidence=round(float(det.confidence), 3),
-                    )
-                    # Quality metric prefers sharp, well-sized frontal faces for thumbnail
-                    face_quality = float(det.confidence) * math.sqrt(max(1.0, float(det.area)))
-                    if best_ci >= 0:
-                        cl = clusters[best_ci]
-                        used_clusters_this_frame.add(best_ci)
-                        cl["appearances"].append(app)
-                        cl["x_ratios"].append(x_ratio)
-                        # Running mean centroid re-normalized
-                        cnt = len(cl["appearances"])
-                        old_vec = np.asarray(cl["centroid"], dtype=np.float32)
-                        new_vec = np.asarray(desc, dtype=np.float32)
-                        blended = (old_vec * (cnt - 1) + new_vec) / float(cnt)
-                        bn = float(np.linalg.norm(blended))
-                        if bn > 1e-6:
-                            blended = blended / bn
-                        cl["centroid"] = [round(float(v), 5) for v in blended.tolist()]
-                        if face_quality > cl["best_quality"]:
-                            cl["best_quality"] = face_quality
-                            cl["best_crop"] = (frame.copy(), det.x, det.y, det.width, det.height)
+                    raw_fh, raw_fw = raw_frame.shape[:2]
+                    if int(rotation) % 360 in (90, 270):
+                        disp_w, disp_h = raw_fh, raw_fw
                     else:
-                        used_clusters_this_frame.add(len(clusters))
-                        clusters.append({
-                            "centroid": desc,
-                            "appearances": [app],
-                            "x_ratios": [x_ratio],
-                            "best_quality": face_quality,
-                            "best_crop": (frame.copy(), det.x, det.y, det.width, det.height),
-                        })
-            frame_idx += 1
-    finally:
-        cap.release()
+                        disp_w, disp_h = raw_fw, raw_fh
+                    frame = normalize_frame_orientation(raw_frame, disp_w, disp_h, rotation)
+                    frame, _ = downsample_and_gray_igpu(frame, max_width=1280, with_gray=False)
+                    fh, fw = frame.shape[:2]
+                    t_sec = round(frame_idx / fps, 3)
+
+                    dets = detect_faces_multi(
+                        frame,
+                        source_width=fw,
+                        source_height=fh,
+                        high_res=True,
+                        allow_haar=(len(clusters) == 0),
+                    )
+                    # Keep clear foreground faces (>= 24px min dim)
+                    valid_dets = [d for d in dets if d.width >= 24 and d.height >= 24 and d.confidence >= 0.34]
+                    # Prevent two distinct people in the same frame from merging into the same cluster
+                    used_clusters_this_frame: set[int] = set()
+                    for det in sorted(valid_dets, key=lambda d: d.area, reverse=True):
+                        desc = compute_face_descriptor(frame, det.x, det.y, det.width, det.height)
+                        if not desc:
+                            continue
+                        x_ratio = max(0.0, min(1.0, (det.x + det.width / 2.0) / max(1, fw)))
+                        best_ci = -1
+                        best_score = 0.0
+                        for ci, cl in enumerate(clusters):
+                            if ci in used_clusters_this_frame:
+                                continue
+                            sim = descriptor_similarity(desc, cl["centroid"])
+                            if sim >= 0.79 and sim > best_score:
+                                best_score = sim
+                                best_ci = ci
+
+                        app = CharacterAppearance(
+                            t=t_sec,
+                            x=det.x,
+                            y=det.y,
+                            width=det.width,
+                            height=det.height,
+                            confidence=round(float(det.confidence), 3),
+                        )
+                        face_quality = float(det.confidence) * math.sqrt(max(1.0, float(det.area)))
+                        if best_ci >= 0:
+                            cl = clusters[best_ci]
+                            used_clusters_this_frame.add(best_ci)
+                            cl["appearances"].append(app)
+                            cl["x_ratios"].append(x_ratio)
+                            cnt = len(cl["appearances"])
+                            old_vec = np.asarray(cl["centroid"], dtype=np.float32)
+                            new_vec = np.asarray(desc, dtype=np.float32)
+                            blended = (old_vec * (cnt - 1) + new_vec) / float(cnt)
+                            bn = float(np.linalg.norm(blended))
+                            if bn > 1e-6:
+                                blended = blended / bn
+                            cl["centroid"] = [round(float(v), 5) for v in blended.tolist()]
+                            if face_quality > cl["best_quality"]:
+                                cl["best_quality"] = face_quality
+                                cl["best_crop"] = _compact_portrait_crop(frame, det.x, det.y, det.width, det.height)
+                        else:
+                            used_clusters_this_frame.add(len(clusters))
+                            clusters.append({
+                                "centroid": desc,
+                                "appearances": [app],
+                                "x_ratios": [x_ratio],
+                                "best_quality": face_quality,
+                                "best_crop": _compact_portrait_crop(frame, det.x, det.y, det.width, det.height),
+                            })
+                frame_idx += 1
+        finally:
+            cap.release()
 
     if not clusters:
         return []
@@ -526,6 +564,69 @@ def detect_faces_at_timestamp(
         "frame_height": int(fh),
         "faces": faces,
     }
+
+
+def analyze_frame_smart_framing(
+    source_path: str | Path,
+    *,
+    t_sec: float,
+    target_aspect: float = 9.0 / 16.0,
+    rotation: int = 0,
+) -> dict[str, Any]:
+    """Analyze a single frame for complete-face, group-center, or best-visual framing.
+
+    Returns ``{"mode", "x_ratio", "y_ratio", "face_count", "use_blurred_fit"}``.
+    """
+    grabbed = _grab_frame_at(source_path, t_sec, rotation=rotation)
+    if grabbed is None:
+        return {
+            "mode": "center",
+            "x_ratio": 0.5,
+            "y_ratio": 0.5,
+            "face_count": 0,
+            "use_blurred_fit": False,
+        }
+    frame, fw, fh = grabbed
+    dets = detect_faces_multi(
+        frame,
+        source_width=fw,
+        source_height=fh,
+        high_res=True,
+        allow_haar=True,
+    )
+    # Multi-frame safety check: if the single target frame blinked/turned, probe +0.35s / -0.35s nearby
+    if not dets:
+        for alt_t in (float(t_sec) + 0.35, max(0.0, float(t_sec) - 0.35)):
+            alt_grab = _grab_frame_at(source_path, alt_t, rotation=rotation)
+            if alt_grab is None:
+                continue
+            af, afw, afh = alt_grab
+            alt_dets = detect_faces_multi(af, source_width=afw, source_height=afh, high_res=True, allow_haar=True)
+            if alt_dets:
+                frame, fw, fh, dets = af, afw, afh, alt_dets
+                break
+    if not dets:
+        dets = detect_upper_bodies(frame, source_width=fw, source_height=fh, include_hog=False)
+
+    crop_h = fh
+    crop_w = min(fw, max(16, int(round(crop_h * max(0.25, target_aspect)))))
+    fallback_vis = None
+    if not dets:
+        fallback_vis = detect_best_visual_region(
+            frame,
+            source_width=fw,
+            source_height=fh,
+            target_aspect=target_aspect,
+        )
+
+    return summarize_smart_framing(
+        dets,
+        source_width=fw,
+        source_height=fh,
+        crop_width=crop_w,
+        crop_height=crop_h,
+        fallback_visual=fallback_vis,
+    )
 
 
 def pick_character_at_frame(

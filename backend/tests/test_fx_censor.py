@@ -198,10 +198,12 @@ def _words() -> list[TranscriptWord]:
 
 def test_plan_tightened_cuts_drops_fillers_and_long_silence() -> None:
     keeps = plan_tightened_cuts(_words(), 0.0, 5.0)
-    # No keep range may cover the filler word or the middle of the long gap.
+    # No keep range may cover the filler word or the trimmed portion past the 2.0s hold (3.60..3.85).
     for start, end in keeps:
         assert not (start <= 0.65 and end >= 0.85), "filler 0.6-0.9 must be cut"
-        assert not (start < 2.5 < end), "long silence must be cut"
+        assert not (start < 3.72 < end), "excess silence after 2.0s hold must be cut"
+    # First 2.0s of silence after "world" (1.6 -> 3.6) must remain intact.
+    assert any(start <= 1.6 and end >= 3.55 for start, end in keeps)
     assert keeps[0][0] == 0.0
     assert keeps[-1][1] == 5.0
 

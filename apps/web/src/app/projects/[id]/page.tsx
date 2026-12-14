@@ -29,11 +29,11 @@ import {
   CheckCircle2,
   Zap,
   BarChart3,
-  Bot,
   Crosshair,
+  Mic,
 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
-import { AuthGuard } from "@/components/auth/AuthGuard";
+import { api } from "@/lib/api";
+import { useProgressEta } from "@/lib/eta";
 import {
   CAPTION_STYLE_OPTIONS,
   VISUAL_EFFECT_OPTIONS,
@@ -69,7 +69,7 @@ import { TranscriptStudio } from "@/components/studio/TranscriptStudio";
 import { ABCompareModal } from "@/components/studio/ABCompareModal";
 import { BrandingAudioPanel } from "@/components/studio/BrandingAudioPanel";
 import { EffectsMotionStudio } from "@/components/studio/EffectsMotionStudio";
-import { PublishPanel } from "@/components/studio/PublishPanel";
+import { ExportBundlePanel } from "@/components/studio/ExportBundlePanel";
 import { PresetModal } from "@/components/studio/PresetModal";
 
 const PLATFORMS = [
@@ -146,6 +146,7 @@ function ProjectStudioContent() {
   const [clipCount, setClipCount] = useState(5);
   const [targetDuration, setTargetDuration] = useState<number>(30);
   const [strictUnder1Min, setStrictUnder1Min] = useState<boolean>(false);
+  const [clickbaitHooks, setClickbaitHooks] = useState<boolean>(false);
   const [captionStyle, setCaptionStyle] = useState("bold_hook");
   const [captionFontSize, setCaptionFontSize] = useState<number | null>(null);
   const [visualEffect, setVisualEffect] = useState("none");
@@ -185,13 +186,10 @@ function ProjectStudioContent() {
   const [abModalClip, setAbModalClip] = useState<CandidateClip | null>(null);
   const [showPresetModal, setShowPresetModal] = useState(false);
 
-  // AI Viral Pack + Nemotron modal
+  // AI Viral Pack modal
   const [aiModalClip, setAiModalClip] = useState<CandidateClip | null>(null);
   const [aiMeta, setAiMeta] = useState<SocialMetadata | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
-  const [nemotronPrompt, setNemotronPrompt] = useState("Rewrite the opening 3 seconds for maximum retention and critique pacing.");
-  const [nemotronReply, setNemotronReply] = useState<string | null>(null);
-  const [nemotronLoading, setNemotronLoading] = useState(false);
   const [copiedTitleIdx, setCopiedTitleIdx] = useState<number | null>(null);
 
   const loadWorkspace = async (silent = false) => {
@@ -529,15 +527,20 @@ function ProjectStudioContent() {
   const handleSuggestClips = async () => {
     setSuggesting(true);
     try {
-      const suggested = await api.suggestClips(projectId, clipCount, targetDuration, strictUnder1Min);
+      const suggested = await api.suggestClips(
+        projectId,
+        clipCount,
+        targetDuration,
+        strictUnder1Min,
+        clickbaitHooks
+      );
       setClips(suggested);
-      toast.success(`Found ${suggested.length} top viral highlights!`);
+      toast.success(
+        clickbaitHooks
+          ? `Found ${suggested.length} clips prioritized by high-retention spoken dialogues!`
+          : `Found ${suggested.length} top viral highlights!`
+      );
     } catch (err) {
-      if (err instanceof ApiError && err.status === 402) {
-        toast.info(err.message);
-        router.push("/plans");
-        return;
-      }
       toast.error(err instanceof Error ? err.message : "Failed to analyze clips");
     } finally {
       setSuggesting(false);
@@ -574,6 +577,7 @@ function ProjectStudioContent() {
         preset_id: selectedPresetId || undefined,
         caption_font_size: captionStyle === "none" ? undefined : captionFontSize ?? undefined,
         strict_under_1min: strictUnder1Min,
+        clickbait_hooks: clickbaitHooks,
         profile_id: profileId !== "auto" ? profileId : undefined,
         quality_level: qualityLevel,
         resolution_profile: resolutionProfile,
@@ -583,11 +587,6 @@ function ProjectStudioContent() {
       setLatestJob(job);
       toast.info("Autopilot pipeline launched!");
     } catch (err) {
-      if (err instanceof ApiError && err.status === 402) {
-        toast.info(err.message);
-        router.push("/plans");
-        return;
-      }
       toast.error(err instanceof Error ? err.message : "Failed to start Autopilot");
     } finally {
       setStartingRender(false);
@@ -623,6 +622,7 @@ function ProjectStudioContent() {
         preset_id: selectedPresetId || undefined,
         caption_font_size: captionStyle === "none" ? undefined : captionFontSize ?? undefined,
         strict_under_1min: strictUnder1Min,
+        clickbait_hooks: clickbaitHooks,
         profile_id: profileId !== "auto" ? profileId : undefined,
         quality_level: qualityLevel,
         resolution_profile: resolutionProfile,
@@ -630,13 +630,8 @@ function ProjectStudioContent() {
         video_codec: videoCodec,
       });
       setLatestJob(job);
-      toast.info(`Rendering ${ids.length} clip(s) in parallel for ${platform}...`);
+      toast.info(`Rendering ${ids.length} clip(s) for ${platform}...`);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 402) {
-        toast.info(err.message);
-        router.push("/plans");
-        return;
-      }
       toast.error(err instanceof Error ? err.message : "Batch render failed");
     } finally {
       setStartingRender(false);
@@ -668,7 +663,6 @@ function ProjectStudioContent() {
   const handleOpenAiPack = async (clip: CandidateClip) => {
     setAiModalClip(clip);
     setAiMeta(null);
-    setNemotronReply(null);
     setAiLoading(true);
     try {
       const meta = await api.getClipMetadata(projectId, clip.id);
@@ -677,19 +671,6 @@ function ProjectStudioContent() {
       toast.error("Failed to generate AI viral metadata");
     } finally {
       setAiLoading(false);
-    }
-  };
-
-  const handleAskNemotron = async () => {
-    if (!aiModalClip) return;
-    setNemotronLoading(true);
-    try {
-      const res = await api.askNemotron(aiModalClip.text || "", nemotronPrompt);
-      setNemotronReply(res.response);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Nemotron unavailable");
-    } finally {
-      setNemotronLoading(false);
     }
   };
 
@@ -717,6 +698,25 @@ function ProjectStudioContent() {
   const toggleSelectClip = (id: string) => {
     setSelectedClipIds((prev) => (prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id]));
   };
+
+  const isImporting = Boolean(
+    project && (project.status === "downloading" || project.status === "processing")
+  );
+  const isJobActive = Boolean(
+    latestJob && (latestJob.status === "pending" || latestJob.status === "running")
+  );
+  const importEta = useProgressEta(
+    project ? `import:${project.id}` : null,
+    isImporting,
+    project?.progress,
+    project?.created_at
+  );
+  const jobEta = useProgressEta(
+    latestJob ? `job:${latestJob.id}` : null,
+    isJobActive,
+    latestJob?.progress,
+    latestJob?.created_at
+  );
 
   if (loading && !project) {
     return (
@@ -748,11 +748,6 @@ function ProjectStudioContent() {
       </div>
     );
   }
-
-  const isImporting = project.status === "downloading" || project.status === "processing";
-  const isJobActive = Boolean(
-    latestJob && (latestJob.status === "pending" || latestJob.status === "running")
-  );
 
   return (
     <div className="space-y-6">
@@ -788,14 +783,24 @@ function ProjectStudioContent() {
           </h1>
         </div>
 
-        {/* Studio Navigation Tabs */}
-        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-cf-panel border border-cf-border shrink-0">
+        {/* Studio Navigation Tabs + Creator Studio 2 Link */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href={`/projects/${project.id}/studio-2`}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cf-moss border border-cf-accent/45 text-cf-accent hover:bg-cf-accent hover:text-cf-accent-ink text-xs font-semibold transition-colors"
+            title="Open this video in Creator Studio No. 2 (AI High-Retention Narrator + 3 Voices + Jumpy Captions)"
+          >
+            <Mic className="w-3.5 h-3.5" />
+            Creator Studio 2
+          </Link>
+
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-cf-panel border border-cf-border shrink-0">
           {[
             { id: "clips", label: "Clips & Studio", icon: Film },
             { id: "effects", label: "Effects & Keyframes", icon: Zap },
             { id: "transcript", label: "Transcript Editor", icon: Scissors },
             { id: "branding", label: "Branding & Audio", icon: Palette },
-            { id: "publish", label: "Publish & Export", icon: Archive },
+            { id: "publish", label: "Export & Files", icon: Archive },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -815,6 +820,7 @@ function ProjectStudioContent() {
               </button>
             );
           })}
+          </div>
         </div>
       </div>
 
@@ -833,11 +839,25 @@ function ProjectStudioContent() {
                 </div>
               </div>
             </div>
-            <span className="text-sm font-mono tabular-nums font-bold text-cf-accent shrink-0">
-              {Math.round((project.progress || 0) * 100)}%
-            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              {importEta.etaText && (
+                <div className="text-right hidden sm:block">
+                  <div className="text-xs font-mono font-semibold text-cf-accent">{importEta.etaText}</div>
+                  <div className="text-[11px] font-mono text-cf-muted">{importEta.elapsedText}</div>
+                </div>
+              )}
+              <span className="text-sm font-mono tabular-nums font-bold text-cf-accent shrink-0">
+                {Math.round((project.progress || 0) * 100)}%
+              </span>
+            </div>
           </div>
           <Progress value={(project.progress || 0) * 100} max={100} />
+          {importEta.etaText && (
+            <div className="sm:hidden flex items-center justify-between text-[11px] font-mono text-cf-muted">
+              <span className="text-cf-accent font-medium">{importEta.etaText}</span>
+              <span>{importEta.elapsedText}</span>
+            </div>
+          )}
         </Card>
       )}
 
@@ -1009,7 +1029,12 @@ function ProjectStudioContent() {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {isJobActive && jobEta.etaText && (
+                        <span className="text-xs font-mono tabular-nums text-cf-text bg-cf-deep/80 border border-cf-border px-2 py-0.5 rounded-md">
+                          {jobEta.etaText}
+                        </span>
+                      )}
                       <span className="text-xs font-mono tabular-nums font-semibold text-cf-accent">
                         {Math.round((latestJob.progress || 0) * 100)}%
                       </span>
@@ -1026,6 +1051,12 @@ function ProjectStudioContent() {
                     </div>
                   </div>
                   <Progress value={(latestJob.progress || 0) * 100} max={100} />
+                  {isJobActive && (jobEta.elapsedText || jobEta.etaText) && (
+                    <div className="flex items-center justify-between text-[11px] font-mono text-cf-muted">
+                      <span>{jobEta.elapsedText}</span>
+                      <span className="text-cf-accent">{jobEta.etaText}</span>
+                    </div>
+                  )}
                   {latestJob.error && (
                     <div className="text-xs font-mono text-cf-error">{latestJob.error}</div>
                   )}
@@ -1292,6 +1323,39 @@ function ProjectStudioContent() {
                               </span>
                             </div>
 
+                            {(clip.hook_caption || (clip.retention_highlights && clip.retention_highlights.length > 0)) && (
+                              <div className="px-2.5 py-2 rounded-lg bg-cf-moss/55 border border-cf-accent/30 space-y-1">
+                                {clip.hook_caption && (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
+                                      Hook Caption · {clip.hook_caption}
+                                    </span>
+                                    {!burnHook && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setHookOverrides((prev) => ({
+                                            ...prev,
+                                            [clip.id]: clip.hook_caption || "",
+                                          }));
+                                          setBurnHook(true);
+                                          toast.success("Enabled hook banner using transcribed dialogue hook");
+                                        }}
+                                        className="text-[10px] font-medium text-cf-accent hover:underline shrink-0"
+                                      >
+                                        Burn as Hook
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                {clip.retention_highlights && clip.retention_highlights.length > 0 && (
+                                  <p className="text-[11px] text-cf-muted leading-snug line-clamp-2">
+                                    {clip.retention_highlights[0]}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
                             <p
                               onClick={() => {
                                 setActiveClipId(clip.id);
@@ -1312,7 +1376,11 @@ function ProjectStudioContent() {
                               <div className="pt-1">
                                 <input
                                   type="text"
-                                  placeholder="Optional hook banner override (leave empty to auto-extract)"
+                                  placeholder={
+                                    clip.hook_caption
+                                      ? `Auto hook: ${clip.hook_caption} (type to override)`
+                                      : "Optional hook banner override (leave empty to auto-extract)"
+                                  }
                                   value={hookOverrides[clip.id] || ""}
                                   onChange={(e) =>
                                     setHookOverrides((prev) => ({
@@ -1551,6 +1619,31 @@ function ProjectStudioContent() {
                   {strictUnder1Min && (
                     <span className="cf-badge-mono text-[10px] bg-cf-moss text-cf-accent border-cf-accent/30 shrink-0">
                       &lt; 60s
+                    </span>
+                  )}
+                </label>
+
+                <label
+                  className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg border border-cf-border bg-cf-deep/70 hover:border-cf-accent/35 cursor-pointer transition-colors"
+                  title="Analyzes transcribed speech captions for retention-grabbing dialogues, anchors clips around those spoken hooks, and distills clickbait hook captions"
+                >
+                  <span className="flex items-center gap-2 text-xs text-cf-text">
+                    <input
+                      type="checkbox"
+                      checked={clickbaitHooks}
+                      onChange={(e) => setClickbaitHooks(e.target.checked)}
+                      className="rounded border-cf-border bg-cf-panel text-cf-accent focus:ring-cf-accent/50"
+                    />
+                    <span>
+                      <span className="font-medium">Clickbait Retention Dialogues</span>
+                      <span className="block text-[10px] font-mono text-cf-dim">
+                        Find high-retention spoken dialogues &amp; transcribe hook captions
+                      </span>
+                    </span>
+                  </span>
+                  {clickbaitHooks && (
+                    <span className="cf-badge-mono text-[10px] bg-cf-moss text-cf-accent border-cf-accent/30 shrink-0">
+                      Hooks AI
                     </span>
                   )}
                 </label>
@@ -1819,9 +1912,9 @@ function ProjectStudioContent() {
                   ))}
                 </div>
                 <p className="text-[10px] text-cf-dim leading-snug">
-                  {qualityLevel === "standard" && "Balanced speed & clean clarity (CRF 20, 192 kbps audio)."}
-                  {qualityLevel === "high" && "Sharp detail preservation with adaptive AQ (CRF 17, 256 kbps audio)."}
-                  {qualityLevel === "maximum" && "CPU Master CRF 15 slow encode (320 kbps) — noticeably slower & larger files."}
+                  {qualityLevel === "standard" && "Balanced GPU speed & clean clarity (QP 20, 192 kbps audio)."}
+                  {qualityLevel === "high" && "Sharp detail preservation via GPU encoder (QP 17, 256 kbps audio)."}
+                  {qualityLevel === "maximum" && "Maximum fidelity GPU master export (QP 15, 320 kbps audio)."}
                 </p>
 
                 <div>
@@ -1927,8 +2020,8 @@ function ProjectStudioContent() {
 
               {/* Pro Toggles */}
               <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2.5 text-xs">
-                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer" title="Burns only custom hook headline text you enter per clip — never auto-copies captions">
-                  <span>Burn Custom Opening Hook Text</span>
+                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer" title="Burns transcribed clickbait dialogue hook captions (or your custom text per clip) across the opening seconds">
+                  <span>Burn Opening Hook Text</span>
                   <input
                     type="checkbox"
                     checked={burnHook}
@@ -1971,8 +2064,11 @@ function ProjectStudioContent() {
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-2 text-cf-text cursor-pointer">
-                  <span>Tighten Dead Silence Pauses</span>
+                <label
+                  className="flex items-center justify-between gap-2 text-cf-text cursor-pointer"
+                  title="Lets dialogue breathe for 2s before trimming excess dead air"
+                >
+                  <span>Tighten Dead Silence Pauses (2s+ Gaps)</span>
                   <input
                     type="checkbox"
                     checked={tightenSilence}
@@ -2023,6 +2119,16 @@ function ProjectStudioContent() {
                     {selectedClipIds.length > 0
                       ? `Selected (${selectedClipIds.length})`
                       : `All (${clips.length}) Clips`}
+                  </Button>
+                )}
+
+                {isJobActive && (
+                  <Button
+                    variant="danger"
+                    onClick={handleCancelJob}
+                    className="w-full"
+                  >
+                    Cancel Active Render ({Math.round((latestJob?.progress || 0) * 100)}%)
                   </Button>
                 )}
               </div>
@@ -2080,9 +2186,9 @@ function ProjectStudioContent() {
         />
       )}
 
-      {/* TAB 4: PUBLISH & EXPORT */}
+      {/* TAB 4: OFFLINE EXPORT & BUNDLE */}
       {activeTab === "publish" && (
-        <PublishPanel projectId={projectId} latestJob={latestJob} clips={clips} />
+        <ExportBundlePanel latestJob={latestJob} clips={clips} />
       )}
 
       {/* MODALS */}
@@ -2148,7 +2254,7 @@ function ProjectStudioContent() {
               <div className="flex items-center gap-2">
                 <Wand2 className="w-4 h-4 text-cf-accent" />
                 <h3 className="text-sm font-semibold tracking-tight text-cf-text">
-                  AI Viral Copy Pack &amp; Coach ·{" "}
+                  Offline Copy Pack ·{" "}
                   <span className="font-mono text-cf-muted">{aiModalClip.id}</span>
                 </h3>
               </div>
@@ -2238,33 +2344,6 @@ function ProjectStudioContent() {
                   </div>
                 </div>
               ) : null}
-
-              {/* Nemotron Critique */}
-              <div className="pt-4 border-t border-cf-border space-y-3">
-                <div className="font-semibold text-cf-text flex items-center gap-1.5">
-                  <Bot className="w-4 h-4 text-cf-accent" /> AI Script &amp; Hook Coach (OpenRouter)
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={nemotronPrompt}
-                    onChange={(e) => setNemotronPrompt(e.target.value)}
-                    className="cf-input flex-1 text-xs"
-                  />
-                  <Button size="sm" onClick={handleAskNemotron} disabled={nemotronLoading}>
-                    {nemotronLoading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      "Ask Coach"
-                    )}
-                  </Button>
-                </div>
-                {nemotronReply && (
-                  <div className="p-3.5 rounded-lg bg-cf-deep border border-cf-border whitespace-pre-wrap leading-relaxed text-cf-text">
-                    {nemotronReply}
-                  </div>
-                )}
-              </div>
             </div>
           </div>
         </div>
@@ -2274,9 +2353,5 @@ function ProjectStudioContent() {
 }
 
 export default function ProjectStudioPage() {
-  return (
-    <AuthGuard requireSubscription>
-      <ProjectStudioContent />
-    </AuthGuard>
-  );
+  return <ProjectStudioContent />;
 }

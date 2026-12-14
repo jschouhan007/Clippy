@@ -9,12 +9,22 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from viralcut.core.ffmpeg import detect_hw_encoder, run_ffmpeg
+from viralcut.core.ffmpeg import detect_hw_decoder, detect_hw_encoder, get_hw_decoder_args, run_ffmpeg
 from viralcut.core.logging import get_logger
+from viralcut.core.resources import get_ffmpeg_thread_cap
+from viralcut.ingest.probe import probe_media
 
 __all__ = ["generate_proxy_video"]
 
 _logger = get_logger("ingest.proxy")
+
+
+def _compute_even_scaled_dims(src_w: int, src_h: int, target_height: int) -> tuple[int, int]:
+    """Compute even integer output dimensions preserving aspect ratio up to ``target_height``."""
+    scaled_h = min(int(src_h), int(target_height))
+    scaled_h = max(2, scaled_h - (scaled_h % 2))
+    scaled_w = int(round((float(src_w) * float(scaled_h) / float(src_h)) / 2.0) * 2)
+    return max(2, scaled_w), scaled_h
 
 
 def generate_proxy_video(
@@ -25,19 +35,14 @@ def generate_proxy_video(
     video_bitrate: str = "1200k",
     audio_bitrate: str = "96k",
     overwrite: bool = False,
+    source_width: int | None = None,
+    source_height: int | None = None,
+    source_rotation: int = 0,
 ) -> Path:
     """Generate a lightweight web-friendly 720p proxy video with faststart.
 
-    Args:
-        source_path: Path to the source high-resolution master video.
-        output_path: Target destination path for the proxy MP4.
-        target_height: Vertical resolution of proxy (default 720p).
-        video_bitrate: Maximum video bitrate (default 1200k).
-        audio_bitrate: Audio bitrate (default 96k).
-        overwrite: If False and output_path exists and is non-empty, skips render.
-
-    Returns:
-        Resolved Path to the completed proxy file.
+    Uses zero-copy ``d3d11va -> scale_d3d11(nv12) -> h264_amf`` when AMD D3D11/AMF
+    is available so 4K/1080p decoding, downscaling, and encoding stay on the iGPU.
     """
     src = Path(source_path).resolve()
     dst = Path(output_path).resolve()
@@ -65,9 +70,39 @@ def generate_proxy_video(
         maxrate = f"{int(kbps * 1.35)}k"
         bufsize = f"{int(kbps * 2.5)}k"
 
-    def _build_proxy_cmd(video_args: list[str]) -> list[str]:
+    thread_cap = get_ffmpeg_thread_cap()
+
+    hw_enc = "libx264"
+    try:
+        hw_enc = detect_hw_encoder()
+    except Exception:
+        hw_enc = "libx264"
+
+    hw_dec: str | None = None
+    try:
+        hw_dec = detect_hw_decoder()
+    except Exception:
+        hw_dec = None
+
+    src_w, src_h, rot = source_width, source_height, int(source_rotation or 0)
+    if (not src_w or not src_h) and hw_enc == "h264_amf" and hw_dec == "d3d11va":
+        try:
+            probed = probe_media(src)
+            src_w = probed.width
+            src_h = probed.height
+            rot = int(probed.rotation or 0)
+        except Exception:
+            pass
+
+    def _build_proxy_cmd(video_args: list[str], *, use_hw_decode: bool = True) -> list[str]:
+        hw_dec_args = get_hw_decoder_args(enabled=use_hw_decode)
         return [
             "-y",
+            "-threads",
+            str(thread_cap),
+            "-filter_threads",
+            str(thread_cap),
+            *hw_dec_args,
             "-i",
             str(src),
             "-vf",
@@ -90,15 +125,10 @@ def generate_proxy_video(
             str(part_dst),
         ]
 
-    hw_enc = "libx264"
-    try:
-        hw_enc = detect_hw_encoder()
-    except Exception:
-        hw_enc = "libx264"
-
     if hw_enc == "h264_amf":
         hw_video_args = [
-            "-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "26", "-qp_p", "26",
+            "-c:v", "h264_amf", "-usage", "transcoding", "-quality", "speed",
+            "-rc", "cqp", "-qp_i", "26", "-qp_p", "26",
             "-maxrate", maxrate, "-bufsize", bufsize,
         ]
     elif hw_enc == "h264_nvenc":
@@ -115,20 +145,76 @@ def generate_proxy_video(
         hw_video_args = []
 
     cpu_video_args = [
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
-        "-maxrate", maxrate, "-bufsize", bufsize, "-threads", "0",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+        "-maxrate", maxrate, "-bufsize", bufsize, "-threads", str(thread_cap),
     ]
 
-    _logger.info("Generating proxy video: %s -> %s (encoder=%s)", src.name, dst.name, hw_enc)
+    _logger.info(
+        "Generating proxy video: %s -> %s (encoder=%s, hw_dec=%s)",
+        src.name,
+        dst.name,
+        hw_enc,
+        hw_dec or "cpu",
+    )
     try:
-        if hw_video_args:
+        zero_copy_done = False
+        if (
+            hw_enc == "h264_amf"
+            and hw_dec == "d3d11va"
+            and src_w
+            and src_h
+            and src_w > 0
+            and src_h > 0
+            and rot == 0
+        ):
+            scaled_w, scaled_h = _compute_even_scaled_dims(src_w, src_h, target_height)
+            zero_copy_cmd = [
+                "-y",
+                "-threads",
+                str(thread_cap),
+                "-hwaccel",
+                "d3d11va",
+                "-hwaccel_output_format",
+                "d3d11",
+                "-i",
+                str(src),
+                "-vf",
+                f"scale_d3d11=width={scaled_w}:height={scaled_h}:format=nv12",
+                *hw_video_args,
+                "-g",
+                "60",
+                "-c:a",
+                "aac",
+                "-b:a",
+                audio_bitrate,
+                "-ac",
+                "2",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                str(part_dst),
+            ]
             try:
-                run_ffmpeg(_build_proxy_cmd(hw_video_args))
-            except Exception as exc:
-                _logger.warning("Hardware proxy encode (%s) failed, falling back to libx264: %s", hw_enc, exc)
-                run_ffmpeg(_build_proxy_cmd(cpu_video_args))
-        else:
-            run_ffmpeg(_build_proxy_cmd(cpu_video_args))
+                run_ffmpeg(zero_copy_cmd)
+                zero_copy_done = True
+                _logger.debug("Proxy generated via zero-copy D3D11->scale_d3d11->AMF GPU pipeline")
+            except Exception as zc_exc:
+                _logger.warning("Zero-copy D3D11 proxy failed (%s); falling back to hybrid GPU encode", zc_exc)
+                if part_dst.exists():
+                    part_dst.unlink(missing_ok=True)
+
+        if not zero_copy_done:
+            if hw_video_args:
+                try:
+                    run_ffmpeg(_build_proxy_cmd(hw_video_args, use_hw_decode=True))
+                except Exception as exc:
+                    _logger.warning("Hardware proxy encode (%s) failed, falling back to libx264: %s", hw_enc, exc)
+                    if part_dst.exists():
+                        part_dst.unlink(missing_ok=True)
+                    run_ffmpeg(_build_proxy_cmd(cpu_video_args, use_hw_decode=False))
+            else:
+                run_ffmpeg(_build_proxy_cmd(cpu_video_args, use_hw_decode=False))
         if not part_dst.is_file() or part_dst.stat().st_size == 0:
             raise RuntimeError(f"FFmpeg produced an empty proxy file: {part_dst}")
         os.replace(part_dst, dst)

@@ -18,6 +18,7 @@ unit-tested with lightweight stand-ins (no model download, no inference).
 
 from __future__ import annotations
 
+import gc
 import os
 import re
 import shutil
@@ -31,6 +32,7 @@ from typing import Any, Protocol, TypeVar
 from viralcut.core.config import Settings
 from viralcut.core.exceptions import TranscriptionError
 from viralcut.core.logging import get_logger
+from viralcut.core.resources import configure_compute_env, get_cpu_thread_budget, low_priority_worker_context
 from viralcut.core.schemas import Transcript, TranscriptSegment, TranscriptWord
 from viralcut.ingest.downloader import activate_os_trust_store
 
@@ -104,6 +106,8 @@ class WhisperConfig:
     ca_bundle: Path | None = None
     #: Number of extra attempts for transient network failures while loading.
     download_retries: int = 3
+    #: Cap CPU threads used by CTranslate2/faster-whisper (None => auto safe budget).
+    cpu_threads: int | None = None
 
     @property
     def model_source(self) -> str:
@@ -124,9 +128,11 @@ class WhisperConfig:
             compute_type=compute_type,
             language=normalised_language,
             model_dir=settings.resolved_whisper_model_dir(),
+            beam_size=2 if device == "cpu" else 5,
             model_id=settings.whisper_model_id,
             local_files_only=settings.whisper_local_files_only,
             ca_bundle=settings.ytdlp_ca_bundle,
+            cpu_threads=get_cpu_thread_budget(getattr(settings, "cpu_threads", 0) or None),
         )
 
 
@@ -388,6 +394,10 @@ def load_whisper_model(config: WhisperConfig) -> Any:
         "compute_type": config.compute_type,
         "local_files_only": local_files_only,
     }
+    if config.device == "cpu":
+        budget = configure_compute_env(config.cpu_threads)
+        kwargs["cpu_threads"] = budget
+        kwargs["num_workers"] = 1
     if model_dir is not None:
         model_dir.mkdir(parents=True, exist_ok=True)
         kwargs["download_root"] = str(model_dir)
@@ -651,21 +661,27 @@ def transcribe_audio(
 
     factory = model_factory or _default_model_factory
 
+    model = None
     try:
-        model = factory(config)
-        segments, info = model.transcribe(
-            str(target),
-            language=config.language,
-            vad_filter=config.vad_filter,
-            word_timestamps=config.word_timestamps,
-            beam_size=config.beam_size,
-            condition_on_previous_text=config.condition_on_previous_text,
-        )
-        segment_list = list(segments)
+        with low_priority_worker_context(low_priority=True):
+            model = factory(config)
+            segments, info = model.transcribe(
+                str(target),
+                language=config.language,
+                vad_filter=config.vad_filter,
+                word_timestamps=config.word_timestamps,
+                beam_size=config.beam_size,
+                condition_on_previous_text=config.condition_on_previous_text,
+            )
+            segment_list = list(segments)
     except TranscriptionError:
         raise
     except Exception as exc:  # pragma: no cover - inference failures
         raise TranscriptionError(f"Transcription failed for '{target}': {exc}") from exc
+    finally:
+        # Release model weights eagerly so Vision/FFmpeg stages have headroom on 8 GB RAM.
+        del model
+        gc.collect()
 
     detected_language = getattr(info, "language", None) or config.language or "unknown"
     model_version = f"faster-whisper:{config.model}"

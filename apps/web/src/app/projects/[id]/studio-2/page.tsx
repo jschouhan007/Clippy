@@ -1,0 +1,1214 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import { useParams } from "next/navigation";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Mic,
+  Sparkles,
+  Film,
+  Volume2,
+  Loader2,
+  Play,
+  Plus,
+  Trash2,
+  Download,
+  Zap,
+  CheckCircle2,
+  AlertCircle,
+  Save,
+  SlidersHorizontal,
+  Square,
+  Wand2,
+} from "lucide-react";
+import { api } from "@/lib/api";
+import { useProgressEta } from "@/lib/eta";
+import { CAPTION_STYLE_OPTIONS, getCaptionStyleMeta } from "@/lib/styles";
+import {
+  CaptionAnimStyle,
+  ExportFpsMode,
+  ExportQualityLevel,
+  ExportResolutionProfile,
+  ExportVideoCodec,
+  MusicTrack,
+  NarrationBeat,
+  NarrationPlan,
+  NarrationStyle,
+  NarratorVoiceId,
+  NarratorVoiceSpec,
+  OriginalAudioMode,
+  Project,
+  RenderJob,
+  TransitionPack,
+} from "@/types";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { useStudio } from "@/components/providers/StudioProvider";
+
+const PLATFORMS = [
+  { id: "tiktok", label: "TikTok · 9:16" },
+  { id: "youtube_shorts", label: "YouTube Shorts · 9:16" },
+  { id: "instagram_reels", label: "IG Reels · 9:16" },
+  { id: "instagram_post", label: "Instagram · 1:1" },
+  { id: "youtube", label: "YouTube Wide · 16:9" },
+];
+
+const NARRATION_STYLES: { id: NarrationStyle; label: string; desc: string }[] = [
+  { id: "viral_storyteller", label: "Viral Storyteller", desc: "High-retention hook + twist pacing" },
+  { id: "dramatic_doc", label: "Dramatic Documentary", desc: "Suspenseful cinematic storytelling" },
+  { id: "fast_recap", label: "Fast Viral Recap", desc: "Rapid punchy summary & reactions" },
+  { id: "hot_take", label: "Contrarian Hot Take", desc: "Bold opinion commentary & challenge" },
+];
+
+const TRANSITION_PACKS: { id: TransitionPack; label: string }[] = [
+  { id: "viral_max", label: "Viral Max (Whip Pan + Zoom Punch + Flash)" },
+  { id: "chaotic_memes", label: "High-Energy Meme (Glitch + Spin + Pixel + Flash)" },
+  { id: "story_cinematic", label: "Cinematic Story (Dissolve + Zoom + Dip Black)" },
+  { id: "clean_recap", label: "Clean Fast Cuts (Minimal Transitions)" },
+];
+
+const CAPTION_ANIMS: { id: CaptionAnimStyle; label: string }[] = [
+  { id: "bounce", label: "Jumpy Bounce Pop" },
+  { id: "pop", label: "Snap Scale Pop" },
+  { id: "wiggle", label: "TikTok Wiggle" },
+  { id: "glitch_reveal", label: "Glitch Reveal" },
+  { id: "pulse", label: "Rhythmic Pulse" },
+];
+
+const BEAT_VFX_OPTIONS: { id: NarrationBeat["visual_effect"]; label: string }[] = [
+  { id: "punch_in", label: "Punch-In Zoom" },
+  { id: "zoom_in", label: "Smooth Zoom-In" },
+  { id: "flash_pop", label: "Flash Pop" },
+  { id: "slow_zoom", label: "Ken Burns Zoom" },
+  { id: "shake", label: "Energy Shake" },
+  { id: "none", label: "Clean Static" },
+];
+
+const BEAT_TX_OPTIONS: { id: NarrationBeat["transition_in"]; label: string }[] = [
+  { id: "whip_pan", label: "Whip Pan" },
+  { id: "zoom_punch", label: "Zoom Punch" },
+  { id: "flash_tx", label: "White Flash" },
+  { id: "glitch_tx", label: "Glitch RGB" },
+  { id: "slide_left", label: "Slide Left" },
+  { id: "slide_right", label: "Slide Right" },
+  { id: "cross_dissolve", label: "Dissolve" },
+  { id: "spin", label: "Radial Spin" },
+  { id: "cut", label: "Hard Cut" },
+];
+
+function fmtTime(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+export default function ProjectStudio2Page() {
+  const params = useParams();
+  const projectId = params.id as string;
+  const { toast } = useStudio();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const paceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [project, setProject] = useState<Project | null>(null);
+  const [voices, setVoices] = useState<NarratorVoiceSpec[]>([]);
+  const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Script & Voice Controls
+  const [plan, setPlan] = useState<NarrationPlan | null>(null);
+  const [narrationStyle, setNarrationStyle] = useState<NarrationStyle>("viral_storyteller");
+  const [targetDuration, setTargetDuration] = useState<number>(45);
+  const [voiceId, setVoiceId] = useState<NarratorVoiceId>("male_deep");
+  const [voiceSpeed, setVoiceSpeed] = useState<number>(1.06);
+  const [originalAudioMode, setOriginalAudioMode] = useState<OriginalAudioMode>("duck_low");
+
+  // Trending Edits, VFX & Jumpy Caption Settings
+  const [platform, setPlatform] = useState<string>("tiktok");
+  const [captionStyle, setCaptionStyle] = useState<string>("tiktok_pop");
+  const [captionAnimation, setCaptionAnimation] = useState<CaptionAnimStyle>("bounce");
+  const [captionFontSize, setCaptionFontSize] = useState<number | null>(58);
+  const [transitionPack, setTransitionPack] = useState<TransitionPack>("viral_max");
+  const [rapidVisualCuts, setRapidVisualCuts] = useState<boolean>(true);
+  const [motionVfx, setMotionVfx] = useState<boolean>(true);
+  const [transitionSfx, setTransitionSfx] = useState<boolean>(true);
+  const [burnHookHeadline, setBurnHookHeadline] = useState<boolean>(true);
+  const [progressBar, setProgressBar] = useState<boolean>(true);
+  const [musicTrack, setMusicTrack] = useState<string>("hype_beat");
+
+  const [qualityLevel, setQualityLevel] = useState<ExportQualityLevel>("high");
+  const [resolutionProfile, setResolutionProfile] = useState<ExportResolutionProfile>("auto_source");
+  const [fpsMode, setFpsMode] = useState<ExportFpsMode>("source");
+  const [videoCodec, setVideoCodec] = useState<ExportVideoCodec>("h264");
+
+  // Job & Async States
+  const [generatingScript, setGeneratingScript] = useState(false);
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [rendering, setRendering] = useState(false);
+  const [cancellingJob, setCancellingJob] = useState(false);
+  const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
+  const [autoAuditionPace, setAutoAuditionPace] = useState<boolean>(true);
+  const [latestJob, setLatestJob] = useState<RenderJob | null>(null);
+
+  const isJobActive = latestJob?.status === "pending" || latestJob?.status === "running";
+  const jobEta = useProgressEta(
+    latestJob?.id,
+    Boolean(isJobActive),
+    latestJob?.progress,
+    latestJob?.created_at
+  );
+
+  useEffect(() => {
+    Promise.all([
+      api.getProject(projectId),
+      api.getStudio2Voices().catch(() => []),
+      api.getStudio2Plan(projectId).catch(() => ({ available: false, plan: null })),
+      api.getAudioLibrary().catch(() => ({ tracks: [] })),
+      api.getLatestJob(projectId).catch(() => null),
+    ])
+      .then(([proj, vList, pRes, audioRes, job]) => {
+        setProject(proj);
+        setVoices(vList);
+        if (pRes.available && pRes.plan) {
+          setPlan(pRes.plan);
+          setVoiceId(pRes.plan.voice_id);
+          setNarrationStyle(pRes.plan.style);
+          setTargetDuration(pRes.plan.target_duration_sec);
+        }
+        if (audioRes?.tracks) setTracks(audioRes.tracks);
+        if (job && job.manifest?.kind === "studio2_narrated") {
+          setLatestJob(job);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!latestJob || !isJobActive) return;
+    const t = setInterval(async () => {
+      try {
+        const updated = await api.getJobStatus(latestJob.id);
+        setLatestJob(updated);
+        if (updated.status === "done") {
+          toast.success("Creator Studio 2 Narrated Reel is ready!");
+        } else if (updated.status === "failed") {
+          toast.error(updated.error || "Studio 2 render failed");
+        } else if (updated.status === "cancelled") {
+          toast.info("Studio 2 render cancelled");
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [latestJob?.id, isJobActive]);
+
+  useEffect(() => {
+    return () => {
+      if (paceTimerRef.current) clearTimeout(paceTimerRef.current);
+      if (previewAbortRef.current) previewAbortRef.current.abort();
+      if (previewAudioRef.current) previewAudioRef.current.pause();
+    };
+  }, []);
+
+  const playTtsSample = async (
+    vId: NarratorVoiceId,
+    customText?: string,
+    speedOverride?: number
+  ) => {
+    if (previewAbortRef.current) {
+      previewAbortRef.current.abort();
+      previewAbortRef.current = null;
+    }
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current = null;
+    }
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setPreviewingVoice(vId);
+    try {
+      const sampleText = customText || plan?.beats?.[0]?.narration_text;
+      const spd = speedOverride ?? voiceSpeed;
+      const url = await api.previewStudio2Voice(vId, sampleText, spd, controller.signal);
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      const audio = new Audio(url);
+      previewAudioRef.current = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (previewAudioRef.current === audio) previewAudioRef.current = null;
+      };
+      await audio.play();
+    } catch (err) {
+      if ((err as Error)?.name !== "AbortError") {
+        toast.error(err instanceof Error ? err.message : "Failed to synthesize preview");
+      }
+    } finally {
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
+        setPreviewingVoice(null);
+      }
+    }
+  };
+
+  const handlePaceChange = (nextPace: number, immediateAudition = false) => {
+    const clamped = Math.round(Math.max(0.75, Math.min(1.45, nextPace)) * 100) / 100;
+    setVoiceSpeed(clamped);
+    if (!autoAuditionPace) return;
+    if (paceTimerRef.current) clearTimeout(paceTimerRef.current);
+    if (immediateAudition) {
+      playTtsSample(voiceId, undefined, clamped);
+    } else {
+      paceTimerRef.current = setTimeout(() => {
+        playTtsSample(voiceId, undefined, clamped);
+      }, 420);
+    }
+  };
+
+  const handleGenerateScript = async () => {
+    setGeneratingScript(true);
+    try {
+      const generated = await api.generateStudio2Script(projectId, {
+        style: narrationStyle,
+        voice_id: voiceId,
+        target_duration_sec: targetDuration,
+        voice_speed: voiceSpeed,
+      });
+      setPlan(generated);
+      toast.success(
+        `Generated ${generated.beats.length}-beat full-video script (~${targetDuration}s target) from spoken dialogues!`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to generate narration script");
+    } finally {
+      setGeneratingScript(false);
+    }
+  };
+
+  const handleSavePlan = async () => {
+    if (!plan) return;
+    setSavingPlan(true);
+    try {
+      const saved = await api.saveStudio2Plan(projectId, { ...plan, voice_id: voiceId, style: narrationStyle });
+      setPlan(saved);
+      toast.success("Saved Studio 2 narration script & beats!");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save plan");
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
+  const handleRenderStudio2 = async () => {
+    if (!plan || plan.beats.length === 0) {
+      toast.error("Generate a narration script first before rendering!");
+      return;
+    }
+    setRendering(true);
+    try {
+      const syncedPlan: NarrationPlan = { ...plan, voice_id: voiceId, style: narrationStyle };
+      const job = await api.startStudio2Render(projectId, {
+        plan: syncedPlan,
+        voice_id: voiceId,
+        voice_speed: voiceSpeed,
+        original_audio_mode: originalAudioMode,
+        platform,
+        caption_style: captionStyle,
+        caption_animation: captionAnimation,
+        caption_font_size: captionFontSize,
+        transition_pack: transitionPack,
+        rapid_visual_cuts: rapidVisualCuts,
+        motion_vfx: motionVfx,
+        transition_sfx: transitionSfx,
+        burn_hook_headline: burnHookHeadline,
+        progress_bar: progressBar,
+        music_track: musicTrack || null,
+        quality_level: qualityLevel,
+        resolution_profile: resolutionProfile,
+        fps_mode: fpsMode,
+        video_codec: videoCodec,
+      });
+      setLatestJob(job);
+      toast.info("Creator Studio 2 rendering TTS narration, visual cuts, VFX & jumpy captions!");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to start Studio 2 render");
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const handleCancelStudio2Job = async () => {
+    if (!latestJob || cancellingJob) return;
+    setCancellingJob(true);
+    try {
+      const cancelled = await api.cancelJob(latestJob.id);
+      setLatestJob(cancelled);
+      toast.info("Studio 2 render cancelled");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not cancel Studio 2 render");
+    } finally {
+      setCancellingJob(false);
+    }
+  };
+
+  const updateBeat = (beatId: string, patch: Partial<NarrationBeat>) => {
+    if (!plan) return;
+    setPlan({
+      ...plan,
+      beats: plan.beats.map((b) => (b.id === beatId ? { ...b, ...patch } : b)),
+    });
+  };
+
+  const addCustomBeat = () => {
+    if (!plan || !project) return;
+    const dur = project.duration || 30;
+    const s = Math.max(0, Math.min(dur - 4, (plan.beats[plan.beats.length - 1]?.source_end || 0)));
+    const e = Math.min(dur, s + 6);
+    const nextOrder = plan.beats.length;
+    setPlan({
+      ...plan,
+      beats: [
+        ...plan.beats,
+        {
+          id: `beat_${Date.now().toString().slice(-5)}`,
+          order: nextOrder,
+          role: "escalation",
+          narration_text: "Watch what happens next right in this moment!",
+          source_start: Math.round(s * 10) / 10,
+          source_end: Math.round(e * 10) / 10,
+          dialogue_context: "Custom visual beat",
+          visual_effect: "zoom_in",
+          transition_in: "whip_pan",
+        },
+      ],
+    });
+  };
+
+  const deleteBeat = (beatId: string) => {
+    if (!plan || plan.beats.length <= 1) {
+      toast.error("At least 1 narration beat is required.");
+      return;
+    }
+    setPlan({
+      ...plan,
+      beats: plan.beats.filter((b) => b.id !== beatId).map((b, i) => ({ ...b, order: i })),
+    });
+  };
+
+  const seekSourceVideo = (t: number) => {
+    if (videoRef.current) {
+      videoRef.current.currentTime = t;
+      videoRef.current.play().catch(() => {});
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center">
+        <Loader2 className="w-6 h-6 animate-spin text-cf-accent mx-auto mb-2" />
+        <p className="text-xs text-cf-muted">Loading Creator Studio No. 2...</p>
+      </div>
+    );
+  }
+
+  if (!project) {
+    return (
+      <div className="max-w-xl mx-auto py-16 text-center space-y-3">
+        <h2 className="text-lg font-bold text-cf-text">Project Not Found</h2>
+        <Link href="/studio-2">
+          <Button>Back to Creator Studio 2</Button>
+        </Link>
+      </div>
+    );
+  }
+
+  const captionMeta = getCaptionStyleMeta(captionStyle);
+
+  return (
+    <div className="space-y-6">
+      {/* Studio 2 Top Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-cf-border">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cf-dim">
+            <Link
+              href="/studio-2"
+              className="hover:text-cf-accent inline-flex items-center gap-1 font-sans font-medium text-cf-muted"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Studio 2
+            </Link>
+            <span>/</span>
+            <span className="text-cf-accent font-semibold">AI Narrator Reels</span>
+            <span>·</span>
+            <span>{project.name}</span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-cf-text flex items-center gap-2">
+            <Mic className="w-5 h-5 text-cf-accent shrink-0" />
+            Creator Studio No. 2 — AI Narrated High-Retention Edits
+          </h1>
+        </div>
+
+        <Link
+          href={`/projects/${projectId}`}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cf-panel border border-cf-border text-xs font-medium text-cf-text hover:border-cf-accent/45 transition-colors shrink-0"
+        >
+          Switch to Creator Studio 1 (Clipper)
+        </Link>
+      </div>
+
+      {/* Main 2-Column Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN (7 cols): Source Preview, Script Generator & Beat Timeline + Rendered Reel */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* Source Preview Player */}
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs text-cf-muted">
+              <span className="font-semibold text-cf-text">Source Video Reference</span>
+              <span className="font-mono">{fmtTime(project.duration || 0)}</span>
+            </div>
+            <div className="bg-black rounded-lg overflow-hidden border border-cf-border aspect-video max-h-[300px] flex items-center justify-center">
+              <video
+                ref={videoRef}
+                src={api.getProxyUrl(project.id)}
+                controls
+                playsInline
+                className="w-full h-full object-contain"
+              />
+            </div>
+          </Card>
+
+          {/* Active Render Job / Completed Output Card */}
+          {latestJob && (
+            <Card className="p-4 sm:p-5 space-y-3 border-cf-accent/35 bg-cf-moss/50">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-cf-text min-w-0">
+                  {isJobActive ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-cf-accent shrink-0" />
+                  ) : latestJob.status === "failed" ? (
+                    <AlertCircle className="w-4 h-4 text-cf-error shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-cf-accent shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {latestJob.stage_message || `Status: ${latestJob.status}`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 text-xs font-mono">
+                  {isJobActive && jobEta.etaText && (
+                    <span className="px-2 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-text">
+                      {jobEta.etaText}
+                    </span>
+                  )}
+                  <span className="text-cf-accent font-semibold">
+                    {Math.round((latestJob.progress || 0) * 100)}%
+                  </span>
+                  {isJobActive && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={handleCancelStudio2Job}
+                      disabled={cancellingJob}
+                    >
+                      {cancellingJob ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Square className="w-3 h-3 fill-current" />
+                      )}
+                      Cancel Render
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {isJobActive && <Progress value={Math.round((latestJob.progress || 0) * 100)} max={100} />}
+
+              {latestJob.status === "done" && (latestJob.output_paths?.length || 0) > 0 && (
+                <div className="pt-2 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-cf-accent">
+                      Studio 2 Narrated Reel Ready
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={api.getDownloadUrl(latestJob.id, 0)}
+                        download={`studio2_narrated_${latestJob.id.slice(0, 6)}.mp4`}
+                      >
+                        <Button size="sm">
+                          <Download className="w-3.5 h-3.5" />
+                          Download MP4
+                        </Button>
+                      </a>
+                    </div>
+                  </div>
+                  <div className="bg-black rounded-xl overflow-hidden border border-cf-border max-w-sm mx-auto aspect-[9/16]">
+                    <video
+                      src={api.getDownloadUrl(latestJob.id, 0)}
+                      controls
+                      playsInline
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* Narration Script Generator + Editable Beats */}
+          <Card className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cf-border">
+              <div>
+                <h2 className="text-base font-bold text-cf-text flex items-center gap-2">
+                  <Wand2 className="w-4 h-4 text-cf-accent" />
+                  AI Narration Script &amp; Visual Cut Beats
+                </h2>
+                <p className="text-xs text-cf-muted mt-0.5">
+                  Understands spoken dialogues across the whole video ({fmtTime(project.duration || 0)}) and writes a length-matched narration script.
+                  {plan && (
+                    <span className="ml-2 font-mono text-cf-accent">
+                      · {plan.beats.length} beats ·{" "}
+                      {plan.beats.reduce(
+                        (acc, b) => acc + b.narration_text.trim().split(/\s+/).filter(Boolean).length,
+                        0
+                      )}{" "}
+                      words (Est.{" "}
+                      {fmtTime(
+                        Math.max(
+                          1,
+                          Math.round(
+                            plan.beats.reduce(
+                              (acc, b) => acc + b.narration_text.trim().split(/\s+/).filter(Boolean).length,
+                              0
+                            ) /
+                              (2.45 * voiceSpeed)
+                          )
+                        )
+                      )}{" "}
+                      spoken @ {voiceSpeed.toFixed(2)}x)
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {plan && (
+                  <Button size="sm" variant="secondary" onClick={handleSavePlan} disabled={savingPlan}>
+                    {savingPlan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    Save Edits
+                  </Button>
+                )}
+                <Button size="sm" onClick={handleGenerateScript} disabled={generatingScript}>
+                  {generatingScript ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  {plan ? "Regenerate Script" : "Analyze Dialogues & Write Script"}
+                </Button>
+              </div>
+            </div>
+
+            {!plan ? (
+              <div className="py-10 text-center space-y-3 border border-dashed border-cf-border rounded-xl bg-cf-deep/50 px-4">
+                <Mic className="w-8 h-8 text-cf-accent mx-auto" />
+                <div className="text-sm font-semibold text-cf-text">
+                  No narration script generated yet
+                </div>
+                <p className="text-xs text-cf-muted max-w-md mx-auto">
+                  Pick your storytelling style and narrator voice on the right, then click{" "}
+                  <strong>&ldquo;Analyze Dialogues &amp; Write Script&rdquo;</strong> to build a captivating narrated reel.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Hook Headline Editor */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-cf-deep border border-cf-border">
+                  <div>
+                    <label className="cf-label">Top Screen Hook Headline</label>
+                    <input
+                      type="text"
+                      value={plan.hook_headline}
+                      onChange={(e) => setPlan({ ...plan, hook_headline: e.target.value })}
+                      placeholder="BOLD OPENING HOOK"
+                      className="cf-input text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="cf-label">Reel Title</label>
+                    <input
+                      type="text"
+                      value={plan.title}
+                      onChange={(e) => setPlan({ ...plan, title: e.target.value })}
+                      className="cf-input text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Beats List */}
+                <div className="space-y-3">
+                  {plan.beats.map((beat, idx) => (
+                    <div
+                      key={beat.id}
+                      className="p-3.5 rounded-xl bg-cf-deep border border-cf-border space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="cf-badge-mono bg-cf-moss border-cf-accent/35 text-cf-accent uppercase text-[10px]">
+                            Beat {idx + 1} · {beat.role}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => seekSourceVideo(beat.source_start)}
+                            className="inline-flex items-center gap-1 text-[11px] font-mono text-cf-muted hover:text-cf-accent transition-colors"
+                            title="Jump to source clip moment"
+                          >
+                            <Play className="w-3 h-3" />
+                            {fmtTime(beat.source_start)} → {fmtTime(beat.source_end)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => playTtsSample(voiceId, beat.narration_text, voiceSpeed)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cf-panel border border-cf-border text-[10px] font-medium text-cf-accent hover:border-cf-accent transition-colors"
+                            title="Listen to this beat spoken aloud at the current voice & pace"
+                          >
+                            <Volume2 className="w-3 h-3" />
+                            Listen
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => deleteBeat(beat.id)}
+                          className="p-1 text-cf-dim hover:text-cf-error transition-colors"
+                          title="Remove beat"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {beat.dialogue_context && (
+                        <p className="text-[11px] text-cf-dim italic line-clamp-2">
+                          Spoken dialogue: &ldquo;{beat.dialogue_context}&rdquo;
+                        </p>
+                      )}
+
+                      <div>
+                        <label className="cf-label mb-1">Narrator TTS Script Line</label>
+                        <textarea
+                          rows={2}
+                          value={beat.narration_text}
+                          onChange={(e) => updateBeat(beat.id, { narration_text: e.target.value })}
+                          className="cf-input text-xs leading-relaxed"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                        <div>
+                          <label className="cf-label">Src In (s)</label>
+                          <input
+                            type="number"
+                            step={0.2}
+                            min={0}
+                            value={beat.source_start}
+                            onChange={(e) =>
+                              updateBeat(beat.id, { source_start: Math.max(0, Number(e.target.value) || 0) })
+                            }
+                            className="cf-input text-xs py-1"
+                          />
+                        </div>
+                        <div>
+                          <label className="cf-label">Src Out (s)</label>
+                          <input
+                            type="number"
+                            step={0.2}
+                            min={0.5}
+                            value={beat.source_end}
+                            onChange={(e) =>
+                              updateBeat(beat.id, {
+                                source_end: Math.max(beat.source_start + 1.0, Number(e.target.value) || 1.5),
+                              })
+                            }
+                            className="cf-input text-xs py-1"
+                          />
+                        </div>
+                        <div>
+                          <label className="cf-label">Motion VFX</label>
+                          <select
+                            value={beat.visual_effect}
+                            onChange={(e) =>
+                              updateBeat(beat.id, {
+                                visual_effect: e.target.value as NarrationBeat["visual_effect"],
+                              })
+                            }
+                            className="cf-select text-xs py-1"
+                          >
+                            {BEAT_VFX_OPTIONS.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="cf-label">Transition In</label>
+                          <select
+                            value={beat.transition_in}
+                            onChange={(e) =>
+                              updateBeat(beat.id, {
+                                transition_in: e.target.value as NarrationBeat["transition_in"],
+                              })
+                            }
+                            className="cf-select text-xs py-1"
+                          >
+                            {BEAT_TX_OPTIONS.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <Button size="sm" variant="secondary" onClick={addCustomBeat} className="w-full">
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Narration Beat
+                </Button>
+              </div>
+            )}
+          </Card>
+        </div>
+
+        {/* RIGHT COLUMN (5 cols): 3-Voice TTS, Jumpy Captions, VFX/Transitions & Render */}
+        <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-20">
+          <Card className="p-4 sm:p-5 space-y-5">
+            <div className="flex items-center gap-2 pb-3 border-b border-cf-border">
+              <SlidersHorizontal className="w-4 h-4 text-cf-accent" />
+              <h2 className="text-base font-bold text-cf-text">Studio 2 Voice, VFX &amp; Captions</h2>
+            </div>
+
+            {/* 1. AI Script Style & Exact Clip Length / Duration */}
+            <div className="space-y-3">
+              <div>
+                <label className="cf-label">Narrative Style (Whole Video Story)</label>
+                <select
+                  value={narrationStyle}
+                  onChange={(e) => setNarrationStyle(e.target.value as NarrationStyle)}
+                  className="cf-select text-xs"
+                >
+                  {NARRATION_STYLES.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label} — {s.desc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-cf-text">Clip Target Speech Duration</span>
+                  <span className="font-mono font-semibold text-cf-accent">
+                    {targetDuration}s (~{Math.round(targetDuration * 2.45 * voiceSpeed)} words)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={180}
+                  step={5}
+                  value={targetDuration}
+                  onChange={(e) => setTargetDuration(Number(e.target.value))}
+                  aria-label="Clip Target Speech Duration"
+                  className="w-full accent-cf-accent"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[25, 30, 45, 60, 90, 120].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setTargetDuration(sec)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                        targetDuration === sec
+                          ? "bg-cf-moss text-cf-accent border-cf-accent/50 font-semibold"
+                          : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-cf-dim">
+                  Regenerate script after changing duration to match whole-video coverage &amp; word length.
+                </p>
+              </div>
+            </div>
+
+            {/* 2. 6 Offline Neural TTS Voices (4 Male + 2 Female) */}
+            <div className="space-y-2">
+              <label className="cf-label">AI Narrator Voice (4 Male · 2 Female · Neural Offline)</label>
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {voices.map((v) => {
+                  const active = voiceId === v.id;
+                  return (
+                    <div
+                      key={v.id}
+                      onClick={() => setVoiceId(v.id)}
+                      className={`p-2.5 rounded-lg border cursor-pointer transition-colors flex items-center justify-between gap-2 ${
+                        active
+                          ? "bg-cf-moss border-cf-accent/60"
+                          : "bg-cf-deep border-cf-border hover:border-cf-accent/35"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-cf-text truncate">
+                            {v.name}
+                          </span>
+                          <span className="cf-badge-mono text-[9px] uppercase bg-cf-panel border-cf-border text-cf-accent">
+                            {v.gender}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-cf-dim truncate">{v.tagline}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          playTtsSample(v.id);
+                        }}
+                        disabled={previewingVoice === v.id}
+                        className="px-2 py-1 rounded bg-cf-panel border border-cf-border hover:border-cf-accent text-[11px] font-medium text-cf-accent shrink-0 inline-flex items-center gap-1"
+                        title="Listen to voice sample"
+                      >
+                        {previewingVoice === v.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" />
+                        )}
+                        Test
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2.5 pt-2.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-cf-text">Speech Voice Pace (Live Audition)</span>
+                  <span className="font-mono font-semibold text-cf-accent">{voiceSpeed.toFixed(2)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.45}
+                  step={0.05}
+                  value={voiceSpeed}
+                  onChange={(e) => handlePaceChange(Number(e.target.value), false)}
+                  onPointerUp={() => {
+                    if (autoAuditionPace) playTtsSample(voiceId, undefined, voiceSpeed);
+                  }}
+                  onKeyUp={(e) => {
+                    if (
+                      autoAuditionPace &&
+                      ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)
+                    ) {
+                      playTtsSample(voiceId, undefined, voiceSpeed);
+                    }
+                  }}
+                  aria-label="Speech Voice Pace"
+                  className="w-full accent-cf-accent"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { v: 0.85, lbl: "0.85x Slow" },
+                      { v: 1.0, lbl: "1.0x" },
+                      { v: 1.1, lbl: "1.1x" },
+                      { v: 1.25, lbl: "1.25x Fast" },
+                      { v: 1.4, lbl: "1.4x" },
+                    ].map((p) => (
+                      <button
+                        key={p.v}
+                        type="button"
+                        onClick={() => handlePaceChange(p.v, true)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                          Math.abs(voiceSpeed - p.v) < 0.02
+                            ? "bg-cf-moss text-cf-accent border-cf-accent/50 font-semibold"
+                            : "bg-cf-panel text-cf-muted border-cf-border hover:text-cf-text"
+                        }`}
+                      >
+                        {p.lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => playTtsSample(voiceId, undefined, voiceSpeed)}
+                    disabled={Boolean(previewingVoice)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cf-panel border border-cf-border hover:border-cf-accent text-[10px] font-medium text-cf-accent"
+                  >
+                    <Volume2 className="w-3 h-3" />
+                    Hear Pace
+                  </button>
+                </div>
+                <label className="flex items-center justify-between gap-2 text-[11px] text-cf-muted cursor-pointer">
+                  <span>Auto-speak sample while adjusting pace</span>
+                  <input
+                    type="checkbox"
+                    checked={autoAuditionPace}
+                    onChange={(e) => setAutoAuditionPace(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+
+                <div className="pt-1 border-t border-cf-border/60">
+                  <label className="cf-label">Source Video Audio Mix</label>
+                  <select
+                    value={originalAudioMode}
+                    onChange={(e) => setOriginalAudioMode(e.target.value as OriginalAudioMode)}
+                    className="cf-select text-xs"
+                  >
+                    <option value="duck_low">Ducked (-18dB Ambience)</option>
+                    <option value="duck_medium">Soft Blend (-12dB)</option>
+                    <option value="mute">Muted (Narrator Only)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Jumpy TTS-Synced Captions */}
+            <div className="space-y-2.5 p-3 rounded-lg bg-cf-deep border border-cf-border">
+              <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
+                <span>Jumpy TTS Narration Captions</span>
+                <span>word-by-word</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="cf-label">Caption Look</label>
+                  <select
+                    value={captionStyle}
+                    onChange={(e) => setCaptionStyle(e.target.value)}
+                    className="cf-select text-xs"
+                  >
+                    {CAPTION_STYLE_OPTIONS.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="cf-label">Jump Animation</label>
+                  <select
+                    value={captionAnimation}
+                    onChange={(e) => setCaptionAnimation(e.target.value as CaptionAnimStyle)}
+                    className="cf-select text-xs"
+                  >
+                    {CAPTION_ANIMS.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {captionMeta && (
+                <div className="px-2.5 py-2 rounded bg-black/90 border border-cf-border/70 text-center">
+                  <span
+                    className="text-sm font-extrabold tracking-tight uppercase"
+                    style={{ color: captionMeta.primaryHex }}
+                  >
+                    WAIT FOR{" "}
+                    <span style={{ color: captionMeta.accentHex }}>THIS! 🔥</span>
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-cf-muted mb-1">
+                  <span>Caption Font Size</span>
+                  <span className="font-mono text-cf-text">{captionFontSize || 58}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={34}
+                  max={82}
+                  step={2}
+                  value={captionFontSize || 58}
+                  onChange={(e) => setCaptionFontSize(Number(e.target.value))}
+                  className="w-full accent-cf-accent"
+                />
+              </div>
+            </div>
+
+            {/* 4. Trending Visuals, Transitions & Music */}
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="cf-label">Format / Platform</label>
+                  <select
+                    value={platform}
+                    onChange={(e) => setPlatform(e.target.value)}
+                    className="cf-select text-xs"
+                  >
+                    {PLATFORMS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="cf-label">Transition &amp; VFX Pack</label>
+                  <select
+                    value={transitionPack}
+                    onChange={(e) => setTransitionPack(e.target.value as TransitionPack)}
+                    className="cf-select text-xs"
+                  >
+                    {TRANSITION_PACKS.map((tp) => (
+                      <option key={tp.id} value={tp.id}>
+                        {tp.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="cf-label">Background Music Bed</label>
+                <select
+                  value={musicTrack}
+                  onChange={(e) => setMusicTrack(e.target.value)}
+                  className="cf-select text-xs"
+                >
+                  <option value="">None</option>
+                  {tracks.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.bpm} BPM)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="p-3 rounded-lg bg-cf-deep border border-cf-border space-y-2 text-xs">
+                <label className="flex items-center justify-between gap-2 cursor-pointer text-cf-text">
+                  <span>Rapid 2–3s Pattern-Interrupt Visual Cuts</span>
+                  <input
+                    type="checkbox"
+                    checked={rapidVisualCuts}
+                    onChange={(e) => setRapidVisualCuts(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 cursor-pointer text-cf-text">
+                  <span>Dynamic Zoom / Flash Motion VFX</span>
+                  <input
+                    type="checkbox"
+                    checked={motionVfx}
+                    onChange={(e) => setMotionVfx(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 cursor-pointer text-cf-text">
+                  <span>Transition SFX (Whoosh &amp; Pop Hits)</span>
+                  <input
+                    type="checkbox"
+                    checked={transitionSfx}
+                    onChange={(e) => setTransitionSfx(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 cursor-pointer text-cf-text">
+                  <span>Burn Opening Hook Headline Banner</span>
+                  <input
+                    type="checkbox"
+                    checked={burnHookHeadline}
+                    onChange={(e) => setBurnHookHeadline(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 cursor-pointer text-cf-text">
+                  <span>Animated Retention Progress Bar</span>
+                  <input
+                    type="checkbox"
+                    checked={progressBar}
+                    onChange={(e) => setProgressBar(e.target.checked)}
+                    className="cf-checkbox"
+                  />
+                </label>
+              </div>
+
+              {/* Quality / GPU Codec Controls */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="cf-label">Quality Tier</label>
+                  <select
+                    value={qualityLevel}
+                    onChange={(e) => setQualityLevel(e.target.value as ExportQualityLevel)}
+                    className="cf-select text-xs"
+                  >
+                    <option value="standard">Standard (Fast)</option>
+                    <option value="high">High (Recommended)</option>
+                    <option value="maximum">Maximum Master</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="cf-label">Codec</label>
+                  <select
+                    value={videoCodec}
+                    onChange={(e) => setVideoCodec(e.target.value as ExportVideoCodec)}
+                    className="cf-select text-xs"
+                  >
+                    <option value="h264">H.264 GPU</option>
+                    <option value="h265">H.265 HEVC GPU</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <Button
+              size="lg"
+              onClick={handleRenderStudio2}
+              disabled={!plan || rendering || isJobActive}
+              className="w-full"
+            >
+              {rendering || isJobActive ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Zap className="w-4 h-4" />
+              )}
+              {isJobActive
+                ? `Rendering (${Math.round((latestJob?.progress || 0) * 100)}%)...`
+                : "Render AI Narrated Trending Reel"}
+            </Button>
+
+            {isJobActive && (
+              <Button
+                size="md"
+                variant="danger"
+                onClick={handleCancelStudio2Job}
+                disabled={cancellingJob}
+                className="w-full"
+              >
+                {cancellingJob ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                )}
+                Cancel Active Render
+              </Button>
+            )}
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

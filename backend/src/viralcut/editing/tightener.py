@@ -68,19 +68,26 @@ def plan_tightened_cuts(
     clip_start: float,
     clip_end: float,
     *,
-    max_silence_gap: float = 0.55,
+    max_silence_gap: float = 2.25,
+    post_dialogue_hold: float | None = None,
+    pre_dialogue_lead: float = 0.15,
     cut_fillers: bool = True,
     guard_band: float = 0.12,
     min_keep_duration: float = 0.25,
 ) -> list[tuple[float, float]]:
-    """Calculate keep ranges relative to clip_start, removing dead air and filler words.
+    """Calculate keep ranges relative to clip_start, trimming excess dead air cleanly.
 
     Args:
         words: Spoken words with absolute timestamps.
         clip_start: Beginning of clip in source timeline (seconds).
         clip_end: End of clip in source timeline (seconds).
-        max_silence_gap: Silence threshold in seconds; gaps larger than this are trimmed.
-        cut_fillers: Whether to cut standalone filler words (um, uh, etc.).
+        max_silence_gap: Silence threshold in seconds; gaps larger than this trigger trimming.
+            When ``>= 2.0`` (default), dialogue continues naturally for 2.0s before excess
+            silence is cut.
+        post_dialogue_hold: Explicit seconds to hold after dialogue ends before trimming.
+        pre_dialogue_lead: Seconds of pre-speech lead-in preserved before the next line.
+        cut_fillers: Whether to cut standalone hesitation filler words (um, uh, etc.).
+            Conversational multi-word phrases stay untouched to avoid choppy sentences.
         guard_band: Seconds preserved around start/end of the clip.
         min_keep_duration: Smallest keep chunk kept (avoids micro-stutter).
 
@@ -93,39 +100,56 @@ def plan_tightened_cuts(
         return [(0.0, total_dur)]
 
     drops: list[tuple[float, float]] = []
+    dropped_filler_idxs: set[int] = set()
 
-    # 1. Identify filler words
+    # 1. Identify standalone hesitation filler words (skip conversational phrases
+    # in FILLER_SEQS so rapid multi-word cuts don't make sentences feel choppy).
     if cut_fillers:
         tokens = [_clean_token(w.text) for w in sub]
         for i, w in enumerate(sub):
-            start = float(w.start)
-            end = float(w.end)
             if tokens[i] in FILLER_WORDS:
-                drops.append((start, end))
-            elif i + 1 < len(sub) and (tokens[i], tokens[i + 1]) in FILLER_SEQS:
-                next_end = float(sub[i + 1].end)
-                drops.append((start, next_end))
+                drops.append((float(w.start), float(w.end)))
+                dropped_filler_idxs.add(i)
 
-    # 2. Identify long silences between consecutive words
-    for a, b in zip(sub, sub[1:]):
+    # 2. Identify long dead silences between consecutive real dialogue words.
+    # Let dialogue settle naturally for post_dialogue_hold (default 2.0s) after
+    # speech finishes before trimming remaining dead air.
+    if post_dialogue_hold is not None:
+        effective_hold = max(0.0, post_dialogue_hold)
+        effective_lead = max(0.02, pre_dialogue_lead)
+    elif max_silence_gap >= 2.0:
+        effective_hold = 2.0
+        effective_lead = max(0.02, pre_dialogue_lead)
+    else:
+        effective_lead = min(max(0.02, pre_dialogue_lead), max(0.05, max_silence_gap * 0.2))
+        effective_hold = max(0.05, max_silence_gap - effective_lead - 0.10)
+
+    dialogue_words = [w for i, w in enumerate(sub) if i not in dropped_filler_idxs]
+    min_required_gap = max(max_silence_gap, effective_hold + effective_lead + 0.08)
+    for a, b in zip(dialogue_words, dialogue_words[1:]):
         a_end = float(a.end)
         b_start = float(b.start)
         gap = b_start - a_end
-        if gap > max_silence_gap:
-            # Preserve a tiny margin (0.05s) on each side for natural breathing
-            drop_start = a_end + 0.05
-            drop_end = b_start - 0.05
+        if gap > min_required_gap:
+            drop_start = a_end + effective_hold
+            drop_end = b_start - effective_lead
             if drop_end > drop_start + 0.08:
                 drops.append((drop_start, drop_end))
 
-    # Clamp drops within safe guard band of clip
+    # Clamp drops within safe guard band of clip and coalesce overlapping ranges
     safe_start = clip_start + guard_band
     safe_end = clip_end - guard_band
-    clamped_drops = [
+    raw_clamped = [
         (max(s, safe_start), min(e, safe_end))
         for s, e in sorted(drops)
         if min(e, safe_end) > max(s, safe_start) + 0.08
     ]
+    clamped_drops: list[tuple[float, float]] = []
+    for ds, de in raw_clamped:
+        if clamped_drops and ds <= clamped_drops[-1][1] + 0.02:
+            clamped_drops[-1] = (clamped_drops[-1][0], max(clamped_drops[-1][1], de))
+        else:
+            clamped_drops.append((ds, de))
 
     # Invert drops into keep ranges
     keeps: list[tuple[float, float]] = []

@@ -490,14 +490,14 @@ def test_tightener_audio_video_subtitle_sync_e2e(tmp_path: Path) -> None:
     import numpy as np
 
     src = tmp_path / "tight_src.mp4"
-    # Build 3.2s test clip: [0..0.6] 440Hz, [0.6..2.6] silence, [2.6..3.2] 880Hz
+    # Build 4.8s test clip: [0..0.6] 440Hz, [0.6..4.2] silence, [4.2..4.8] 880Hz
     try:
         run_ffmpeg(
             [
                 "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=3.2",
+                "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=4.8",
                 "-f", "lavfi", "-i",
-                "aevalsrc=if(lt(t\\,0.6)\\,0.5*sin(2*PI*440*t)\\,if(gte(t\\,2.6)\\,0.5*sin(2*PI*880*t)\\,0)):s=48000:d=3.2",
+                "aevalsrc=if(lt(t\\,0.6)\\,0.5*sin(2*PI*440*t)\\,if(gte(t\\,4.2)\\,0.5*sin(2*PI*880*t)\\,0)):s=48000:d=4.8",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
                 "-c:a", "aac", "-shortest",
                 str(src),
@@ -521,12 +521,12 @@ def test_tightener_audio_video_subtitle_sync_e2e(tmp_path: Path) -> None:
                 ],
             ),
             TranscriptSegment(
-                id=1, start=2.65, end=3.15, text="second.",
-                words=[TranscriptWord(text="second", start=2.65, end=3.15)],
+                id=1, start=4.25, end=4.75, text="second.",
+                words=[TranscriptWord(text="second", start=4.25, end=4.75)],
             ),
         ],
     )
-    cand = CandidateClip(id="sync0", start=0.0, end=3.2, text="first second")
+    cand = CandidateClip(id="sync0", start=0.0, end=4.8, text="first second")
     ctx = _ctx(tmp_path, src)
     ctx.artifacts["ingest"] = IngestResult(media=media_info, audio_path=tmp_path / "audio.wav")
     ctx.artifacts["transcribe"] = TranscriptResult(transcript=transcript)
@@ -535,7 +535,7 @@ def test_tightener_audio_video_subtitle_sync_e2e(tmp_path: Path) -> None:
         source_hash=ctx.source_hash,
         clips=[
             ClipEditInstruction(
-                clip_id="sync0", in_point=0.0, out_point=3.2,
+                clip_id="sync0", in_point=0.0, out_point=4.8,
                 crop_strategy=CropStrategy.CENTER,
             )
         ],
@@ -552,17 +552,17 @@ def test_tightener_audio_video_subtitle_sync_e2e(tmp_path: Path) -> None:
     clip_res = res.clips[0]
     rendered_m = probe_media(clip_res.output_path)
     assert rendered_m.has_audio is True
-    # 2.0s middle silence (0.6..2.6) was dropped -> tightened clip should be ~1.2..1.7s, NOT 3.2s
-    assert 0.9 <= rendered_m.duration <= 2.0
+    # Preserves 2.0s after "day." (0.55 -> 2.55) + 0.15s lead before "second" -> ~3.25s total, dropping ~1.55s excess silence
+    assert 2.8 <= rendered_m.duration <= 3.7
 
-    # Subtitle timestamp for "second" must align right after "first" (< 1.5s), not at 2.65s
+    # Subtitle timestamp for "second" aligns after the 2.0s hold + 0.15s lead (~2.70s), NOT immediately (~0.6s) or raw (4.25s)
     ass_txt = Path(clip_res.caption_ass or "").read_text(encoding="utf-8")
     assert "second" in ass_txt
     second_line = [ln for ln in ass_txt.splitlines() if "second" in ln and ln.startswith("Dialogue:")][0]
     start_ts = second_line.split(",")[1]  # H:MM:SS.cc
     hh, mm, ss = start_ts.split(":")
     ass_sec_t = int(hh) * 3600 + int(mm) * 60 + float(ss)
-    assert 0.45 <= ass_sec_t <= 1.25
+    assert 2.35 <= ass_sec_t <= 3.05
 
     # Extract rendered WAV and confirm the 880Hz tone actually starts aligned with ass_sec_t
     wav_path = tmp_path / "check_sync.wav"

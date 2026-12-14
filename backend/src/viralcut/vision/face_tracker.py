@@ -19,14 +19,24 @@ Upgraded shot-level reframing engine implementing:
 from __future__ import annotations
 
 import math
+import queue
 import statistics
 import subprocess
+import threading
+import wave
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from viralcut.core.logging import get_logger
+from viralcut.core.resources import (
+    apply_opencv_thread_cap,
+    downsample_and_gray_igpu,
+    low_priority_worker_context,
+    subprocess_priority_kwargs,
+)
 from viralcut.core.schemas import CropBox, CropKeyframe
 from viralcut.vision.crop_planner import (
     MotionLimits,
@@ -43,6 +53,8 @@ from viralcut.vision.tracker import (
     ByteStyleTracker,
     Detection,
     HardCutDetector,
+    _nms_detections,
+    detect_best_visual_region,
     detect_faces_multi,
     detect_upper_bodies,
     interpolate_track_gaps,
@@ -307,17 +319,48 @@ def detect_people_in_frame(frame: Any) -> list[FaceBox]:
     return sorted(out, key=lambda b: b.area, reverse=True)
 
 
-def _extract_speech_energy_timeline(
+def _load_speech_pcm_chunk(
     source_path: Path,
     in_point: float,
     out_point: float,
-    sample_times_rel: list[float],
-) -> list[float]:
-    """Extract normalized [0..1] speech RMS energy at each PTS sample time via ffmpeg."""
-    if not sample_times_rel:
-        return []
+    *,
+    audio_wav_path: str | Path | None = None,
+) -> tuple[Any, int] | None:
+    """Load mono float32 audio PCM in [in_point, out_point] cleanly.
+
+    Reads directly from IngestStage's cached 16 kHz mono WAV when provided
+    (zero subprocess overhead), falling back to a low-priority ffmpeg pipe.
+    """
+    import numpy as np
+
+    if audio_wav_path is not None:
+        wav_p = Path(audio_wav_path)
+        if wav_p.is_file():
+            try:
+                with wave.open(str(wav_p), "rb") as wf:
+                    sr = wf.getframerate() or 16000
+                    n_ch = wf.getnchannels() or 1
+                    sw = wf.getsampwidth() or 2
+                    total_f = wf.getnframes()
+                    s_f = max(0, min(total_f, int(round(max(0.0, in_point) * sr))))
+                    e_f = max(s_f, min(total_f, int(round(max(in_point + 0.1, out_point) * sr))))
+                    if e_f > s_f:
+                        wf.setpos(s_f)
+                        raw = wf.readframes(e_f - s_f)
+                        if sw == 2:
+                            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) * np.float32(1.0 / 32768.0)
+                        elif sw == 4:
+                            pcm = np.frombuffer(raw, dtype=np.int32).astype(np.float32) * np.float32(1.0 / 2147483648.0)
+                        else:
+                            pcm = np.frombuffer(raw, dtype=np.uint8).astype(np.float32) * np.float32(1.0 / 128.0) - np.float32(1.0)
+                        if n_ch > 1 and pcm.size >= n_ch:
+                            pcm = pcm[: (pcm.size // n_ch) * n_ch].reshape(-1, n_ch).mean(axis=1)
+                        if pcm.size > 0:
+                            return pcm, sr
+            except Exception:
+                pass
+
     try:
-        import numpy as np
         from viralcut.core.ffmpeg import resolve_ffmpeg
 
         ff = str(resolve_ffmpeg().path)
@@ -343,33 +386,79 @@ def _extract_speech_energy_timeline(
             "s16le",
             "-",
         ]
-        completed = subprocess.run(cmd, capture_output=True, timeout=15.0, check=False)
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=15.0,
+            check=False,
+            **subprocess_priority_kwargs(low_priority=True),
+        )
         if completed.returncode != 0 or not completed.stdout:
-            return [0.5] * len(sample_times_rel)
-
-        pcm = np.frombuffer(completed.stdout, dtype=np.int16).astype(np.float32) / 32768.0
-        if pcm.size == 0:
-            return [0.5] * len(sample_times_rel)
-
-        win_half = int(0.15 * sr)
-        raw_rms: list[float] = []
-        for t_rel in sample_times_rel:
-            center = int(t_rel * sr)
-            i0 = max(0, center - win_half)
-            i1 = min(pcm.size, center + win_half)
-            chunk = pcm[i0:i1]
-            raw_rms.append(float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0)
-
-        peak = max(raw_rms, default=0.0)
-        if peak < 1e-4:
-            # Effectively silent audio track! Return 0.0 so silent groups stay framed together
-            return [0.0] * len(sample_times_rel)
-        return [min(1.0, r / peak) for r in raw_rms]
+            return None
+        pcm = np.frombuffer(completed.stdout, dtype=np.int16).astype(np.float32) * np.float32(1.0 / 32768.0)
+        return (pcm, sr) if pcm.size > 0 else None
     except Exception:
+        return None
+
+
+def _compute_speech_energy_from_pcm(
+    pcm_info: tuple[Any, int] | None,
+    sample_times_rel: list[float],
+) -> list[float]:
+    if not sample_times_rel:
+        return []
+    if pcm_info is None:
+        return [0.5] * len(sample_times_rel)
+    import numpy as np
+
+    pcm, sr = pcm_info
+    if pcm.size == 0:
         return [0.5] * len(sample_times_rel)
 
+    win_half = int(0.15 * sr)
+    raw_rms: list[float] = []
+    for t_rel in sample_times_rel:
+        center = int(t_rel * sr)
+        i0 = max(0, center - win_half)
+        i1 = min(pcm.size, center + win_half)
+        chunk = pcm[i0:i1]
+        raw_rms.append(float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0)
 
-def _measure_mouth_activity(prev_gray: Any, curr_gray: Any, det: Detection | FaceBox) -> float:
+    peak = max(raw_rms, default=0.0)
+    if peak < 1e-4:
+        # Effectively silent audio track! Return 0.0 so silent groups stay framed together
+        return [0.0] * len(sample_times_rel)
+    return [min(1.0, r / peak) for r in raw_rms]
+
+
+def _extract_speech_energy_timeline(
+    source_path: Path,
+    in_point: float,
+    out_point: float,
+    sample_times_rel: list[float],
+    *,
+    audio_wav_path: str | Path | None = None,
+) -> list[float]:
+    """Extract normalized [0..1] speech RMS energy at each PTS sample time."""
+    if not sample_times_rel:
+        return []
+    pcm_info = _load_speech_pcm_chunk(
+        source_path,
+        in_point,
+        out_point,
+        audio_wav_path=audio_wav_path,
+    )
+    return _compute_speech_energy_from_pcm(pcm_info, sample_times_rel)
+
+
+def _measure_mouth_activity(
+    prev_gray: Any,
+    curr_gray: Any,
+    det: Detection | FaceBox,
+    *,
+    source_width: int | None = None,
+    source_height: int | None = None,
+) -> float:
     """Measure normalized mouth ROI motion minus upper-face head-motion baseline [0..1]."""
     if prev_gray is None or curr_gray is None or prev_gray.shape != curr_gray.shape:
         return 0.0
@@ -377,17 +466,19 @@ def _measure_mouth_activity(prev_gray: Any, curr_gray: Any, det: Detection | Fac
         import numpy as np
 
         h_img, w_img = curr_gray.shape[:2]
+        sx = w_img / float(source_width) if source_width and source_width > 0 else 1.0
+        sy = h_img / float(source_height) if source_height and source_height > 0 else 1.0
         m_box = getattr(det, "mouth_box", None)
         if m_box is not None:
-            mx0 = max(0, int(m_box[0]))
-            my0 = max(0, int(m_box[1]))
-            mx1 = min(w_img, int(m_box[0] + m_box[2]))
-            my1 = min(h_img, int(m_box[1] + m_box[3]))
+            mx0 = max(0, int(m_box[0] * sx))
+            my0 = max(0, int(m_box[1] * sy))
+            mx1 = min(w_img, int((m_box[0] + m_box[2]) * sx))
+            my1 = min(h_img, int((m_box[1] + m_box[3]) * sy))
         else:
-            mx0 = max(0, int(det.x + det.width * 0.25))
-            mx1 = min(w_img, int(det.x + det.width * 0.75))
-            my0 = max(0, int(det.y + det.height * 0.62))
-            my1 = min(h_img, int(det.y + det.height * 0.90))
+            mx0 = max(0, int((det.x + det.width * 0.25) * sx))
+            mx1 = min(w_img, int((det.x + det.width * 0.75) * sx))
+            my0 = max(0, int((det.y + det.height * 0.62) * sy))
+            my1 = min(h_img, int((det.y + det.height * 0.90) * sy))
         if mx1 <= mx0 + 4 or my1 <= my0 + 4:
             return 0.0
 
@@ -396,10 +487,10 @@ def _measure_mouth_activity(prev_gray: Any, curr_gray: Any, det: Detection | Fac
         mouth_diff = float(np.mean(np.abs(roi_curr - roi_prev)))
 
         # Subtract upper-forehead rigid head translation / camera motion baseline
-        fx0 = max(0, int(det.x + det.width * 0.28))
-        fx1 = min(w_img, int(det.x + det.width * 0.72))
-        fy0 = max(0, int(det.y + det.height * 0.12))
-        fy1 = min(h_img, int(det.y + det.height * 0.34))
+        fx0 = max(0, int((det.x + det.width * 0.28) * sx))
+        fx1 = min(w_img, int((det.x + det.width * 0.72) * sx))
+        fy0 = max(0, int((det.y + det.height * 0.12) * sy))
+        fy1 = min(h_img, int((det.y + det.height * 0.34) * sy))
         baseline = 0.0
         if fx1 > fx0 + 4 and fy1 > fy0 + 4:
             f_prev = prev_gray[fy0:fy1, fx0:fx1].astype(np.float32)
@@ -475,7 +566,33 @@ class _DecodedSample:
     scene_id: int
 
 
-def _read_clip_frames_with_pts(
+def _prepare_sample(
+    cv2: Any,
+    frame_id: int,
+    t_rel: float,
+    raw_frame: Any,
+    *,
+    source_width: int,
+    source_height: int,
+    rotation: int,
+    cut_is_change: bool,
+    scene_id: int,
+    max_det_width: int = 1280,
+) -> _DecodedSample:
+    """Orient and downscale large (>=1 MP) decoded frames once on unified-memory iGPU UMat."""
+    oriented = normalize_frame_orientation(raw_frame, source_width, source_height, rotation=rotation)
+    oriented, gray = downsample_and_gray_igpu(oriented, max_width=max_det_width, with_gray=True)
+    return _DecodedSample(
+        frame_id=frame_id,
+        t_rel=t_rel,
+        frame=oriented,
+        gray=gray,
+        cut_is_change=cut_is_change,
+        scene_id=scene_id,
+    )
+
+
+def _stream_clip_frames_with_pts(
     path: Path,
     in_point: float,
     out_point: float,
@@ -484,20 +601,15 @@ def _read_clip_frames_with_pts(
     source_height: int,
     sample_rate_fps: float = 4.0,
     rotation: int = 0,
-) -> list[_DecodedSample]:
-    """Sequentially decode frames in [in_point, out_point] using true PTS & detecting hard cuts.
-
-    Why sequential over random ``CAP_PROP_POS_MSEC`` seeks:
-    - VFR streams & Open GOP B-frames seek inaccurately with random ``set(POS_MSEC)``;
-    - Checking EVERY decoded frame with ``HardCutDetector`` guarantees zero missed
-      cuts and immediate scene resets between consecutive frames;
-    - Sampling at ``sample_rate_fps`` (plus every cut's first frame) keeps inference fast.
-    """
+    emit: Any,
+) -> None:
+    """Sequentially decode frames in [in_point, out_point] with hard-cut detection and emit samples."""
     import cv2
 
+    apply_opencv_thread_cap()
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
-        return []
+        return
 
     duration = max(0.1, out_point - in_point)
     step = 1.0 / max(0.5, sample_rate_fps)
@@ -510,7 +622,6 @@ def _read_clip_frames_with_pts(
         cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, (in_point - 0.25) * 1000.0))
 
     cut_detector = HardCutDetector()
-    samples: list[_DecodedSample] = []
     next_keep_t = -1.0
     next_cut_check_t = -1.0
     cut_check_step = 0.085  # ~12 Hz cut scan avoids expensive YUV->BGR swscale on every 30-60fps frame
@@ -518,91 +629,117 @@ def _read_clip_frames_with_pts(
     frame_idx = 0
     seen_pos_msec_advancing = False
     prev_pos_msec: float | None = None
+    last_emitted_t = -1.0
+    last_emitted_sid = -1
     last_decoded: tuple[int, float, Any, int] | None = None
 
     # Cap max raw frames decoded to guard runaway corrupt streams
     max_raw_frames = int(max(300, (duration + 2.0) * min(120.0, stream_fps) + 120))
 
-    while frame_idx < max_raw_frames:
-        if not cap.grab():
-            break
+    try:
+        while frame_idx < max_raw_frames:
+            if not cap.grab():
+                break
 
-        pos_msec = float(cap.get(cv2.CAP_PROP_POS_MSEC))
-        if prev_pos_msec is not None and pos_msec > prev_pos_msec + 0.5:
-            seen_pos_msec_advancing = True
-        prev_pos_msec = pos_msec
+            pos_msec = float(cap.get(cv2.CAP_PROP_POS_MSEC))
+            if prev_pos_msec is not None and pos_msec > prev_pos_msec + 0.5:
+                seen_pos_msec_advancing = True
+            prev_pos_msec = pos_msec
 
-        if seen_pos_msec_advancing or pos_msec > 0.0 or frame_idx == 0:
-            pts_abs = max(0.0, pos_msec / 1000.0)
-        else:
-            pts_abs = max(0.0, in_point - 0.25) + (frame_idx / stream_fps)
+            if seen_pos_msec_advancing or pos_msec > 0.0 or frame_idx == 0:
+                pts_abs = max(0.0, pos_msec / 1000.0)
+            else:
+                pts_abs = max(0.0, in_point - 0.25) + (frame_idx / stream_fps)
 
-        # Enforce strictly monotonic PTS even on glitchy packets
-        if pts_abs <= last_pts_abs and frame_idx > 0:
-            pts_abs = last_pts_abs + (1.0 / stream_fps)
-        last_pts_abs = pts_abs
-        frame_idx += 1
+            # Enforce strictly monotonic PTS even on glitchy packets
+            if pts_abs <= last_pts_abs and frame_idx > 0:
+                pts_abs = last_pts_abs + (1.0 / stream_fps)
+            last_pts_abs = pts_abs
+            frame_idx += 1
 
-        if pts_abs < in_point - 0.015:
-            continue
-        if pts_abs > out_point + 0.02:
-            break
-
-        t_rel = round(max(0.0, min(duration, pts_abs - in_point)), 4)
-        due_keep = (not samples or t_rel >= next_keep_t - 1e-4)
-        due_cut = (t_rel >= next_cut_check_t - 1e-4)
-        if not due_keep and not due_cut:
-            continue
-
-        ret, raw_frame = cap.retrieve()
-        if not ret or raw_frame is None:
-            continue
-
-        # Run lightweight 160x90 cut check directly on raw_frame; only orient & full-res
-        # grayscale the frames actually kept for face detection.
-        cut_dec = cut_detector.evaluate(raw_frame, frame_id=frame_idx, timestamp_s=t_rel)
-        next_cut_check_t = t_rel + cut_check_step
-
-        should_sample = (
-            due_keep
-            or cut_dec.is_cut
-        )
-        if should_sample:
-            if samples and abs(t_rel - samples[-1].t_rel) < 1e-3 and not cut_dec.is_cut:
+            if pts_abs < in_point - 0.015:
                 continue
-            oriented = normalize_frame_orientation(raw_frame, source_width, source_height, rotation=rotation)
-            gray = cv2.cvtColor(oriented, cv2.COLOR_BGR2GRAY) if len(oriented.shape) == 3 else oriented
-            samples.append(
-                _DecodedSample(
-                    frame_id=frame_idx,
-                    t_rel=t_rel,
-                    frame=oriented,
-                    gray=gray,
+            if pts_abs > out_point + 0.02:
+                break
+
+            t_rel = round(max(0.0, min(duration, pts_abs - in_point)), 4)
+            due_keep = (last_emitted_t < 0.0 or t_rel >= next_keep_t - 1e-4)
+            due_cut = (t_rel >= next_cut_check_t - 1e-4)
+            if not due_keep and not due_cut:
+                continue
+
+            ret, raw_frame = cap.retrieve()
+            if not ret or raw_frame is None:
+                continue
+
+            # Run lightweight 160x90 cut check directly on raw_frame; only orient & keep sampled frames.
+            cut_dec = cut_detector.evaluate(raw_frame, frame_id=frame_idx, timestamp_s=t_rel)
+            next_cut_check_t = t_rel + cut_check_step
+
+            should_sample = due_keep or cut_dec.is_cut
+            if should_sample:
+                if last_emitted_t >= 0.0 and abs(t_rel - last_emitted_t) < 1e-3 and not cut_dec.is_cut:
+                    continue
+                smp = _prepare_sample(
+                    cv2,
+                    frame_idx,
+                    t_rel,
+                    raw_frame,
+                    source_width=source_width,
+                    source_height=source_height,
+                    rotation=rotation,
                     cut_is_change=cut_dec.is_cut,
                     scene_id=cut_dec.scene_id,
                 )
-            )
-            next_keep_t = t_rel + step
-        last_decoded = (frame_idx, t_rel, raw_frame, cut_dec.scene_id)
+                emit(smp)
+                last_emitted_t = t_rel
+                last_emitted_sid = cut_dec.scene_id
+                next_keep_t = t_rel + step
+            last_decoded = (frame_idx, t_rel, raw_frame, cut_dec.scene_id)
 
-    # Ensure tail frame is represented if gap from last sample >= 0.15s
-    if last_decoded is not None and samples:
-        lf_id, lf_t, lf_raw, lf_sid = last_decoded
-        if lf_t - samples[-1].t_rel >= 0.15:
-            lf_fr = normalize_frame_orientation(lf_raw, source_width, source_height, rotation=rotation)
-            lf_gr = cv2.cvtColor(lf_fr, cv2.COLOR_BGR2GRAY) if len(lf_fr.shape) == 3 else lf_fr
-            samples.append(
-                _DecodedSample(
-                    frame_id=lf_id,
-                    t_rel=lf_t,
-                    frame=lf_fr,
-                    gray=lf_gr,
-                    cut_is_change=(lf_sid != samples[-1].scene_id),
-                    scene_id=lf_sid,
+        # Ensure tail frame is represented if gap from last sample >= 0.15s
+        if last_decoded is not None and last_emitted_t >= 0.0:
+            lf_id, lf_t, lf_raw, lf_sid = last_decoded
+            if lf_t - last_emitted_t >= 0.15:
+                emit(
+                    _prepare_sample(
+                        cv2,
+                        lf_id,
+                        lf_t,
+                        lf_raw,
+                        source_width=source_width,
+                        source_height=source_height,
+                        rotation=rotation,
+                        cut_is_change=(lf_sid != last_emitted_sid),
+                        scene_id=lf_sid,
+                    )
                 )
-            )
+    finally:
+        cap.release()
 
-    cap.release()
+
+def _read_clip_frames_with_pts(
+    path: Path,
+    in_point: float,
+    out_point: float,
+    *,
+    source_width: int,
+    source_height: int,
+    sample_rate_fps: float = 4.0,
+    rotation: int = 0,
+) -> list[_DecodedSample]:
+    """Sequentially decode frames in [in_point, out_point] using true PTS & detecting hard cuts."""
+    samples: list[_DecodedSample] = []
+    _stream_clip_frames_with_pts(
+        path,
+        in_point,
+        out_point,
+        source_width=source_width,
+        source_height=source_height,
+        sample_rate_fps=sample_rate_fps,
+        rotation=rotation,
+        emit=samples.append,
+    )
     return samples
 
 
@@ -707,7 +844,7 @@ def _resolve_smoothness_settings(
 ) -> tuple[float, MotionLimits]:
     """Tune switch hysteresis and QP camera motion limits from stability preset."""
     if not character_focus and not active_rule:
-        return base_switch_lead_s, MotionLimits()
+        return max(base_switch_lead_s, 0.80), MotionLimits()
 
     preset = str((character_focus or {}).get("smoothness_preset") or "ultra_steady").strip().lower()
     rule_stab = str((active_rule or {}).get("stability_mode") or "").strip().lower()
@@ -716,25 +853,30 @@ def _resolve_smoothness_settings(
         return (
             max(base_switch_lead_s, 1.35),
             MotionLimits(
-                speed_weight=18.0,
-                accel_weight=6.5,
+                speed_weight=24.0,
+                accel_weight=8.5,
                 max_speed_ratio=1.15,
                 max_accel_ratio=4.0,
                 brief_gap_max_s=1.80,
+                deadzone_px=38.0,
             ),
         )
     if preset == "responsive" or rule_stab == "smooth_follow":
-        return max(base_switch_lead_s, 0.45), MotionLimits()
-    # balanced
+        return (
+            max(base_switch_lead_s, 0.50),
+            MotionLimits(
+                speed_weight=10.5,
+                accel_weight=3.8,
+                max_speed_ratio=2.10,
+                max_accel_ratio=6.8,
+                brief_gap_max_s=1.30,
+                deadzone_px=18.0,
+            ),
+        )
+    # balanced cinema default
     return (
-        max(base_switch_lead_s, 0.85),
-        MotionLimits(
-            speed_weight=11.0,
-            accel_weight=4.0,
-            max_speed_ratio=1.80,
-            max_accel_ratio=6.0,
-            brief_gap_max_s=1.40,
-        ),
+        max(base_switch_lead_s, 0.90),
+        MotionLimits(),
     )
 
 
@@ -744,11 +886,13 @@ def _match_shot_tracks_to_characters(
     profiles: list[dict[str, Any]],
     *,
     source_width: int,
+    source_height: int = 0,
 ) -> dict[int, dict[str, Any]]:
     """Match shot tracks cleanly 1-to-1 against scanned CharacterProfile entries."""
     if not profiles or not shot_tracks:
         return {}
 
+    import numpy as np
     from viralcut.vision.character_scanner import compute_face_descriptor, descriptor_similarity
 
     track_frames: dict[int, list[tuple[Any, Detection]]] = {}
@@ -766,18 +910,29 @@ def _match_shot_tracks_to_characters(
         return {}
 
     track_descs: dict[int, list[float]] = {}
+    sw = max(1, int(source_width))
+    sh = max(1, int(source_height)) if source_height > 0 else 0
     for tid, samples_for_tid in track_frames.items():
         vecs: list[list[float]] = []
         for frame, det in samples_for_tid:
-            vec = compute_face_descriptor(frame, det.x, det.y, det.width, det.height)
+            fh, fw = frame.shape[:2]
+            sx = fw / float(sw) if fw != sw else 1.0
+            sy = (fh / float(sh)) if (sh > 0 and fh != sh) else sx
+            vec = compute_face_descriptor(
+                frame,
+                int(round(det.x * sx)),
+                int(round(det.y * sy)),
+                max(2, int(round(det.width * sx))),
+                max(2, int(round(det.height * sy))),
+            )
             if vec:
                 vecs.append(vec)
         if vecs:
-            dim = len(vecs[0])
-            mean_vec = [sum(v[k] for v in vecs) / len(vecs) for k in range(dim)]
-            norm = math.sqrt(sum(val * val for val in mean_vec))
+            mat = np.asarray(vecs, dtype=np.float32)
+            mean_vec = mat.mean(axis=0)
+            norm = float(np.linalg.norm(mean_vec))
             if norm > 1e-8:
-                track_descs[tid] = [val / norm for val in mean_vec]
+                track_descs[tid] = (mean_vec / norm).tolist()
 
     candidates: list[tuple[float, int, dict[str, Any]]] = []
     for tid, xs in track_xs.items():
@@ -825,7 +980,7 @@ def _choose_protected_tracks_for_shot(
     crop_width: int,
     crop_height: int,
     override: CropOverride | None = None,
-    speaker_switch_lead_s: float = 0.50,
+    speaker_switch_lead_s: float = 0.80,
     allow_padded_fallback: bool = True,
     track_character_map: dict[int, dict[str, Any]] | None = None,
     selected_character_ids: set[str] | None = None,
@@ -876,7 +1031,7 @@ def _choose_protected_tracks_for_shot(
     min_hits = max(2, int(round(n * 0.25))) if n >= 5 else (2 if n >= 3 else 1)
     foreground_tids = [
         tid for tid, v in candidate_stats.items()
-        if v["hits"] >= min_hits and statistics.median(v["areas"]) >= max_med_area * 0.38
+        if v["hits"] >= min_hits and statistics.median(v["areas"]) >= max_med_area * 0.22
     ]
     if not foreground_tids:
         foreground_tids = [
@@ -1070,20 +1225,9 @@ def _choose_protected_tracks_for_shot(
         present_fg = [tid for tid in foreground_ltr if tid in fdict]
         if is_clear_dialogue and leaders_per_frame[fi] is not None and leaders_per_frame[fi] in fdict:
             req_per_frame.append([leaders_per_frame[fi]])  # type: ignore[list-item]
-        elif not allow_padded_fallback and not whole_group_usually_fits:
-            leader_here = leaders_per_frame[fi]
-            if leader_here is not None and leader_here in fdict:
-                req_per_frame.append([leader_here])
-            elif primary_tid in fdict:
-                req_per_frame.append([primary_tid])
-            elif present_fg:
-                req_per_frame.append([present_fg[0]])
-            elif fdict:
-                req_per_frame.append([next(iter(fdict))])
-            else:
-                req_per_frame.append([])
         elif present_fg:
-            # Protect ALL persistent foreground participants simultaneously!
+            # Protect ALL persistent foreground participants simultaneously so group shots
+            # center on the group of faces (or pad cleanly in auto mode if too wide).
             req_per_frame.append(present_fg)
         else:
             req_per_frame.append(list(fdict.keys()))
@@ -1104,9 +1248,10 @@ def inspect_clip_framing(
     smoothing: float = 0.80,
     override: CropOverride | None = None,
     rotation: int = 0,
-    speaker_switch_lead_s: float = 0.50,
-    max_gap_interpolate_s: float = 0.45,
+    speaker_switch_lead_s: float = 0.80,
+    max_gap_interpolate_s: float = 0.90,
     character_focus: dict[str, Any] | None = None,
+    audio_wav_path: str | Path | None = None,
 ) -> FramingInspection:
     """Analyze original source frames, split hard cuts into shots, protect whole heads,
     solve smoothed shot-level crop trajectories with containment guarantees, and trigger
@@ -1234,21 +1379,320 @@ def inspect_clip_framing(
             shots=[],
         )
 
-    try:
-        samples = _read_clip_frames_with_pts(
+    duration = max(0.1, out_point - in_point)
+    rebased_rules = _rebase_timeline_rules(character_focus, in_point, out_point)
+    character_profiles = list((character_focus or {}).get("characters") or [])
+    raw_selected_ids = (character_focus or {}).get("selected_character_ids") or []
+    selected_character_ids: set[str] = {str(cid) for cid in raw_selected_ids if cid}
+    rule_cuts = sorted({
+        round(t_val, 4)
+        for r in rebased_rules
+        for t_val in (r["rel_start"], r["rel_end"])
+        if 0.05 < t_val < duration - 0.05
+    }) if rebased_rules else []
+
+    # Overlap speech audio loading (cached WAV or low-priority FFmpeg) concurrently with frame decode,
+    # and overlap frame decode (4-slot bounded ring queue) with YuNet detection so memory stays flat (~12 MB).
+    frame_q: queue.Queue[Any] = queue.Queue(maxsize=4)
+    _SENTINEL = object()
+    decode_errors: list[Exception] = []
+
+    def _decode_producer() -> None:
+        try:
+            with low_priority_worker_context(low_priority=True):
+                _stream_clip_frames_with_pts(
+                    path,
+                    in_point,
+                    out_point,
+                    source_width=source_width,
+                    source_height=source_height,
+                    sample_rate_fps=sample_rate_fps,
+                    rotation=rotation,
+                    emit=frame_q.put,
+                )
+        except Exception as exc:  # pragma: no cover - surfaced below
+            decode_errors.append(exc)
+        finally:
+            frame_q.put(_SENTINEL)
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as audio_exec,
+        low_priority_worker_context(low_priority=True),
+    ):
+        speech_fut: Future[tuple[Any, int] | None] = audio_exec.submit(
+            _load_speech_pcm_chunk,
             path,
             in_point,
             out_point,
-            source_width=source_width,
-            source_height=source_height,
-            sample_rate_fps=sample_rate_fps,
-            rotation=rotation,
+            audio_wav_path=audio_wav_path,
         )
-    except Exception as exc:
-        _logger.warning("Video decoding failed during framing inspection: %s", exc)
-        samples = []
+        prod_thread = threading.Thread(target=_decode_producer, daemon=True, name="vc-frame-dec")
+        prod_thread.start()
 
-    if not samples:
+        # Stream detection & per-shot state assembly directly as frames arrive (zero full-clip frame retention!)
+        tracker = ByteStyleTracker(
+            max_gap_s=max_gap_interpolate_s,
+            max_lost_s=max(1.45, max_gap_interpolate_s + 0.55),
+        )
+        src_diag = math.hypot(source_width, source_height)
+        total_face_hits = 0
+        total_person_hits = 0
+        total_motion_hits = 0
+        total_visual_hits = 0
+
+        streamed_shots: list[dict[str, Any]] = []
+        samples_meta: list[_DecodedSample] = []
+
+        cur_samples: list[_DecodedSample] = []
+        cur_tracks: list[dict[int, Detection]] = []
+        cur_mouths: list[dict[int, float]] = []
+        cur_fallbacks: list[Detection | None] = []
+        cur_char_vecs: dict[int, list[list[float]]] = {}
+        cur_char_xs: dict[int, list[float]] = {}
+        prev_shot_gray: Any = None
+        yunet_hit_count = 0
+        shot_haar_confirmed = False
+        cur_shot_scene_id = 0
+
+        def _flush_cur_shot(next_t_rel: float | None) -> None:
+            nonlocal prev_shot_gray, yunet_hit_count, shot_haar_confirmed
+            if not cur_samples:
+                return
+            streamed_shots.append(
+                {
+                    "samples": list(cur_samples),
+                    "tracks": list(cur_tracks),
+                    "mouths": list(cur_mouths),
+                    "fallbacks": list(cur_fallbacks),
+                    "char_vecs": dict(cur_char_vecs),
+                    "char_xs": dict(cur_char_xs),
+                    "scene_id": cur_shot_scene_id,
+                    "start_t": cur_samples[0].t_rel if streamed_shots else 0.0,
+                    "end_t": next_t_rel if next_t_rel is not None else duration,
+                }
+            )
+            cur_samples.clear()
+            cur_tracks.clear()
+            cur_mouths.clear()
+            cur_fallbacks.clear()
+            cur_char_vecs.clear()
+            cur_char_xs.clear()
+            prev_shot_gray = None
+            yunet_hit_count = 0
+            shot_haar_confirmed = False
+
+        while True:
+            item = frame_q.get()
+            if item is _SENTINEL:
+                break
+            smp: _DecodedSample = item
+            if cur_samples:
+                prev_smp = cur_samples[-1]
+                crossed_rule = bool(
+                    rule_cuts and any(prev_smp.t_rel < rc <= smp.t_rel for rc in rule_cuts)
+                )
+                if smp.scene_id != prev_smp.scene_id or smp.cut_is_change or crossed_rule:
+                    _flush_cur_shot(smp.t_rel)
+                    cur_shot_scene_id = smp.scene_id
+                    tracker.reset_scene(cur_shot_scene_id)
+            else:
+                cur_shot_scene_id = smp.scene_id
+                tracker.reset_scene(cur_shot_scene_id)
+
+            local_i = len(cur_samples)
+            is_cut_first = (local_i == 0)
+            periodic_hr = (local_i % 3 == 0)
+            raw_dets = detect_faces_multi(
+                smp.frame,
+                source_width=source_width,
+                source_height=source_height,
+                high_res=(is_cut_first or periodic_hr),
+                allow_haar=(is_cut_first or periodic_hr),
+            )
+
+            # Recover ANY active missing tracks (co-hosts / turned heads), even if another person was detected
+            recovery_tracks = tracker.needs_gap_recovery(smp.t_rel)
+            missing_tracks = [
+                tr
+                for tr in recovery_tracks
+                if not any(
+                    math.hypot(d.center_x - (tr.predict_box(smp.t_rel)[0] + tr.predict_box(smp.t_rel)[2] / 2.0),
+                               d.center_y - (tr.predict_box(smp.t_rel)[1] + tr.predict_box(smp.t_rel)[3] / 2.0))
+                    < max(70.0, max(d.width, tr.box.width) * 1.15)
+                    for d in raw_dets
+                )
+            ]
+            if missing_tracks:
+                for tr in missing_tracks:
+                    px, py, pw, ph = tr.predict_box(smp.t_rel)
+                    roi_pad_w = max(200, int(pw * 3.2))
+                    roi_pad_h = max(200, int(ph * 3.2))
+                    roi_box = (
+                        int(px + pw * 0.5 - roi_pad_w * 0.5),
+                        int(py + ph * 0.5 - roi_pad_h * 0.5),
+                        roi_pad_w,
+                        roi_pad_h,
+                    )
+                    rec_dets = detect_faces_multi(
+                        smp.frame,
+                        source_width=source_width,
+                        source_height=source_height,
+                        high_res=True,
+                        roi=roi_box,
+                        allow_haar=True,
+                        score_threshold=0.28,
+                    )
+                    if not rec_dets:
+                        ub_cands = detect_upper_bodies(
+                            smp.frame,
+                            source_width=source_width,
+                            source_height=source_height,
+                            include_hog=False,
+                        )
+                        rx0, ry0, rw0, rh0 = roi_box
+                        rec_dets = [
+                            u for u in ub_cands
+                            if rx0 <= u.center_x <= rx0 + rw0 and ry0 <= u.center_y <= ry0 + rh0
+                        ]
+                    raw_dets.extend(rec_dets)
+                if raw_dets:
+                    raw_dets = _nms_detections(raw_dets, iou_thresh=0.35)
+
+            if not raw_dets:
+                if not (is_cut_first or periodic_hr):
+                    raw_dets = detect_faces_multi(
+                        smp.frame,
+                        source_width=source_width,
+                        source_height=source_height,
+                        high_res=True,
+                        allow_haar=False,
+                        score_threshold=0.30,
+                    )
+                strong_yunet_confirmed = yunet_hit_count >= 2
+                if not raw_dets and (not strong_yunet_confirmed or recovery_tracks or local_i <= 2 or shot_haar_confirmed):
+                    raw_dets = detect_faces_multi(
+                        smp.frame,
+                        source_width=source_width,
+                        source_height=source_height,
+                        high_res=True,
+                        allow_haar=True,
+                    )
+                    if raw_dets:
+                        shot_haar_confirmed = True
+                if not raw_dets and not tracker.active_tracks and not strong_yunet_confirmed and (local_i == 0 or local_i % 4 == 0):
+                    ub_dets = detect_upper_bodies(
+                        smp.frame,
+                        source_width=source_width,
+                        source_height=source_height,
+                        include_hog=False,
+                    )
+                    raw_dets.extend(ub_dets)
+
+            if any(d.source.startswith("yunet") and d.confidence >= 0.55 for d in raw_dets):
+                yunet_hit_count += 2
+            elif any(d.source.startswith("yunet") for d in raw_dets):
+                yunet_hit_count += 1
+
+            tracked_map = tracker.update(
+                raw_dets,
+                t=smp.t_rel,
+                frame_id=smp.frame_id,
+                scene_id=cur_shot_scene_id,
+                source_diag=src_diag,
+            )
+
+            fb_det: Detection | None = None
+            if not tracked_map:
+                if raw_dets:
+                    fb_det = max(raw_dets, key=lambda d: (d.confidence, d.area))
+                    total_person_hits += 1
+                elif yunet_hit_count == 0 and prev_shot_gray is not None and prev_shot_gray.shape == smp.gray.shape:
+                    import cv2
+
+                    diff = cv2.absdiff(prev_shot_gray, smp.gray)
+                    fh_d, fw_d = diff.shape[:2]
+                    sd = min(1.0, 480.0 / max(1, fw_d))
+                    sx_m = source_width / float(max(1, fw_d))
+                    sy_m = source_height / float(max(1, fh_d))
+                    small_diff = cv2.resize(diff, (max(32, int(fw_d * sd)), max(32, int(fh_d * sd)))) if sd < 1.0 else diff
+                    _, thresh = cv2.threshold(small_diff, 22, 255, cv2.THRESH_BINARY)
+                    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    if contours:
+                        largest = max(contours, key=cv2.contourArea)
+                        if cv2.contourArea(largest) > 220:
+                            rx, ry, rw, rh = cv2.boundingRect(largest)
+                            mx = max(0, int(rx / sd * sx_m))
+                            my = max(0, int(ry / sd * sy_m))
+                            mw = min(source_width - mx, max(16, int(rw / sd * sx_m)))
+                            mh = min(source_height - my, max(16, int(rh / sd * sy_m)))
+                            if mw <= source_width * 0.65 and (mw * mh) <= source_width * source_height * 0.45:
+                                fb_det = Detection(x=mx, y=my, width=mw, height=mh, confidence=0.5, kind="motion", source="motion")
+                                total_motion_hits += 1
+
+                if fb_det is None and yunet_hit_count == 0 and smp.frame is not None:
+                    sal_det = detect_best_visual_region(
+                        smp.frame,
+                        prev_gray=prev_shot_gray,
+                        source_width=source_width,
+                        source_height=source_height,
+                        target_aspect=target_aspect,
+                    )
+                    if sal_det is not None:
+                        fb_det = sal_det
+                        total_visual_hits += 1
+
+            mouths_here: dict[int, float] = {}
+            for tid, det in tracked_map.items():
+                if det.kind == "face":
+                    mouths_here[tid] = _measure_mouth_activity(
+                        prev_shot_gray,
+                        smp.gray,
+                        det,
+                        source_width=source_width,
+                        source_height=source_height,
+                    )
+                    total_face_hits += 1
+                elif det.kind in ("upper_body", "person"):
+                    total_person_hits += 1
+
+                if character_profiles and smp.frame is not None:
+                    cur_char_xs.setdefault(tid, []).append(det.center_x / max(1, source_width))
+                    c_vecs = cur_char_vecs.setdefault(tid, [])
+                    if len(c_vecs) < 5:
+                        from viralcut.vision.character_scanner import compute_face_descriptor
+
+                        fh_f, fw_f = smp.frame.shape[:2]
+                        sx_f = fw_f / float(max(1, source_width))
+                        sy_f = fh_f / float(max(1, source_height))
+                        vec = compute_face_descriptor(
+                            smp.frame,
+                            int(round(det.x * sx_f)),
+                            int(round(det.y * sy_f)),
+                            max(2, int(round(det.width * sx_f))),
+                            max(2, int(round(det.height * sy_f))),
+                        )
+                        if vec:
+                            c_vecs.append(vec)
+
+            prev_shot_gray = smp.gray
+            # Drop heavy pixel arrays immediately after inline processing to keep peak RAM < 15 MB.
+            smp.frame = None
+            smp.gray = None
+
+            samples_meta.append(smp)
+            cur_samples.append(smp)
+            cur_tracks.append(tracked_map)
+            cur_mouths.append(mouths_here)
+            cur_fallbacks.append(fb_det)
+
+        _flush_cur_shot(None)
+        prod_thread.join(timeout=2.0)
+        pcm_info = speech_fut.result()
+
+    if decode_errors and not samples_meta:
+        _logger.warning("Video decoding failed during framing inspection: %s", decode_errors[0])
+
+    if not samples_meta:
         return FramingInspection(
             source_width=source_width,
             source_height=source_height,
@@ -1266,203 +1710,51 @@ def inspect_clip_framing(
             shots=[],
         )
 
-    # Extract speech RMS aligned strictly to decoded PTS timestamps
+    samples = samples_meta
     sample_times_all = [s.t_rel for s in samples]
-    speech_energy_all = _extract_speech_energy_timeline(path, in_point, out_point, sample_times_all)
+    speech_energy_all = _compute_speech_energy_from_pcm(pcm_info, sample_times_all)
 
-    duration = max(0.1, out_point - in_point)
-    rebased_rules = _rebase_timeline_rules(character_focus, in_point, out_point)
-    character_profiles = list((character_focus or {}).get("characters") or [])
-    raw_selected_ids = (character_focus or {}).get("selected_character_ids") or []
-    selected_character_ids: set[str] = {str(cid) for cid in raw_selected_ids if cid}
-
-    # Split samples cleanly into shots on hard cuts (scene_id transitions)
-    shot_slices: list[tuple[int, int]] = []
-    s_start = 0
-    for idx in range(1, len(samples)):
-        if samples[idx].scene_id != samples[idx - 1].scene_id or samples[idx].cut_is_change:
-            shot_slices.append((s_start, idx))
-            s_start = idx
-    shot_slices.append((s_start, len(samples)))
-
-    # Split shots cleanly at timeline character rule boundaries so focus changes snap
-    # intentionally between timeline spans instead of whipping mid-shot.
-    if rebased_rules and len(samples) > 1:
-        rule_cuts = sorted({
-            round(t_val, 4)
-            for r in rebased_rules
-            for t_val in (r["rel_start"], r["rel_end"])
-            if 0.05 < t_val < duration - 0.05
-        })
-        if rule_cuts:
-            split_slices: list[tuple[int, int]] = []
-            for s0, s1 in shot_slices:
-                cur_start = s0
-                for idx in range(s0 + 1, s1):
-                    t_prev = samples[idx - 1].t_rel
-                    t_curr = samples[idx].t_rel
-                    if any(t_prev < rc <= t_curr for rc in rule_cuts):
-                        split_slices.append((cur_start, idx))
-                        cur_start = idx
-                split_slices.append((cur_start, s1))
-            shot_slices = split_slices
-
-    tracker = ByteStyleTracker(max_gap_s=max_gap_interpolate_s)
     bias_x = float(override.focal_bias_x) if override else 0.0
-    src_diag = math.hypot(source_width, source_height)
     focus_used_ids: list[str] = []
     focus_used_seen: set[str] = set()
 
     all_shots: list[ShotCropSolution] = []
     all_observations: list[FaceObservation] = []
     all_keyframes: list[CropKeyframe] = []
-    total_face_hits = 0
-    total_person_hits = 0
-    total_motion_hits = 0
     total_switches = 0
     any_two_person = False
     low_face_frames = 0
     total_clipped_subjects = 0
 
-    for shot_idx, (idx0, idx1) in enumerate(shot_slices):
-        shot_samples = samples[idx0:idx1]
-        shot_speech = speech_energy_all[idx0:idx1]
-        shot_scene_id = shot_samples[0].scene_id
-        shot_start_t = shot_samples[0].t_rel if shot_idx > 0 else 0.0
-        shot_end_t = samples[idx1].t_rel if idx1 < len(samples) else duration
+    speech_cursor = 0
+    for shot_idx, s_data in enumerate(streamed_shots):
+        shot_samples = s_data["samples"]
+        shot_tracks = s_data["tracks"]
+        shot_mouths = s_data["mouths"]
+        shot_fallback_dets = s_data["fallbacks"]
+        shot_len = len(shot_samples)
+        shot_speech = speech_energy_all[speech_cursor : speech_cursor + shot_len]
+        speech_cursor += shot_len
+        shot_scene_id = int(s_data["scene_id"])
+        shot_start_t = float(s_data["start_t"])
+        shot_end_t = float(s_data["end_t"])
 
-        # Strict cut hygiene: reset tracker completely on new shot / scene_id!
-        tracker.reset_scene(shot_scene_id)
-
-        shot_tracks: list[dict[int, Detection]] = []
-        shot_mouths: list[dict[int, float]] = []
-        shot_fallback_dets: list[Detection | None] = []
-        prev_shot_gray = None
-        yunet_hit_count = 0
-        shot_haar_confirmed = False
-
-        for local_i, smp in enumerate(shot_samples):
-            is_cut_first = (local_i == 0 and shot_idx > 0)
-            # Fast neural pass (~8-12ms via YuNet 640px; never emit Haar ghosts ahead of YuNet retry)
-            raw_dets = detect_faces_multi(
-                smp.frame,
-                source_width=source_width,
-                source_height=source_height,
-                high_res=is_cut_first,
-                allow_haar=False,
-            )
-
-            # Targeted high-res ROI retry for lost active tracks, then full-frame high-res YuNet
-            if not raw_dets:
-                recovery_tracks = tracker.needs_gap_recovery(smp.t_rel)
-                if recovery_tracks:
-                    for tr in recovery_tracks:
-                        px, py, pw, ph = tr.predict_box(smp.t_rel)
-                        roi_pad_w = max(160, int(pw * 2.6))
-                        roi_pad_h = max(160, int(ph * 2.6))
-                        roi_box = (
-                            int(px - roi_pad_w * 0.30),
-                            int(py - roi_pad_h * 0.30),
-                            roi_pad_w,
-                            roi_pad_h,
-                        )
-                        raw_dets.extend(
-                            detect_faces_multi(
-                                smp.frame,
-                                source_width=source_width,
-                                source_height=source_height,
-                                high_res=True,
-                                roi=roi_box,
-                                allow_haar=False,
-                            )
-                        )
-                if not raw_dets and (is_cut_first or recovery_tracks or local_i == 0 or local_i % 6 == 0):
-                    raw_dets = detect_faces_multi(
-                        smp.frame,
-                        source_width=source_width,
-                        source_height=source_height,
-                        high_res=True,
-                        allow_haar=False,
-                    )
-                # Strict Haar probe ONLY on frame 0 (for synthetic/stylized shots) or when already confirmed
-                strong_yunet_confirmed = yunet_hit_count >= 2
-                if not raw_dets and not strong_yunet_confirmed and (local_i <= 2 or local_i % 3 == 0 or shot_haar_confirmed):
-                    raw_dets = detect_faces_multi(
-                        smp.frame,
-                        source_width=source_width,
-                        source_height=source_height,
-                        high_res=False,
-                        allow_haar=True,
-                    )
-                    if raw_dets:
-                        shot_haar_confirmed = True
-                if not raw_dets and not tracker.active_tracks and not strong_yunet_confirmed and (local_i == 0 or local_i % 6 == 0):
-                    ub_dets = detect_upper_bodies(
-                        smp.frame,
-                        source_width=source_width,
-                        source_height=source_height,
-                        include_hog=False,
-                    )
-                    raw_dets.extend(ub_dets)
-
-            if any(d.source.startswith("yunet") and d.confidence >= 0.62 for d in raw_dets):
-                yunet_hit_count += 2
-            elif any(d.source.startswith("yunet") for d in raw_dets):
-                yunet_hit_count += 1
-
-            tracked_map = tracker.update(
-                raw_dets,
-                t=smp.t_rel,
-                frame_id=smp.frame_id,
-                scene_id=shot_scene_id,
-                source_diag=src_diag,
-            )
-
-            # Associate unmatched upper-body/person or bounded motion fallback ONLY when no face track exists in shot
-            fb_det: Detection | None = None
-            if not tracked_map:
-                if raw_dets:
-                    fb_det = max(raw_dets, key=lambda d: (d.confidence, d.area))
-                    total_person_hits += 1
-                elif yunet_hit_count == 0 and prev_shot_gray is not None and prev_shot_gray.shape == smp.gray.shape:
-                    import cv2
-
-                    diff = cv2.absdiff(prev_shot_gray, smp.gray)
-                    fh, fw = diff.shape[:2]
-                    sd = min(1.0, 480.0 / max(1, fw))
-                    small_diff = cv2.resize(diff, (max(32, int(fw * sd)), max(32, int(fh * sd)))) if sd < 1.0 else diff
-                    _, thresh = cv2.threshold(small_diff, 22, 255, cv2.THRESH_BINARY)
-                    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                    if contours:
-                        largest = max(contours, key=cv2.contourArea)
-                        if cv2.contourArea(largest) > 220:
-                            rx, ry, rw, rh = cv2.boundingRect(largest)
-                            mx = max(0, int(rx / sd))
-                            my = max(0, int(ry / sd))
-                            mw = min(source_width - mx, max(16, int(rw / sd)))
-                            mh = min(source_height - my, max(16, int(rh / sd)))
-                            # Reject global fade/lighting contours spanning >65% frame width
-                            if mw <= source_width * 0.65 and (mw * mh) <= source_width * source_height * 0.45:
-                                fb_det = Detection(x=mx, y=my, width=mw, height=mh, confidence=0.5, kind="motion", source="motion")
-                                total_motion_hits += 1
-
-            # Measure mouth motion ONLY inside same shot (prev_shot_gray is None on cut!)
-            mouths_here: dict[int, float] = {}
-            for tid, det in tracked_map.items():
-                if det.kind == "face":
-                    mouths_here[tid] = _measure_mouth_activity(prev_shot_gray, smp.gray, det)
-                    total_face_hits += 1
-                elif det.kind in ("upper_body", "person"):
-                    total_person_hits += 1
-
-            shot_tracks.append(tracked_map)
-            shot_mouths.append(mouths_here)
-            shot_fallback_dets.append(fb_det)
-            prev_shot_gray = smp.gray
-
-        # Interpolate short <= 0.3s detection gaps between reliable observations in this shot
+        # Interpolate short <= 0.90s detection gaps and backfill brief opening warmup misses
         shot_times = [s.t_rel for s in shot_samples]
         interpolate_track_gaps(shot_times, shot_tracks, max_gap_s=max_gap_interpolate_s)
+        if len(shot_times) >= 2:
+            all_tids = {tid for ft in shot_tracks for tid in ft}
+            for tid in all_tids:
+                obs_idx = [idx for idx, ft in enumerate(shot_tracks) if tid in ft]
+                if len(obs_idx) >= 2 and obs_idx[0] > 0:
+                    first_i = obs_idx[0]
+                    if shot_times[first_i] - shot_times[0] <= 0.45:
+                        d0 = shot_tracks[first_i][tid]
+                        for b_i in range(first_i):
+                            shot_tracks[b_i][tid] = Detection(
+                                x=d0.x, y=d0.y, width=d0.width, height=d0.height,
+                                confidence=d0.confidence * 0.9, kind=d0.kind, source="interpolated",
+                            )
 
         active_rule = _active_rule_for_shot(rebased_rules, shot_start_t, shot_end_t)
         shot_switch_lead, shot_motion_limits = _resolve_smoothness_settings(
@@ -1470,16 +1762,46 @@ def inspect_clip_framing(
             active_rule,
             speaker_switch_lead_s,
         )
-        track_character_map = (
-            _match_shot_tracks_to_characters(
-                shot_samples,
-                shot_tracks,
-                character_profiles,
-                source_width=source_width,
-            )
-            if character_profiles
-            else {}
-        )
+        track_character_map: dict[int, dict[str, Any]] = {}
+        if character_profiles:
+            import numpy as np
+            from viralcut.vision.character_scanner import descriptor_similarity
+
+            char_vecs_map: dict[int, list[list[float]]] = s_data["char_vecs"]
+            char_xs_map: dict[int, list[float]] = s_data["char_xs"]
+            track_descs_f: dict[int, list[float]] = {}
+            for tid, vecs in char_vecs_map.items():
+                if vecs:
+                    mat = np.asarray(vecs, dtype=np.float32)
+                    mv = mat.mean(axis=0)
+                    nm = float(np.linalg.norm(mv))
+                    if nm > 1e-8:
+                        track_descs_f[tid] = (mv / nm).tolist()
+            cands: list[tuple[float, int, dict[str, Any]]] = []
+            for tid, xs in char_xs_map.items():
+                med_x = statistics.median(xs)
+                t_desc = track_descs_f.get(tid) or []
+                for prof in character_profiles:
+                    pid = prof.get("id")
+                    if not pid:
+                        continue
+                    p_desc = prof.get("descriptor") or []
+                    p_x = float(prof.get("avg_x_ratio", 0.5))
+                    spatial_prox = max(0.0, 1.0 - abs(med_x - p_x) * 2.2)
+                    if t_desc and p_desc and len(t_desc) == len(p_desc):
+                        sim = descriptor_similarity(t_desc, p_desc)
+                        if sim >= 0.42:
+                            cands.append((sim * 0.92 + spatial_prox * 0.08, tid, prof))
+                    elif abs(med_x - p_x) <= 0.34:
+                        cands.append((0.65 + spatial_prox * 0.30, tid, prof))
+            cands.sort(key=lambda item: item[0], reverse=True)
+            used_chars: set[str] = set()
+            for _sc, tid, prof in cands:
+                cid = str(prof["id"])
+                if tid in track_character_map or cid in used_chars:
+                    continue
+                track_character_map[tid] = {"id": cid, "name": str(prof.get("name") or cid)}
+                used_chars.add(cid)
         rule_is_center = bool(active_rule and str(active_rule.get("mode") or "").lower() == "center")
         rule_mode_low = str(active_rule.get("mode") or "").lower() if active_rule else ""
         rule_target_cid = active_rule.get("character_id") if active_rule else None
@@ -1535,6 +1857,7 @@ def inspect_clip_framing(
             d.kind in ("person", "upper_body") for ft in shot_tracks for d in ft.values()
         ) or any(fb is not None and fb.kind in ("person", "upper_body") for fb in shot_fallback_dets)
         shot_has_motion = any(fb is not None and fb.kind == "motion" for fb in shot_fallback_dets)
+        shot_has_visual = any(fb is not None and fb.kind == "visual" for fb in shot_fallback_dets)
 
         for local_i, smp in enumerate(shot_samples):
             fdict = shot_tracks[local_i]
@@ -1545,17 +1868,29 @@ def inspect_clip_framing(
 
             boxes_ui: list[FaceBox] = []
             required_pboxes: list[ProtectedBox] = []
+            required_raw_dets: list[Detection] = []
             active_idx: int | None = None
 
             # Deterministic LTR sorting for consistent UI ordering
             ordered_items = sorted(fdict.items(), key=lambda kv: kv[1].center_x)
             for ui_idx, (tid, det) in enumerate(ordered_items):
-                hb = expand_face_to_protected_head(
-                    det.x, det.y, det.width, det.height,
-                    source_width, source_height,
-                    kind=det.kind,
-                    track_id=tid,
-                )
+                if det.kind == "face":
+                    hb = expand_face_to_protected_head(
+                        det.x, det.y, det.width, det.height,
+                        source_width, source_height,
+                        kind=det.kind,
+                        margin_side=0.26,
+                        margin_top=0.35,
+                        margin_bottom=0.22,
+                        track_id=tid,
+                    )
+                else:
+                    hb = expand_face_to_protected_head(
+                        det.x, det.y, det.width, det.height,
+                        source_width, source_height,
+                        kind=det.kind,
+                        track_id=tid,
+                    )
                 if hb.partially_clipped:
                     shot_clipped_logged = True
                     total_clipped_subjects += 1
@@ -1586,6 +1921,7 @@ def inspect_clip_framing(
                 boxes_ui.append(fb)
                 if (tid in req_tids) or (not req_tids and not hold_missing_for_rule):
                     required_pboxes.append(hb)
+                    required_raw_dets.append(det)
                     if char_info and char_info["id"] not in focus_used_seen:
                         focus_used_seen.add(char_info["id"])
                         focus_used_ids.append(char_info["id"])
@@ -1617,31 +1953,37 @@ def inspect_clip_framing(
                 required_pboxes.append(hb)
                 active_idx = 0
 
-            # Single-subject tight close-up guard: keep crop locked around core face center instead of
-            # letting +40% hair/ear padding exceed narrow vertical crop_width and trigger padded_infeasible
+            # Single-subject close-up protection: never slice off part of a complete face when
+            # crop_width can fit the raw face; only trim excess outer margin when safe, or let
+            # padded blurred-fit handle true ultra-close faces in auto mode.
             if len(required_pboxes) == 1 and not is_shot_group:
                 only_pb = required_pboxes[0]
                 if only_pb.width > crop_width or only_pb.height > crop_height:
-                    max_pw = max(32, crop_width - 8)
-                    max_ph = max(32, crop_height - 8)
-                    new_w = min(only_pb.width, max_pw)
-                    new_h = min(only_pb.height, max_ph)
-                    cx = only_pb.center_x
-                    cy = only_pb.center_y
-                    nx = max(0, min(source_width - new_w, int(round(cx - new_w / 2.0))))
-                    ny = max(0, min(source_height - new_h, int(round(cy - new_h * 0.45))))
-                    required_pboxes = [
-                        ProtectedBox(
-                            x=nx,
-                            y=ny,
-                            width=new_w,
-                            height=new_h,
-                            track_id=only_pb.track_id,
-                            kind=only_pb.kind,
-                            partially_clipped=only_pb.partially_clipped,
-                            clipped_edges=only_pb.clipped_edges,
-                        )
-                    ]
+                    raw_det = required_raw_dets[0] if required_raw_dets else None
+                    raw_fits_w = (raw_det is None) or (int(round(raw_det.width * 1.12)) <= crop_width - 8)
+                    raw_fits_h = (raw_det is None) or (int(round(raw_det.height * 1.12)) <= crop_height - 8)
+                    if (not allow_padded_fallback) or (raw_fits_w and raw_fits_h):
+                        max_pw = max(32, crop_width - 8)
+                        max_ph = max(32, crop_height - 8)
+                        min_safe_w = int(round(raw_det.width * 1.10)) if (raw_det and allow_padded_fallback) else 32
+                        new_w = max(min(max_pw, min_safe_w), min(only_pb.width, max_pw))
+                        new_h = min(only_pb.height, max_ph)
+                        cx = raw_det.center_x if raw_det else only_pb.center_x
+                        cy = raw_det.center_y if raw_det else only_pb.center_y
+                        nx = max(0, min(source_width - new_w, int(round(cx - new_w / 2.0))))
+                        ny = max(0, min(source_height - new_h, int(round(cy - new_h * 0.45))))
+                        required_pboxes = [
+                            ProtectedBox(
+                                x=nx,
+                                y=ny,
+                                width=new_w,
+                                height=new_h,
+                                track_id=only_pb.track_id,
+                                kind=only_pb.kind,
+                                partially_clipped=only_pb.partially_clipped,
+                                clipped_edges=only_pb.clipped_edges,
+                            )
+                        ]
 
             union_b = union_protected_boxes(required_pboxes)
             # If a close pair of faces fits within 112% of crop_width (just outer hair margin spillover),
@@ -1666,9 +2008,10 @@ def inspect_clip_framing(
             shot_face_boxes.append(boxes_ui)
             shot_active_indices.append(active_idx)
 
-        # Detect intra-shot speaker switches or sudden whip/jump cuts across adjacent frames
+        # Detect sustained intra-shot speaker switches / true whip cuts (ignore 1-frame detection blips)
         internal_cuts: list[int] = []
-        for local_i in range(1, len(shot_samples)):
+        n_shot = len(shot_samples)
+        for local_i in range(1, n_shot):
             prev_tids = set(req_tids_per_frame[local_i - 1]) if local_i - 1 < len(req_tids_per_frame) else set()
             curr_tids = set(req_tids_per_frame[local_i]) if local_i < len(req_tids_per_frame) else set()
             u_prev = shot_unions[local_i - 1]
@@ -1678,17 +2021,57 @@ def inspect_clip_framing(
             cx_prev = 0.5 * (u_prev[0] + u_prev[2])
             cx_curr = 0.5 * (u_curr[0] + u_curr[2])
             dt_step = shot_samples[local_i].t_rel - shot_samples[local_i - 1].t_rel
-            speaker_switch_jump = prev_tids and curr_tids and prev_tids != curr_tids and abs(cx_curr - cx_prev) >= crop_width * 0.35
-            instant_whip_jump = dt_step <= 0.35 and abs(cx_curr - cx_prev) >= crop_width * 0.55
+            speaker_switch_jump = prev_tids and curr_tids and prev_tids != curr_tids and abs(cx_curr - cx_prev) >= crop_width * 0.42
+            instant_whip_jump = dt_step <= 0.35 and abs(cx_curr - cx_prev) >= crop_width * 0.58
             if speaker_switch_jump or instant_whip_jump:
-                internal_cuts.append(local_i)
+                # Confirm the jump doesn't immediately snap back on the very next frame (anti-chatter)
+                persists = True
+                if local_i + 1 < n_shot and shot_unions[local_i + 1] is not None:
+                    u_nxt = shot_unions[local_i + 1]
+                    assert u_nxt is not None
+                    cx_nxt = 0.5 * (u_nxt[0] + u_nxt[2])
+                    if abs(cx_nxt - cx_prev) < abs(cx_nxt - cx_curr) * 0.85:
+                        persists = False
+                if persists:
+                    internal_cuts.append(local_i)
+
+        # Zero-phase temporal [0.2, 0.6, 0.2] smoothing on preferred focal centers within continuous spans
+        if len(shot_prefs) >= 3:
+            cut_set = set(internal_cuts)
+            smoothed_prefs: list[tuple[float, float] | None] = list(shot_prefs)
+            for local_i in range(1, len(shot_prefs) - 1):
+                if local_i in cut_set or (local_i + 1) in cut_set:
+                    continue
+                p_prev = shot_prefs[local_i - 1]
+                p_curr = shot_prefs[local_i]
+                p_next = shot_prefs[local_i + 1]
+                if p_prev is not None and p_curr is not None and p_next is not None:
+                    smoothed_prefs[local_i] = (
+                        0.2 * p_prev[0] + 0.6 * p_curr[0] + 0.2 * p_next[0],
+                        0.2 * p_prev[1] + 0.6 * p_curr[1] + 0.2 * p_next[1],
+                    )
+            shot_prefs = smoothed_prefs
 
         shot_mode = (
-            "active_speaker" if (shot_has_faces and (switches > 0 or is_shot_group))
+            "active_speaker" if (shot_has_faces and switches > 0)
+            else "group_center" if (shot_has_faces and is_shot_group)
             else "face" if shot_has_faces
             else "person" if shot_has_person
             else "motion" if shot_has_motion
+            else "visual_saliency" if shot_has_visual
             else "center_fallback"
+        )
+        effective_limits = (
+            MotionLimits(
+                speed_weight=26.0,
+                accel_weight=9.0,
+                max_speed_ratio=1.10,
+                max_accel_ratio=3.8,
+                brief_gap_max_s=2.0,
+                deadzone_px=38.0,
+            )
+            if (not shot_has_faces and (shot_has_visual or shot_has_motion) and not character_focus and not active_rule)
+            else shot_motion_limits
         )
         solution = plan_shot_crop(
             shot_id=shot_idx,
@@ -1704,7 +2087,7 @@ def inspect_clip_framing(
             crop_height=crop_height,
             tracking_mode_if_crop=shot_mode,
             clipped_subject_logged=shot_clipped_logged,
-            limits=shot_motion_limits,
+            limits=effective_limits,
             allow_padded_fallback=allow_padded_fallback,
             internal_cut_indices=internal_cuts,
         )
@@ -1826,6 +2209,9 @@ def inspect_clip_framing(
         elif total_motion_hits > 0:
             tracking_mode = "motion"
             fallback_reason = fallback_reason or "No faces detected — framing around primary visual motion."
+        elif total_visual_hits > 0:
+            tracking_mode = "visual_saliency"
+            fallback_reason = fallback_reason or "No faces detected — framing around best salient visuals."
         else:
             tracking_mode = "center_fallback"
             fallback_reason = fallback_reason or "No faces or reliable motion detected — centered crop."

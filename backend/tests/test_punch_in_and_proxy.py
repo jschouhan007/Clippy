@@ -125,11 +125,6 @@ def test_api_create_proxy_and_batch_render(
 
     try:
         client = TestClient(app)
-        login_res = client.post(
-            "/api/v1/auth/login",
-            json={"email": "admin@clipcat.ai", "password": "AdminTestPass123!"},
-        )
-        assert login_res.status_code == 200
 
         with patch("viralcut.api.routes.projects.generate_proxy_video") as mock_proxy:
             def _fake_proxy(src, dst):

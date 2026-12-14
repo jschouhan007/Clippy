@@ -44,7 +44,7 @@ REM Start Backend (FastAPI / Uvicorn on port 8000) if not already listening
 netstat -ano 2>nul | findstr /R /C:":8000 .*LISTENING" >nul
 if errorlevel 1 (
     echo [1/2] Starting Backend API ^(http://127.0.0.1:8000^)...
-    start "ClipCat AI - Backend (8000)" /D "%BACKEND_DIR%" cmd /k ".venv\Scripts\python.exe -m uvicorn viralcut.api.app:app --host 127.0.0.1 --port 8000"
+    start "ClipCat AI - Backend (8000)" /BELOWNORMAL /D "%BACKEND_DIR%" cmd /k ".venv\Scripts\python.exe -m uvicorn viralcut.api.app:app --host 127.0.0.1 --port 8000"
 ) else (
     echo [1/2] Backend already listening on port 8000.
 )

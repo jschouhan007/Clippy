@@ -239,6 +239,7 @@ def build_edit_plan(
     cache: Any | None = None,
     crop_overrides: dict[str, dict[str, Any]] | None = None,
     hook_texts: dict[str, str] | None = None,
+    audio_wav_path: Path | str | None = None,
 ) -> EditPlan:
     """Build an :class:`EditPlan` from selected candidates.
 
@@ -354,10 +355,17 @@ def build_edit_plan(
                                 if isinstance(c, dict)
                             ],
                         }
+                    try:
+                        from viralcut.vision.face_trainer import get_active_face_adapter
+
+                        _adp = get_active_face_adapter()
+                        cache_params["adapter_ver"] = _adp.version_hash if _adp is not None else "base"
+                    except Exception:
+                        cache_params["adapter_ver"] = "base"
                     cache_key = CacheKey.from_params(
                         source_hash=source_hash,
                         stage_name="face_track",
-                        stage_version="4.2.0",
+                        stage_version="4.4.0",
                         params=cache_params,
                     )
                     cached_insp = cache.get(cache_key)
@@ -378,6 +386,7 @@ def build_edit_plan(
                         override=override_obj,
                         rotation=media_rot,
                         character_focus=resolved.character_focus,
+                        audio_wav_path=audio_wav_path,
                     )
                     insp_data = {
                         "tracking_mode": inspection.tracking_mode,
