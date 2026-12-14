@@ -676,7 +676,7 @@ def build_dynamic_crop_filter(
         y_arg = "0"
 
     return (
-        f"crop={crop_width}:{crop_height}:'{safe_x}':{y_arg},"
+        f"crop={crop_width}:{crop_height}:'{safe_x}':{y_arg}:exact=1,"
         f"scale={target_width}:{target_height}:flags={scale_flags},setsar=1"
     )
 

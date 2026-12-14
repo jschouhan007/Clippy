@@ -142,7 +142,7 @@ def _zoom_filter(cue: FxCue, width: int, height: int) -> str:
     return (
         f"crop=w='if({win},iw/{zoom:.3f},iw)':"
         f"h='if({win},ih/{zoom:.3f},ih)':"
-        "x='(iw-ow)/2':y='(ih-oh)/2',"
+        "x='(iw-ow)/2':y='(ih-oh)/2':exact=1,"
         f"scale={width}:{height},setsar=1"
     )
 

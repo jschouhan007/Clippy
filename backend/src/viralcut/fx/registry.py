@@ -272,9 +272,9 @@ def _build_registry() -> dict[str, EffectDefinition]:
         ("cam_pan_left", "Smooth Pan Sweep", "Gentle horizontal camera pan across the frame.", 1.0, 10.0, 3.0, True, True, False, ["broll"]),
         ("cam_tilt", "Vertical Tilt Sweep", "Gentle upward or downward framing tilt.", 1.0, 10.0, 3.0, True, False, False, []),
         ("cam_rotation", "Subtle Dutch Tilt", "Dynamic slight camera tilt angle sweep.", 0.5, 6.0, 1.8, True, False, True, ["music_clip", "anime_edit"]),
-        ("cam_drift", "Ambient Camera Drift", "Organic floating micro-drift keeping talking heads dynamic.", 2.0, 30.0, 6.0, False, True, False, ["talking_head", "podcast"]),
-        ("cam_shake", "Impact Camera Shake", "High-frequency energy shake triggered by impacts or drops.", 0.2, 2.5, 0.5, False, True, False, ["impact", "beat_drop"]),
-        ("cam_handheld", "Handheld Simulation", "Natural documentary-style organic handheld motion.", 2.0, 60.0, 8.0, False, True, False, ["reaction", "comedy"]),
+        ("cam_drift", "Ambient Camera Drift", "Organic floating micro-drift keeping talking heads dynamic.", 2.0, 30.0, 6.0, False, False, True, []),
+        ("cam_shake", "Impact Camera Shake", "High-frequency energy shake triggered by impacts or drops.", 0.2, 2.5, 0.5, False, False, True, ["impact", "beat_drop"]),
+        ("cam_handheld", "Handheld Simulation", "Natural documentary-style organic handheld motion.", 2.0, 60.0, 8.0, False, False, True, []),
         ("cam_directional_blur", "Directional Speed Blur", "Horizontal motion blur emphasizing rapid movement.", 0.25, 3.0, 0.7, False, False, True, ["sports", "gaming"]),
         ("cam_radial_blur", "Zoom / Radial Focus Blur", "Soft focus blur during rapid transitions or shock beats.", 0.25, 2.5, 0.6, False, False, True, []),
         ("cam_background_blur", "Subject Focus Blur", "Keeps center subject sharp while softly defocusing edges.", 1.5, 60.0, 8.0, False, True, False, ["talking_head", "product_demo"]),
@@ -544,7 +544,7 @@ def _build_registry() -> dict[str, EffectDefinition]:
     # --- J. Audio-Reactive Effects ---
     audio_specs = [
         ("aud_beat_zoom", "Beat-Synced Micro Zoom", "Subtle zoom pulses locked cleanly to detected audio beats.", True, False),
-        ("aud_beat_shake", "Bass-Reactive Shake", "Crisp micro-shake triggered on strong bass/onset hits.", True, False),
+        ("aud_beat_shake", "Bass-Reactive Shake", "Crisp micro-shake triggered on strong bass/onset hits.", False, True),
         ("aud_beat_flash", "Beat Flash Pulse", "Subtle exposure pulse on detected rhythm peaks.", False, True),
         ("aud_waveform_bar", "Audio Waveform Visualizer", "Sleek live audio waveform bar across lower frame (`showwaves`).", True, False),
         ("aud_spectrum_viz", "Audio Spectrum Bars", "Live frequency spectrum visualizer (`showfreqs`).", False, True),

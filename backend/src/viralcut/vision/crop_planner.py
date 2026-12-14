@@ -503,14 +503,14 @@ def choose_best_complete_face_subset(
 class MotionLimits:
     """Tuning knobs for shot-level constrained QP smoothing & fallback thresholds."""
 
-    speed_weight: float = 16.0
-    accel_weight: float = 5.5
+    speed_weight: float = 20.0
+    accel_weight: float = 7.0
     max_speed_ratio: float = 1.60  # max speed in crop_widths / second
     max_accel_ratio: float = 5.5   # max accel in crop_widths / s^2
     brief_gap_max_s: float = 1.50  # gaps <= this hold/bridge surrounding composition
     min_subject_presence_ratio: float = 0.22
     alignment: int = 2
-    deadzone_px: float = 28.0      # suppress sub-deadband box jitter when anchor stays valid
+    deadzone_px: float = 36.0      # suppress sub-deadband box jitter when anchor stays valid
 
 
 def _apply_hysteresis_deadband(

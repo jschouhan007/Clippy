@@ -87,7 +87,7 @@ __all__ = [
 
 #: Version of the resolver's decision policy. Bump when a change to the algorithm
 #: would alter output for otherwise-identical inputs (used in the cache key).
-RESOLVER_VERSION = "1.0"
+RESOLVER_VERSION = "1.1"
 
 #: Styles that earn a speed ramp (which in turn creates the F clock).
 _SPEED_STYLES = frozenset({EditStyle.PUNCHY, EditStyle.CHAOTIC})

@@ -71,7 +71,7 @@ _TRANSITIONS_CYCLE: tuple[tuple[str, str], ...] = (
     ("zoom_punch", "slow_zoom"),
     ("flash_tx", "punch_in"),
     ("slide_left", "zoom_in"),
-    ("glitch_tx", "shake"),
+    ("glitch_tx", "zoom_in"),
     ("slide_right", "flash_pop"),
     ("whip_pan", "slow_zoom"),
 )

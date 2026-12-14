@@ -220,7 +220,7 @@ def build_audio_reactive_filter_chains(
             return [
                 f"[{in_video}]crop=w='if(({en_expr})\\,trunc(iw/{zoom:.3f}/2)*2\\,iw)':"
                 f"h='if(({en_expr})\\,trunc(ih/{zoom:.3f}/2)*2\\,ih)':"
-                f"x='(iw-ow)/2':y='(ih-oh)/2',scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int[{out_video}]"
+                f"x='(iw-ow)/2':y='(ih-oh)/2':exact=1,scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int[{out_video}]"
             ]
         if eid == "aud_beat_shake":
             amp = max(4, int(round(14 * s)))

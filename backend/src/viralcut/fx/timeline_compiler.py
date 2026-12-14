@@ -212,7 +212,7 @@ def compile_timeline_plan(
         z_expr = f"max(1.0\\,min({max_zoom}\\,{compile_ffmpeg_expr(zt, default=1.0)}))"
         out.spatial_filters.append(
             f"crop=w='trunc((iw/({z_expr}))/2)*2':h='trunc((ih/({z_expr}))/2)*2':"
-            f"x='(iw-ow)/2':y='(ih-oh)/2',scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1"
+            f"x='(iw-ow)/2':y='(ih-oh)/2':exact=1,scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1"
         )
 
     rot_tracks = [t for t in all_tracks if t.enabled and t.keyframes and t.property == "rotation"]
@@ -249,13 +249,13 @@ def compile_timeline_plan(
                 peak = min(max_zoom, 1.0 + 0.14 * intensity)
                 z = f"if(between(t\\,{s:.3f}\\,{e:.3f})\\,1+{peak-1:.3f}*clip((t-{s:.3f})/{span:.3f}\\,0\\,1)\\,1)"
                 out.spatial_filters.append(
-                    f"crop=w='trunc((iw/({z}))/2)*2':h='trunc((ih/({z}))/2)*2':x='(iw-ow)/2':y='(ih-oh)/2',scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
+                    f"crop=w='trunc((iw/({z}))/2)*2':h='trunc((ih/({z}))/2)*2':x='(iw-ow)/2':y='(ih-oh)/2':exact=1,scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
                 )
             elif eid == "cam_pull_out":
                 peak = min(max_zoom, 1.0 + 0.14 * intensity)
                 z = f"if(between(t\\,{s:.3f}\\,{e:.3f})\\,{peak:.3f}-{peak-1:.3f}*clip((t-{s:.3f})/{span:.3f}\\,0\\,1)\\,1)"
                 out.spatial_filters.append(
-                    f"crop=w='trunc((iw/({z}))/2)*2':h='trunc((ih/({z}))/2)*2':x='(iw-ow)/2':y='(ih-oh)/2',scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
+                    f"crop=w='trunc((iw/({z}))/2)*2':h='trunc((ih/({z}))/2)*2':x='(iw-ow)/2':y='(ih-oh)/2':exact=1,scale={width}:{height}:flags=lanczos+accurate_rnd+full_chroma_int"
                 )
             elif eid == "cam_drift":
                 amp = max(4, int(round(10 * intensity)))

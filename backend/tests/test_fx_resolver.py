@@ -181,3 +181,13 @@ def test_attach_fx_plan_is_idempotent_for_same_seed() -> None:
     second = attach_fx_plan(plan, transcript, style=EditStyle.PUNCHY, seed=5)
     assert first.fx is not None and second.fx is not None
     assert first.fx.model_dump(mode="json") == second.fx.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("style", _STYLES)
+def test_no_automatic_shake_cues_injected_by_default(style: EditStyle) -> None:
+    """Clips must never get automatic ShakeCue jitter unless shake is explicitly opted."""
+    assert BUDGETS[style].max_shakes == 0
+    assert DEFAULT_BUDGET.max_shakes == 0
+    for seed in (0, 3, 7, 42):
+        scene = _scene(style, seed=seed)
+        assert not any(c.kind.value == "shake" for c in scene.cues)

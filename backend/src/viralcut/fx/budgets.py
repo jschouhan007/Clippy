@@ -22,11 +22,12 @@ dependency graph stays one-way.
 
 Tier intent
 -----------
-* ``CLEAN`` - restrained: one punch-in, one shake, no transitions, quiet.
-* ``PUNCHY`` - short-form default: more punches/shakes/transitions and callouts;
-  glitch and flash are permitted.
+* ``CLEAN`` - restrained: one punch-in, zero auto-shakes, no transitions, quiet.
+* ``PUNCHY`` - short-form default: more punches/transitions and callouts;
+  glitch and flash are permitted; shakes remain strictly opt-in.
 * ``CINEMATIC`` - transitions lead, punches are rare, shakes are absent.
-* ``CHAOTIC`` - maximal: every family is allowed at high counts.
+* ``CHAOTIC`` - maximal: punches/transitions/callouts/glitch/flash at high counts;
+  shakes remain strictly opt-in.
 
 All values are engine-independent pure data; there is no I/O or randomness here.
 This is an original design informed only by the *concept* of per-intensity
@@ -48,7 +49,7 @@ __all__ = [
 #: The budget applied when an unknown/absent style is supplied.
 DEFAULT_BUDGET = Budget(
     max_punches=1,
-    max_shakes=1,
+    max_shakes=0,
     max_transitions=0,
     max_callouts=2,
     allow_glitch=False,
@@ -61,7 +62,7 @@ DEFAULT_BUDGET = Budget(
 BUDGETS: dict[EditStyle, Budget] = {
     EditStyle.CLEAN: Budget(
         max_punches=1,
-        max_shakes=1,
+        max_shakes=0,
         max_transitions=0,
         max_callouts=2,
         allow_glitch=False,
@@ -69,7 +70,7 @@ BUDGETS: dict[EditStyle, Budget] = {
     ),
     EditStyle.PUNCHY: Budget(
         max_punches=3,
-        max_shakes=3,
+        max_shakes=0,
         max_transitions=2,
         max_callouts=4,
         allow_glitch=True,
@@ -85,7 +86,7 @@ BUDGETS: dict[EditStyle, Budget] = {
     ),
     EditStyle.CHAOTIC: Budget(
         max_punches=5,
-        max_shakes=5,
+        max_shakes=0,
         max_transitions=4,
         max_callouts=6,
         allow_glitch=True,

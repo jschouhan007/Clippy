@@ -74,7 +74,7 @@ _PACK_TRANSITIONS: dict[str, tuple[str, ...]] = {
 _PACK_VFX: dict[str, tuple[str, ...]] = {
     "viral_max": ("punch_in", "zoom_in", "flash_pop", "slow_zoom"),
     "story_cinematic": ("slow_zoom", "zoom_in"),
-    "chaotic_memes": ("punch_in", "shake", "flash_pop", "zoom_in"),
+    "chaotic_memes": ("punch_in", "zoom_in", "flash_pop", "slow_zoom"),
     "clean_recap": ("slow_zoom", "none"),
 }
 
@@ -261,7 +261,7 @@ def _plan_visual_shots(
             if b_idx == 0 and sub_i == 0:
                 tx_name = "cut"
             vfx_name = beat.visual_effect if sub_i == 0 else vfx_palette[(b_idx + sub_i) % len(vfx_palette)]
-            if not config.motion_vfx:
+            if not config.motion_vfx or beat.visual_effect == "none":
                 vfx_name = "none"
             raw_shots.append((round(shot_src_in, 3), sub_dur, vfx_name, tx_name))
 
@@ -367,7 +367,7 @@ def _shot_crop_and_vfx_chain(
         else:
             # Narrow portrait or square -> scale to fill height or cover target cleanly
             parts.append(f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=fast_bilinear")
-            parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2")
+            parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2:exact=1")
         prefix_chain = f"[{idx}:v]" + ",".join(parts)
         parts = []
 
@@ -380,7 +380,7 @@ def _shot_crop_and_vfx_chain(
             f"scale=w='max({target_w}\\,trunc(iw*{z_expr}/2)*2)':"
             f"h='max({target_h}\\,trunc(ih*{z_expr}/2)*2)':eval=frame:flags=fast_bilinear"
         )
-        parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2")
+        parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2:exact=1")
         if shot.vfx == "flash_pop":
             parts.append("eq=brightness='if(lt(t\\,0.14)\\,0.30*(1-t/0.14)\\,0)':eval=frame")
     elif shot.vfx == "shake":

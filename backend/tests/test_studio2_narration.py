@@ -544,6 +544,34 @@ def test_renderer_plan_visual_shots_never_repeats_consecutive_scenes(tmp_path: P
     assert len(shots) >= 4
     unique_starts = {round(sh.src_in, 1) for sh in shots}
     assert len(unique_starts) == len(shots), f"Shots reused same src_in: {[sh.src_in for sh in shots]}"
+    assert all(sh.vfx != "shake" for sh in shots)
+
+    # Even chaotic_memes pack and generated long plans must never inject unrequested shakes
+    long_plan = generate_narration_plan(
+        project_id="no-auto-shake",
+        source_hash="hnas",
+        project_name="No Auto Shake",
+        transcript=_sample_transcript(),
+        media_duration=40.0,
+        target_duration_sec=90.0,
+        voice_speed=1.0,
+        settings=Settings(local_only=True, llm_provider="none"),
+    )
+    assert all(b.visual_effect != "shake" for b in long_plan.beats)
+
+    none_beat = NarrationBeat(
+        id="b_none", order=0, role="hook", narration_text="Calm scene.",
+        source_start=1.0, source_end=9.0, visual_effect="none",
+    )
+    none_shots, _ = _plan_visual_shots(
+        [(0.0, 6.0, none_beat)],
+        total_audio_dur=6.2,
+        media_duration=20.0,
+        source_path=src,
+        config=NarratedRenderConfig(transition_pack="chaotic_memes", rapid_visual_cuts=True),
+    )
+    assert len(none_shots) >= 2
+    assert all(sh.vfx == "none" for sh in none_shots)
 
 
 def test_render_cancel_terminates_active_job_and_preserves_cancelled_status(

@@ -130,6 +130,9 @@ def test_registry_categories_validation_and_compatibility() -> None:
     assert ok is False and "documentary" in (why or "")
     ok_conflict, _ = check_effect_compatibility("cam_shake", ["speed_freeze"], profile_id="gaming")
     assert ok_conflict is False
+    for shake_eid in ("cam_shake", "cam_handheld", "cam_drift", "aud_beat_shake"):
+        assert EFFECT_REGISTRY[shake_eid].ai_rules.allow_auto is False
+        assert EFFECT_REGISTRY[shake_eid].ai_rules.requires_confirmation is True
 
 
 def test_keyframe_interpolation_looping_snap_and_ffmpeg_compile() -> None:

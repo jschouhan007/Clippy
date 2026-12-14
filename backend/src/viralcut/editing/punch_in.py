@@ -72,7 +72,7 @@ def build_punch_in_crop_filter(
     filter_expr = (
         f"crop=w='if(between(t,{s:.2f},{e:.2f}),{w_in},iw)':"
         f"h='if(between(t,{s:.2f},{e:.2f}),{h_in},ih)':"
-        f"x='(iw-ow)/2':y='(ih-oh)/2',"
+        f"x='(iw-ow)/2':y='(ih-oh)/2':exact=1,"
         f"scale={width}:{height},"
         "setsar=1"
     )
