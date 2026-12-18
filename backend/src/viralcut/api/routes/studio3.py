@@ -1544,6 +1544,8 @@ def put_selection_route(
         "words_per_panel",
         "allow_spoilers",
         "include_sfx_ocr",
+        "character_names",
+        "custom_instruction",
         "voice_id",
         "voice_engine",
         "voice_speed",
@@ -1652,7 +1654,10 @@ def generate_selection_narration_route(
             words_per_panel=body.words_per_panel,
             allow_spoilers=body.allow_spoilers,
             include_sfx_ocr=body.include_sfx_ocr,
+            character_names=body.character_names,
+            custom_instruction=body.custom_instruction,
             target_panel_id=body.target_panel_id,
+            line_instruction=body.line_instruction,
             settings=settings,
         )
     except PickerError as exc:

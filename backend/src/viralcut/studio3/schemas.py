@@ -779,6 +779,8 @@ class PanelSelectionDocument(BaseModel):
     words_per_panel: int = Field(default=16, ge=6, le=40)
     allow_spoilers: bool = False
     include_sfx_ocr: bool = False
+    character_names: str = ""
+    custom_instruction: str = ""
     voice_id: str = "male_deep"
     voice_engine: str = "auto"
     voice_speed: float = Field(default=1.04, ge=0.75, le=1.50)
@@ -809,6 +811,8 @@ class PickerSelectionUpdateRequest(BaseModel):
     words_per_panel: int | None = Field(default=None, ge=6, le=40)
     allow_spoilers: bool | None = None
     include_sfx_ocr: bool | None = None
+    character_names: str | None = None
+    custom_instruction: str | None = None
     voice_id: str | None = None
     voice_engine: str | None = None
     voice_speed: float | None = Field(default=None, ge=0.75, le=1.50)
@@ -842,7 +846,10 @@ class PickerNarrationRequest(BaseModel):
     words_per_panel: int | None = Field(default=None, ge=6, le=40)
     allow_spoilers: bool | None = None
     include_sfx_ocr: bool | None = None
+    character_names: str | None = None
+    custom_instruction: str | None = None
     target_panel_id: str | None = None
+    line_instruction: str | None = None
 
 
 class PickerTtsRequest(BaseModel):

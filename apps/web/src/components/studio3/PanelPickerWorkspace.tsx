@@ -171,6 +171,7 @@ export function PanelPickerWorkspace({
 
   const [narrating, setNarrating] = useState(false);
   const [regenPid, setRegenPid] = useState<string | null>(null);
+  const [lineHints, setLineHints] = useState<Record<string, string>>({});
   const [voicing, setVoicing] = useState(false);
   const [renderingMode, setRenderingMode] = useState<"preview" | "final" | null>(null);
   const [savingOcr, setSavingOcr] = useState(false);
@@ -659,7 +660,10 @@ export function PanelPickerWorkspace({
     }
   };
 
-  const handleGenerateNarration = async (targetPanelId: string | null = null) => {
+  const handleGenerateNarration = async (
+    targetPanelId: string | null = null,
+    lineInstruction?: string
+  ) => {
     if (!selection || selection.items.length === 0) {
       toast.error("Select one or more panels inside the 9:16 frame first.");
       return;
@@ -673,12 +677,19 @@ export function PanelPickerWorkspace({
         words_per_panel: selection.words_per_panel,
         allow_spoilers: selection.allow_spoilers,
         include_sfx_ocr: selection.include_sfx_ocr,
+        character_names: selection.character_names || "",
+        custom_instruction: selection.custom_instruction || "",
         target_panel_id: targetPanelId,
+        line_instruction: lineInstruction?.trim() || null,
       });
       setSelection(res.selection);
       setSlots(res.slots || []);
       setEstimatedDur(res.estimated_duration_s || 0);
-      toast.success(targetPanelId ? "Regenerated panel narration" : `Generated narration for ${res.selection.items.length} selected panels`);
+      toast.success(
+        targetPanelId
+          ? "Regenerated panel narration — review text before generating voice!"
+          : `Generated narration for ${res.selection.items.length} panels — review & edit below before generating voice!`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Narration generation failed");
     } finally {
@@ -1450,6 +1461,43 @@ export function PanelPickerWorkspace({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div>
+                  <label className="text-[11px] text-cf-dim">
+                    Character Names Glossary (prevents wrong name guesses)
+                  </label>
+                  <input
+                    type="text"
+                    value={selection.character_names || ""}
+                    onChange={(e) =>
+                      setSelection({ ...selection, character_names: e.target.value })
+                    }
+                    onBlur={(e) =>
+                      persistSelection(selection.items, { character_names: e.target.value })
+                    }
+                    placeholder="e.g. MC: Rael, Knight: Vance, Villain: Vex"
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">
+                    Story Direction Note (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={selection.custom_instruction || ""}
+                    onChange={(e) =>
+                      setSelection({ ...selection, custom_instruction: e.target.value })
+                    }
+                    onBlur={(e) =>
+                      persistSelection(selection.items, { custom_instruction: e.target.value })
+                    }
+                    placeholder="e.g. Focus on betrayal & cliffhanger twist"
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  />
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center gap-4 text-xs text-cf-muted">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -1475,25 +1523,155 @@ export function PanelPickerWorkspace({
                 </label>
               </div>
 
-              <div className="cf-step-footer grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <Button
-                  size="sm"
-                  disabled={narrating || selectedCount === 0}
-                  onClick={() => handleGenerateNarration(null)}
-                >
-                  {narrating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-                  {narrating ? "Writing Synced Narration..." : `Generate Narration (${selectedCount} panels)`}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={voicing || selectedCount === 0}
-                  onClick={handleSynthesizeTts}
-                >
-                  {voicing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
-                  {voicing ? "Synthesizing Voice..." : "Generate Voice & Sync Durations"}
-                </Button>
-              </div>
+              <Button
+                size="sm"
+                disabled={narrating || selectedCount === 0}
+                onClick={() => handleGenerateNarration(null)}
+                className="w-full"
+              >
+                {narrating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+                {narrating
+                  ? "Writing Synced Narration..."
+                  : `Step 1: Generate Narration Script (${selectedCount} panels)`}
+              </Button>
+
+              {/* Step 2: Full Script Preview, Direct Name/Text Editing & Per-Line AI Regen BEFORE Voice Synthesis */}
+              {selection.items.length > 0 && (
+                <div className="p-3 rounded-xl bg-cf-surface/50 border border-cf-border/80 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-cf-text">
+                      Step 2: Review, Fix Names &amp; Edit Narration ({selection.items.filter((i) => !i.is_silent && i.narration_text.trim()).length}/{selection.items.length} lines ready)
+                    </span>
+                    <span className="text-[11px] text-cf-dim">
+                      Edit any line or regenerate with AI before generating voice
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+                    {selection.items.map((it, idx) => {
+                      const isRowRegen = regenPid === it.panel_id;
+                      const isCurSel = activeItem?.panel_id === it.panel_id;
+                      const hasAudio = Boolean(it.audio_path && it.audio_duration_s > 0);
+                      return (
+                        <div
+                          key={`script_row_${it.panel_id}_${idx}`}
+                          onClick={() => setActiveItemPanelId(it.panel_id)}
+                          className={`p-2 rounded-lg border space-y-1.5 transition ${
+                            isCurSel
+                              ? "border-cf-accent/70 bg-cf-moss/20"
+                              : "border-cf-border/80 bg-cf-deep/80"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <img
+                                src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 100)}
+                                alt={it.panel_id}
+                                className="w-7 h-9 object-cover rounded border border-cf-border bg-black shrink-0"
+                              />
+                              <span className="font-mono font-semibold text-cf-text">
+                                #{idx + 1} · {it.panel_id}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                  it.is_silent
+                                    ? "bg-white/10 text-cf-dim"
+                                    : hasAudio
+                                      ? "bg-cf-moss text-cf-accent"
+                                      : "bg-amber-500/15 text-amber-200"
+                                }`}
+                              >
+                                {it.is_silent ? "Silent" : hasAudio ? `Voiced ${it.audio_duration_s.toFixed(1)}s` : "Needs Voice"}
+                              </span>
+                            </div>
+                            <label
+                              className="inline-flex items-center gap-1 text-[11px] text-cf-muted cursor-pointer"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={it.is_silent}
+                                onChange={(e) => handlePatchItem(it.panel_id, { is_silent: e.target.checked })}
+                                className="accent-[#c1fb79]"
+                              />
+                              Silent
+                            </label>
+                          </div>
+
+                          <textarea
+                            rows={2}
+                            disabled={it.is_silent}
+                            value={it.narration_text}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              setSelection((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      items: prev.items.map((row) =>
+                                        row.panel_id === it.panel_id
+                                          ? { ...row, narration_text: e.target.value, audio_path: null, audio_duration_s: 0 }
+                                          : row
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            onBlur={(e) => handlePatchItem(it.panel_id, { narration_text: e.target.value })}
+                            placeholder={it.is_silent ? "Silent visual beat" : "Review or edit narration line before generating voice..."}
+                            className="cf-input text-xs py-1.5 leading-snug"
+                          />
+
+                          {!it.is_silent && (
+                            <div
+                              className="flex items-center gap-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="text"
+                                value={lineHints[it.panel_id] || ""}
+                                onChange={(e) =>
+                                  setLineHints((prev) => ({ ...prev, [it.panel_id]: e.target.value }))
+                                }
+                                placeholder="Optional AI fix (e.g. 'Use name Rael', 'More dramatic')..."
+                                className="cf-input py-1 text-[11px] flex-1"
+                              />
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={isRowRegen}
+                                onClick={() => handleGenerateNarration(it.panel_id, lineHints[it.panel_id])}
+                                className="h-7 px-2.5 text-[11px] shrink-0"
+                              >
+                                {isRowRegen ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="w-3 h-3 text-cf-accent" />
+                                )}
+                                AI Regen Line
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="cf-step-footer pt-1">
+                    <Button
+                      size="sm"
+                      disabled={voicing || selectedCount === 0}
+                      onClick={handleSynthesizeTts}
+                      className="w-full"
+                    >
+                      {voicing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
+                      {voicing
+                        ? "Synthesizing Voice & Syncing Durations..."
+                        : "Step 3: Generate Voice & Sync Durations"}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1701,7 +1879,7 @@ export function PanelPickerWorkspace({
                     size="sm"
                     variant="secondary"
                     disabled={regenPid === activeItem.panel_id || activeItem.is_silent}
-                    onClick={() => handleGenerateNarration(activeItem.panel_id)}
+                    onClick={() => handleGenerateNarration(activeItem.panel_id, lineHints[activeItem.panel_id])}
                   >
                     {regenPid === activeItem.panel_id ? (
                       <Loader2 className="w-3 h-3 animate-spin" />

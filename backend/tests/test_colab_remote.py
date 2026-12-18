@@ -547,6 +547,59 @@ def test_studio3_picker_caption_font_and_size_presets(tmp_path) -> None:
     assert srt_p.is_file()
 
 
+def test_studio3_picker_character_names_and_line_regen(tmp_path, monkeypatch) -> None:
+    from viralcut.core.config import Settings
+    from viralcut.studio3 import picker
+    from viralcut.studio3.schemas import PanelRecord, PanelSelectionDocument, PanelSelectionItem, Studio3Job
+    from viralcut.studio3.storage import get_studio3_job_dirs, save_studio3_job
+
+    cfg = Settings(app_data_dir=tmp_path)
+    job_id = "s3_char_names"
+    get_studio3_job_dirs(job_id, cfg).ensure()
+
+    panels = [
+        PanelRecord(id="p001", order=0, filename="p001.jpg", raw_path="p001.jpg", panel_path="p001.jpg", width=400, height=600, ocr_text="Stand back!"),
+        PanelRecord(id="p002", order=1, filename="p002.jpg", raw_path="p002.jpg", panel_path="p002.jpg", width=400, height=600, ocr_text="Impossible power!"),
+    ]
+    save_studio3_job(Studio3Job(job_id=job_id, name="Test Char Names", panels=panels), cfg)
+    picker.save_selection(
+        job_id,
+        PanelSelectionDocument(
+            job_id=job_id,
+            items=[
+                PanelSelectionItem(panel_id="p001", order=0, narration_text="Keep line one."),
+                PanelSelectionItem(panel_id="p002", order=1, narration_text="Wrong name Sung steps up."),
+            ],
+        ),
+        cfg,
+    )
+
+    seen_prompts: list[tuple[str, str]] = []
+
+    def _fake_llm(*, sys_prompt: str, user_prompt: str, settings, schema_cls):
+        seen_prompts.append((sys_prompt, user_prompt))
+        parsed = schema_cls.model_validate(
+            {"items": [{"panel_id": "p002", "narration": "Kael unleashes true power!"}]}
+        )
+        return parsed, "mock-model"
+
+    monkeypatch.setattr(picker, "_call_script_llm", _fake_llm)
+
+    updated = picker.generate_selection_narration(
+        job_id,
+        character_names="MC: Kael",
+        custom_instruction="High hype tone",
+        target_panel_id="p002",
+        line_instruction="Use name Kael",
+        settings=cfg,
+    )
+    assert updated.items[0].narration_text == "Keep line one."
+    assert updated.items[1].narration_text == "Kael unleashes true power!"
+    assert "MC: Kael" in seen_prompts[0][0]
+    assert "Use name Kael" in seen_prompts[0][0]
+
+
+
 
 
 

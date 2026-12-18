@@ -371,7 +371,10 @@ def generate_selection_narration(
     words_per_panel: int | None = None,
     allow_spoilers: bool | None = None,
     include_sfx_ocr: bool | None = None,
+    character_names: str | None = None,
+    custom_instruction: str | None = None,
     target_panel_id: str | None = None,
+    line_instruction: str | None = None,
     settings: Settings | None = None,
 ) -> PanelSelectionDocument:
     """Generate synced per-panel narration: full chapter OCR context -> selected panels ONLY in selected order."""
@@ -388,12 +391,17 @@ def generate_selection_narration(
     eff_wpp = max(6, min(40, int(words_per_panel or sel.words_per_panel or 16)))
     eff_spoilers = bool(allow_spoilers if allow_spoilers is not None else sel.allow_spoilers)
     eff_sfx = bool(include_sfx_ocr if include_sfx_ocr is not None else sel.include_sfx_ocr)
+    eff_names = (character_names if character_names is not None else getattr(sel, "character_names", "")).strip()
+    eff_instr = (custom_instruction if custom_instruction is not None else getattr(sel, "custom_instruction", "")).strip()
+    eff_line_instr = (line_instruction or "").strip()
 
     sel.tone = eff_tone
     sel.language = eff_lang
     sel.words_per_panel = eff_wpp
     sel.allow_spoilers = eff_spoilers
     sel.include_sfx_ocr = eff_sfx
+    sel.character_names = eff_names
+    sel.custom_instruction = eff_instr
 
     panel_by_id = {p.id: p for p in job.panels}
     # Full ordered chapter text (original scraped splits only, excluding user-ignored ad/credit panels)
@@ -412,21 +420,41 @@ def generate_selection_narration(
     selected_spec = []
     for ord_i, it in enumerate(sel.items):
         pan = panel_by_id.get(it.panel_id)
-        selected_spec.append(
-            {
-                "selection_order": ord_i + 1,
-                "panel_id": it.panel_id,
-                "panel_ocr": (pan.ocr_text if pan else "")[:260],
-                "is_silent": it.is_silent,
-                "edit_this_one": (target_panel_id is None or it.panel_id == target_panel_id),
-            }
-        )
+        entry_spec: dict[str, Any] = {
+            "selection_order": ord_i + 1,
+            "panel_id": it.panel_id,
+            "panel_ocr": (pan.ocr_text if pan else "")[:260],
+            "is_silent": it.is_silent,
+            "edit_this_one": (target_panel_id is None or it.panel_id == target_panel_id),
+        }
+        if target_panel_id is not None and (it.narration_text or "").strip():
+            entry_spec["existing_narration"] = it.narration_text.strip()[:240]
+        selected_spec.append(entry_spec)
 
     spoiler_rule = (
         "You may foreshadow or reference later chapter twists."
         if eff_spoilers
         else "NO SPOILERS beyond the panel currently shown — only narrate what has happened up to that panel."
     )
+    names_rule = (
+        f"OFFICIAL CHARACTER NAMES PROVIDED BY USER (use these EXACT spellings, never invent others): {eff_names}"
+        if eff_names
+        else (
+            "CRITICAL NAME RULE: NEVER invent or guess character names (never assume 'Sung Jinwoo', 'Arthur', etc.) "
+            "unless that EXACT name explicitly appears in chapter_context/panel_ocr! "
+            "If a character's name does not appear in OCR, use natural descriptions or pronouns ('he', 'she', 'the hero', 'the knight', 'they')."
+        )
+    )
+    extra_rules = []
+    if eff_instr:
+        extra_rules.append(f"GLOBAL STORY DIRECTION: {eff_instr}")
+    if target_panel_id is not None:
+        extra_rules.append(
+            f"SINGLE-LINE REGENERATION MODE: Only rewrite panel_id={target_panel_id} so it flows naturally with adjacent existing_narration lines."
+        )
+        if eff_line_instr:
+            extra_rules.append(f"USER EDIT INSTRUCTION FOR {target_panel_id}: {eff_line_instr}")
+    extra_block = ("\n" + "\n".join(extra_rules)) if extra_rules else ""
 
     sys_prompt = (
         "You are an expert viral Manhwa Shorts scriptwriter.\n"
@@ -437,8 +465,10 @@ def generate_selection_narration(
         "2. First selected panel must open with a punchy storytelling hook.\n"
         f"3. Keep each panel's narration around {eff_wpp} spoken words (range {max(5, eff_wpp - 5)}-{eff_wpp + 7} words). Bridge skipped panels smoothly.\n"
         f"4. {spoiler_rule}\n"
-        "5. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a short atmospheric bridge.\n"
-        '6. Return strictly valid JSON: {"items":[{"panel_id":"p001","narration":"..."}]}. Every selected panel_id MUST appear once in the exact same order.\n'
+        f"5. {names_rule}\n"
+        "6. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a short atmospheric bridge.\n"
+        '7. Return strictly valid JSON: {"items":[{"panel_id":"p001","narration":"..."}]}. Every target panel_id MUST appear once in order.'
+        f"{extra_block}\n"
     )
     user_prompt = (
         f"Series/Title: {job.source_attribution.title or job.name}\n"

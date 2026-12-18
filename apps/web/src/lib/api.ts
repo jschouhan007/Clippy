@@ -1363,6 +1363,8 @@ export const api = {
       words_per_panel: number;
       allow_spoilers: boolean;
       include_sfx_ocr: boolean;
+      character_names: string;
+      custom_instruction: string;
       voice_id: string;
       voice_engine: string;
       voice_speed: number;
@@ -1421,7 +1423,10 @@ export const api = {
       words_per_panel?: number;
       allow_spoilers?: boolean;
       include_sfx_ocr?: boolean;
+      character_names?: string;
+      custom_instruction?: string;
       target_panel_id?: string | null;
+      line_instruction?: string | null;
     }
   ) =>
     request<{
