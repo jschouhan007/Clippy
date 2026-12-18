@@ -15,7 +15,7 @@ import {
   Square,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { NarratorVoiceSpec, Project } from "@/types";
+import { NarratorVoiceSpec, Project, SupportedLanguage } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ScrollControls } from "@/components/ui/ScrollControls";
@@ -33,6 +33,7 @@ export default function Studio2HubPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [voices, setVoices] = useState<NarratorVoiceSpec[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sampleLang, setSampleLang] = useState<SupportedLanguage>("en");
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -55,7 +56,15 @@ export default function Studio2HubPage() {
     }
     setPreviewingId(voice.id);
     try {
-      const url = await api.previewStudio2Voice(voice.id);
+      const url = await api.previewStudio2Voice(
+        voice.id,
+        undefined,
+        1.06,
+        undefined,
+        "auto",
+        undefined,
+        sampleLang
+      );
       const audio = new Audio(url);
       previewAudioRef.current = audio;
       audio.onended = () => {
@@ -103,14 +112,37 @@ export default function Studio2HubPage() {
 
       {/* 6 Built-in Neural Voices Audition Bar */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold uppercase tracking-wider text-cf-muted flex items-center gap-2">
             <Volume2 className="w-4 h-4 text-cf-accent" />
             Narrator Personas ({voices.length})
           </h2>
-          <span className="text-[11px] font-mono text-cf-dim">
-            Switch API voice engine inside any Studio 2 workspace
-          </span>
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 bg-cf-deep p-1 rounded-full border border-cf-border text-xs">
+              {(
+                [
+                  { id: "en", label: "English" },
+                  { id: "hi", label: "Hindi (हिन्दी)" },
+                ] as const
+              ).map((l) => (
+                <button
+                  key={l.id}
+                  type="button"
+                  onClick={() => setSampleLang(l.id)}
+                  className={`px-2.5 py-0.5 rounded-full font-medium transition-all cursor-pointer ${
+                    sampleLang === l.id
+                      ? "bg-cf-accent text-cf-accent-ink font-semibold"
+                      : "text-cf-muted hover:text-cf-text"
+                  }`}
+                >
+                  {l.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[11px] font-mono text-cf-dim">
+              Switch API voice engine inside any Studio 2 workspace
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">

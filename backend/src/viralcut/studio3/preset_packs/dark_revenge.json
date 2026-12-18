@@ -1,0 +1,17 @@
+{
+  "id": "dark_revenge",
+  "name": "Dark Revenge",
+  "description": "Cold anti-hero reveals with B&W-to-color contrast shifts, dark vignette, deep impacts & suspense bed.",
+  "is_custom": false,
+  "caption_style": "beast_slam",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#FF4D4D",
+  "motion_palette": ["zoom_in", "punch_zoom", "slight_rotate", "pan_vertical"],
+  "transition_palette": ["cut", "cut", "slash_wipe", "cut", "glitch"],
+  "vfx_overlays": ["vignette", "bw_to_color", "glow"],
+  "color_look": "moody_dark",
+  "music_mood": "cinematic_pad",
+  "music_volume": 0.16,
+  "sfx_enabled": true,
+  "beat_sync": false
+}

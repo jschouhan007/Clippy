@@ -1,0 +1,17 @@
+{
+  "id": "romance_dreamy",
+  "name": "Romance Dreamy",
+  "description": "Soft golden light leaks, dreamy glow, orbit drift & gentle morph dissolves.",
+  "is_custom": false,
+  "caption_style": "clean_white",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#F9A8D4",
+  "motion_palette": ["orbit", "ken_burns", "pan_vertical", "zoom_out"],
+  "transition_palette": ["fade", "morph_cross", "circle_wipe", "light_leak"],
+  "vfx_overlays": ["glow", "light_leak", "vignette"],
+  "color_look": "warm_gold",
+  "music_mood": "lofi_chill",
+  "music_volume": 0.16,
+  "sfx_enabled": false,
+  "beat_sync": false
+}

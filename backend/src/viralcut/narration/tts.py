@@ -8,6 +8,7 @@ automatic fallback to Windows 11 WinRT SpeechSynthesis / SAPI5.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -26,11 +27,12 @@ import numpy as np
 from viralcut.core.config import Settings, get_settings
 from viralcut.core.ffmpeg import run_ffmpeg
 from viralcut.core.hashing import hash_dict, short_hash
+from viralcut.core.languages import contains_devanagari, normalize_language_code
 from viralcut.core.logging import get_logger
 from viralcut.core.paths import default_paths
-from viralcut.core.resources import get_cpu_thread_budget, low_priority_worker_context
+from viralcut.core.resources import get_cpu_thread_budget, get_onnx_execution_providers, low_priority_worker_context
 from viralcut.core.schemas import TranscriptWord
-from viralcut.narration.schemas import NarratorVoiceId, NarratorVoiceSpec, TimingKind
+from viralcut.narration.schemas import NarratorVoiceId, NarratorVoiceSpec, SupportedLanguage, TimingKind
 from viralcut.providers.errors import (
     ProviderCancelledError,
     ProviderConfigError,
@@ -73,6 +75,7 @@ NARRATOR_VOICES: dict[NarratorVoiceId, NarratorVoiceSpec] = {
         gender="male",
         tagline="Rich, authoritative human male voice built for gripping storytelling",
         sample_text="Everything seemed completely normal, until one hidden clue flipped the whole story.",
+        sample_text_hi="सब कुछ बिल्कुल सामान्य लग रहा था, लेकिन एक अनदेखे सुराग ने पूरी कहानी पलट दी।",
         available=True,
     ),
     "male_hype": NarratorVoiceSpec(
@@ -81,6 +84,7 @@ NARRATOR_VOICES: dict[NarratorVoiceId, NarratorVoiceSpec] = {
         gender="male",
         tagline="Punchy, expressive high-retention male delivery for trending Reels & Shorts",
         sample_text="Wait three seconds and listen closely — nobody talks about what happened next.",
+        sample_text_hi="बस तीन सेकंड रुकिए और ध्यान से सुनिए — इसके आगे जो हुआ उसने सबको चौंका दिया!",
         available=True,
     ),
     "male_natural": NarratorVoiceSpec(
@@ -89,6 +93,7 @@ NARRATOR_VOICES: dict[NarratorVoiceId, NarratorVoiceSpec] = {
         gender="male",
         tagline="Warm, conversational American male voice for commentary & breakdowns",
         sample_text="Most people miss this detail completely, yet it explains everything they just said.",
+        sample_text_hi="ज़्यादातर लोग इस छोटी सी बात को अनदेखा कर देते हैं, जबकि यही असली वजह बताती है।",
         available=True,
     ),
     "male_british": NarratorVoiceSpec(
@@ -97,6 +102,7 @@ NARRATOR_VOICES: dict[NarratorVoiceId, NarratorVoiceSpec] = {
         gender="male",
         tagline="Crisp, refined British storyteller voice with classic documentary poise",
         sample_text="Behind closed doors, that single decision changed the outcome overnight.",
+        sample_text_hi="पर्दे के पीछे लिए गए उस एक फैसले ने रातों-रात पूरा नतीजा बदल दिया।",
         available=True,
     ),
     "female_story": NarratorVoiceSpec(
@@ -105,6 +111,7 @@ NARRATOR_VOICES: dict[NarratorVoiceId, NarratorVoiceSpec] = {
         gender="female",
         tagline="Vibrant, human female narrator with crisp cadence and natural emotion",
         sample_text="Nobody expected what happened next, until this one admission revealed the truth.",
+        sample_text_hi="किसी ने नहीं सोचा था कि आगे क्या होगा, जब तक इस एक सच ने सब कुछ साफ़ नहीं कर दिया।",
         available=True,
     ),
     "female_warm": NarratorVoiceSpec(
@@ -113,6 +120,7 @@ NARRATOR_VOICES: dict[NarratorVoiceId, NarratorVoiceSpec] = {
         gender="female",
         tagline="Smooth, natural conversational female voice with calm clarity",
         sample_text="Look closely at the exact moment their tone changes right before the twist.",
+        sample_text_hi="ध्यान से देखिए, ठीक इसी पल उनकी आवाज़ का अंदाज़ पूरी तरह बदल जाता है।",
         available=True,
     ),
 }
@@ -280,7 +288,14 @@ def _proportional_words(text: str, duration: float, offset_sec: float = 0.0) -> 
     tokens = [t for t in text.split() if t.strip()]
     if not tokens:
         return []
-    weights = [max(2.0, len(re.sub(r"[^A-Za-z0-9]", "", tok)) + (2.5 if tok[-1:] in ".!?" else 0.0)) for tok in tokens]
+    weights = [
+        max(
+            2.0,
+            len(re.sub(r"[^A-Za-z0-9\u0900-\u097F]", "", tok))
+            + (2.5 if tok[-1:] in ".!?।" else 0.0),
+        )
+        for tok in tokens
+    ]
     total_w = sum(weights) or float(len(tokens))
     t = float(offset_sec)
     words: list[TranscriptWord] = []
@@ -403,11 +418,19 @@ def _get_kokoro_engine(kokoro_dir: Path) -> Any:
         sess_opts = rt.SessionOptions()
         sess_opts.intra_op_num_threads = get_cpu_thread_budget()
         sess_opts.inter_op_num_threads = 1
-        sess = rt.InferenceSession(
-            str(model_file),
-            sess_options=sess_opts,
-            providers=["CPUExecutionProvider"],
-        )
+        providers = get_onnx_execution_providers()
+        try:
+            sess = rt.InferenceSession(
+                str(model_file),
+                sess_options=sess_opts,
+                providers=providers,
+            )
+        except Exception:
+            sess = rt.InferenceSession(
+                str(model_file),
+                sess_options=sess_opts,
+                providers=["CPUExecutionProvider"],
+            )
         espeak_cfg = EspeakConfig(
             lib_path=espeakng_loader.get_library_path(),
             data_path=espeakng_loader.get_data_path(),
@@ -425,6 +448,7 @@ def _synthesize_kokoro_onnx(
     speed: float,
     cache_dir: Path | None,
     allow_download: bool = True,
+    language: str = "en",
 ) -> tuple[list[tuple[str, float]], str] | None:
     """Synthesize natural human speech sentence-by-sentence via Kokoro-82M ONNX."""
     try:
@@ -436,11 +460,22 @@ def _synthesize_kokoro_onnx(
         _logger.debug("Kokoro engine unavailable (%s); using Windows TTS fallback", exc)
         return None
 
-    voice_key = profile.kokoro_voice
-    if voice_key not in kokoro.voices:
-        return None
+    resolved_lang = "hi" if (language == "hi" or contains_devanagari(text)) else "en"
+    if resolved_lang == "hi":
+        hi_candidates = (
+            ("hm_omega", "hm_psi") if profile.gender.lower() == "male" else ("hf_alpha", "hf_beta")
+        )
+        voice_key = next((v for v in hi_candidates if v in kokoro.voices), None)
+        if not voice_key:
+            return None
+        kokoro_lang = "hi"
+    else:
+        voice_key = profile.kokoro_voice
+        kokoro_lang = profile.kokoro_lang
+        if voice_key not in kokoro.voices:
+            return None
 
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", text.strip()) if s.strip()]
     if not sentences:
         sentences = [text]
 
@@ -459,7 +494,7 @@ def _synthesize_kokoro_onnx(
             sent,
             voice=voice_key,
             speed=max(0.75, min(1.50, float(speed))),
-            lang=profile.kokoro_lang,
+            lang=kokoro_lang,
             trim=True,
         )
         sr = int(sr_out or 24000)
@@ -507,14 +542,27 @@ def _synthesize_windows_winrt(
     raw_wav: Path,
     *,
     profile: _VoiceProfile,
+    language: str = "en",
 ) -> tuple[list[tuple[str, float]], str, str]:
-    """Synthesize via Windows 11 WinRT SpeechSynthesis (exposes Zira, Heera, Mark, David)."""
+    """Synthesize via Windows 11 WinRT SpeechSynthesis (supports EN and HI OneCore voices)."""
     marks_path = raw_wav.with_suffix(".winrt.marks.tsv")
     text_path = raw_wav.with_suffix(".winrt.txt")
     ps1_path = raw_wav.with_suffix(".winrt.ps1")
     text_path.write_text(text, encoding="utf-8")
 
-    preferred_ps = ", ".join(f'"{n.replace(chr(34), "")}"' for n in profile.preferred_names)
+    want_hi = language == "hi" or contains_devanagari(text)
+    if want_hi:
+        names = (
+            ("Microsoft Madhur", "Microsoft Hemant", "Hemant", "Microsoft Swara", "Microsoft Kalpana", "Kalpana", *profile.preferred_names)
+            if profile.gender.lower() == "male"
+            else ("Microsoft Swara", "Microsoft Kalpana", "Kalpana", "Microsoft Madhur", "Microsoft Hemant", *profile.preferred_names)
+        )
+        lang_pref_ps = f'$langVoices = @($voices | Where-Object {{ $_.Language -like "hi*" }}); if ($langVoices.Count -gt 0) {{ $gMatch = $langVoices | Where-Object {{ $_.Gender.ToString() -eq "{profile.gender}" }} | Select-Object -First 1; if ($gMatch) {{ $picked = $gMatch }} else {{ $picked = $langVoices[0] }} }}'
+    else:
+        names = profile.preferred_names
+        lang_pref_ps = ""
+
+    preferred_ps = ", ".join(f'"{n.replace(chr(34), "")}"' for n in names)
     ps_script = f"""$ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Media.SpeechSynthesis.SpeechSynthesizer, Windows.Media.SpeechSynthesis, ContentType = WindowsRuntime]
@@ -537,9 +585,12 @@ $synth = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer
 $voices = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices
 $preferred = @({preferred_ps})
 $picked = $null
-foreach ($p in $preferred) {{
-    $match = $voices | Where-Object {{ $_.DisplayName -like "*$p*" }} | Select-Object -First 1
-    if ($match) {{ $picked = $match; break }}
+{lang_pref_ps}
+if (-not $picked) {{
+    foreach ($p in $preferred) {{
+        $match = $voices | Where-Object {{ $_.DisplayName -like "*$p*" }} | Select-Object -First 1
+        if ($match) {{ $picked = $match; break }}
+    }}
 }}
 if (-not $picked) {{
     $picked = $voices | Where-Object {{ $_.Gender.ToString() -eq "{profile.gender}" }} | Select-Object -First 1
@@ -624,6 +675,7 @@ def _synthesize_windows_sapi5(
     *,
     profile: _VoiceProfile,
     rate: int,
+    language: str = "en",
 ) -> tuple[list[tuple[str, float]], str, str]:
     """Fallback synthesizer using Windows SAPI5 System.Speech.Synthesis."""
     marks_path = raw_wav.with_suffix(".marks.tsv")
@@ -631,16 +683,26 @@ def _synthesize_windows_sapi5(
     ps1_path = raw_wav.with_suffix(".synth.ps1")
     text_path.write_text(text, encoding="utf-8")
 
-    preferred_ps = ", ".join(f'"{n.replace(chr(34), "")}"' for n in profile.preferred_names)
+    want_hi = language == "hi" or contains_devanagari(text)
+    names = (
+        ("Hemant", "Kalpana", "Madhur", "Swara", *profile.preferred_names)
+        if want_hi
+        else profile.preferred_names
+    )
+    preferred_ps = ", ".join(f'"{n.replace(chr(34), "")}"' for n in names)
+    lang_sapi_ps = 'if (-not $pickedInfo) { $hiMatch = $installed | Where-Object { $_.VoiceInfo.Culture.Name -like "hi*" } | Select-Object -First 1; if ($hiMatch) { $pickedInfo = $hiMatch.VoiceInfo } }' if want_hi else ""
     ps_script = f"""$ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Speech
 $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
 $installed = @($synth.GetInstalledVoices() | Where-Object {{ $_.Enabled }})
 $preferred = @({preferred_ps})
 $pickedInfo = $null
-foreach ($p in $preferred) {{
-    $match = $installed | Where-Object {{ $_.VoiceInfo.Name -like "*$p*" }} | Select-Object -First 1
-    if ($match) {{ $pickedInfo = $match.VoiceInfo; break }}
+{lang_sapi_ps}
+if (-not $pickedInfo) {{
+    foreach ($p in $preferred) {{
+        $match = $installed | Where-Object {{ $_.VoiceInfo.Name -like "*$p*" }} | Select-Object -First 1
+        if ($match) {{ $pickedInfo = $match.VoiceInfo; break }}
+    }}
 }}
 if (-not $pickedInfo) {{
     $genderMatch = $installed | Where-Object {{ $_.VoiceInfo.Gender.ToString() -eq "{profile.gender}" }} | Select-Object -First 1
@@ -857,6 +919,7 @@ def synthesize_speech_with_timings(
     out_wav: Path,
     *,
     voice_id: NarratorVoiceId = "male_deep",
+    language: SupportedLanguage | None = None,
     speed: float = 1.0,
     cache_dir: Path | None = None,
     settings: Settings | None = None,
@@ -864,7 +927,7 @@ def synthesize_speech_with_timings(
     preferred_provider: str | None = None,
     cancel_check: Any = None,
 ) -> SynthesizedSpeech:
-    """Synthesize ``text`` to stereo 48kHz PCM WAV via Fish -> HeyGen -> Kokoro -> Windows.
+    """Synthesize ``text`` (English or Hindi) to stereo 48kHz PCM WAV via Fish -> HeyGen -> Kokoro -> Windows.
 
     Never sends secrets into cache metadata or returns diagnostic tones as speech.
     """
@@ -880,6 +943,10 @@ def synthesize_speech_with_timings(
         resolved_settings = resolved_settings.model_copy(update={"cache_dir": Path(cache_dir)})
 
     speak_text = _normalize_text_for_tts(text)
+    if language is not None:
+        resolved_lang: SupportedLanguage = "hi" if normalize_language_code(language, default="en") == "hi" else "en"
+    else:
+        resolved_lang = "hi" if contains_devanagari(speak_text) else "en"
     clamped_speed = max(0.75, min(1.50, float(speed)))
     profile = _VOICE_PROFILES.get(voice_id, _VOICE_PROFILES["male_deep"])
     out_wav.parent.mkdir(parents=True, exist_ok=True)
@@ -912,7 +979,7 @@ def synthesize_speech_with_timings(
                         "model": prov.model_id(resolved_settings),
                         "provider_voice": prov_voice,
                         "voice_id": voice_id,
-                        "language": "en",
+                        "language": resolved_lang,
                         "speed": round(clamped_speed, 3),
                         "sr": 48000,
                         "ch": 2,
@@ -977,14 +1044,26 @@ def synthesize_speech_with_timings(
 
                     attempts = 2 if getattr(prov, "is_remote", False) else 1
                     p_res = None
+                    synth_kwargs: dict[str, Any] = {
+                        "voice_id": voice_id,
+                        "speed": clamped_speed,
+                        "settings": resolved_settings,
+                        "cancel_check": cancel_check,
+                    }
+                    try:
+                        sig_params = inspect.signature(prov.synthesize_chunk).parameters
+                        if "language" in sig_params or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                        ):
+                            synth_kwargs["language"] = resolved_lang
+                    except Exception:
+                        pass
+
                     for attempt in range(attempts):
                         try:
                             p_res = prov.synthesize_chunk(
                                 chunk_text,
-                                voice_id=voice_id,
-                                speed=clamped_speed,
-                                settings=resolved_settings,
-                                cancel_check=cancel_check,
+                                **synth_kwargs,
                             )
                             break
                         except ProviderCancelledError:
@@ -1079,7 +1158,7 @@ def synthesize_speech_with_timings(
                                     "model": model_used,
                                     "provider_voice": prov_voice_key,
                                     "voice_id": voice_id,
-                                    "language": "en",
+                                    "language": resolved_lang,
                                     "speed": round(clamped_speed, 3),
                                     "sr": 48000,
                                     "ch": 2,

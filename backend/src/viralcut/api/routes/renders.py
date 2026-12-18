@@ -146,6 +146,7 @@ def _run_autopilot_task(
     music_track: str | None = None,
     speech_cleanup: bool = False,
     target_language: str | None = None,
+    source_language: str | None = None,
     bilingual: bool = False,
     split_two_speakers: bool = False,
     framing_mode: str = "auto",
@@ -159,11 +160,12 @@ def _run_autopilot_task(
     resolution_profile: str = "auto_source",
     fps_mode: str = "source",
     video_codec: str = "h264",
+    skip_transcription: bool = False,
 ) -> None:
     """Background worker executing the complete pipeline cleanly without shell strings."""
     from viralcut.core.schemas import CandidateClip
     from viralcut.fx.music_gen import get_music_track_path, get_sfx_dir
-    from viralcut.intelligence.stage import RankResult
+    from viralcut.intelligence.stage import RankResult, build_audio_energy_candidates
     from viralcut.projects.db import get_project, get_session_factory, update_render_job
 
     session_factory = get_session_factory(settings.resolved_database_url())
@@ -225,6 +227,13 @@ def _run_autopilot_task(
             "strict_under_1min": strict_under_1min,
             "clickbait_hooks": clickbait_hooks,
         }
+        effective_spoken_lang = source_language or proj_settings.get("spoken_language")
+        if effective_spoken_lang:
+            from viralcut.editing.translator import ALLOWED_SOURCE_LANGUAGES, normalize_language_code
+
+            norm_spoken = normalize_language_code(str(effective_spoken_lang), allow_auto=True, default="auto")
+            if norm_spoken in ALLOWED_SOURCE_LANGUAGES:
+                pipeline_settings_update["default_language"] = norm_spoken
         if target_duration:
             pipeline_settings_update["target_clip_duration"] = (
                 min(float(target_duration), 55.0) if strict_under_1min else float(target_duration)
@@ -278,20 +287,27 @@ def _run_autopilot_task(
             tier_crf = tier.crf_h265 if resolved_codec == "h265" else tier.crf_h264
             if _check_cancelled(session, job_id):
                 return
-            _set_job_progress(
-                session, job_id, progress=0.22,
-                stage_message="Transcribing speech & timestamps (faster-whisper)...",
-            )
+            eff_skip_stt = bool(skip_transcription or not burn_captions)
+            if eff_skip_stt:
+                _set_job_progress(
+                    session, job_id, progress=0.40,
+                    stage_message="Captions OFF — skipping Whisper speech-to-text for maximum speed...",
+                )
+            else:
+                _set_job_progress(
+                    session, job_id, progress=0.22,
+                    stage_message="Transcribing speech & timestamps (faster-whisper)...",
+                )
 
-            # 2. Transcribe
-            transcribe_stage = TranscriptionStage()
-            transcribe_stage.run(ctx)
-            if _check_cancelled(session, job_id):
-                return
-            _set_job_progress(
-                session, job_id, progress=0.45,
-                stage_message="Analyzing viral hooks, topics & speaker turns...",
-            )
+                # 2. Transcribe
+                transcribe_stage = TranscriptionStage()
+                transcribe_stage.run(ctx)
+                if _check_cancelled(session, job_id):
+                    return
+                _set_job_progress(
+                    session, job_id, progress=0.45,
+                    stage_message="Analyzing viral hooks, topics & speaker turns...",
+                )
 
             # 2b. Optional Privacy-Gated Cloud Visual Analysis (skips automatically if unapproved/disabled)
             try:
@@ -320,11 +336,20 @@ def _run_autopilot_task(
                     if c.id in selected_set
                 ]
                 if not matched:
-                    cand_stage = CandidateStage()
-                    cand_stage.run(ctx)
-                    rank_stage = RankStage()
-                    rank_result = rank_stage.run(ctx)
-                    matched = rank_result.candidates[:clips_count]
+                    if eff_skip_stt:
+                        matched = build_audio_energy_candidates(
+                            ingest_result.audio_path,
+                            float(media.duration or 30.0),
+                            count=clips_count,
+                            target_duration=target_duration,
+                            strict_under_1min=strict_under_1min,
+                        )
+                    else:
+                        cand_stage = CandidateStage()
+                        cand_stage.run(ctx)
+                        rank_stage = RankStage()
+                        rank_result = rank_stage.run(ctx)
+                        matched = rank_result.candidates[:clips_count]
                 if strict_under_1min:
                     matched = [
                         c.model_copy(update={"end": round(c.start + 59.0, 3)})
@@ -334,16 +359,25 @@ def _run_autopilot_task(
                     ]
                 ctx.artifacts["rank"] = RankResult(candidates=matched)
             else:
-                cand_stage = CandidateStage()
-                cand_stage.run(ctx)
-                rank_stage = RankStage()
-                rank_result = rank_stage.run(ctx)
-                final_cands = rank_result.candidates
+                if eff_skip_stt:
+                    final_cands = build_audio_energy_candidates(
+                        ingest_result.audio_path,
+                        float(media.duration or 30.0),
+                        count=clips_count,
+                        target_duration=target_duration,
+                        strict_under_1min=strict_under_1min,
+                    )
+                else:
+                    cand_stage = CandidateStage()
+                    cand_stage.run(ctx)
+                    rank_stage = RankStage()
+                    rank_result = rank_stage.run(ctx)
+                    final_cands = rank_result.candidates
                 if character_focus and character_focus.get("filter_clips_by_selected"):
                     from viralcut.vision.character_scanner import filter_candidates_by_characters
 
                     final_cands = filter_candidates_by_characters(final_cands, character_focus)
-                    ctx.artifacts["rank"] = RankResult(candidates=final_cands)
+                ctx.artifacts["rank"] = RankResult(candidates=final_cands)
                 db_ops.save_candidates(session, project_id, final_cands)
                 session.commit()
 
@@ -595,6 +629,7 @@ def start_autopilot(
     speech_cleanup: bool = Query(default=False),
     tighten_silence: bool = Query(default=False),
     target_language: str | None = Query(default=None),
+    source_language: str | None = Query(default=None),
     bilingual: bool = Query(default=False),
     split_two_speakers: bool = Query(default=False),
     framing_mode: str = Query(default="auto"),
@@ -607,6 +642,7 @@ def start_autopilot(
     resolution_profile: str = Query(default="auto_source"),
     fps_mode: str = Query(default="source"),
     video_codec: str = Query(default="h264"),
+    skip_transcription: bool = Query(default=False),
     user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
@@ -619,6 +655,14 @@ def start_autopilot(
             detail=f"Project '{project_id}' or source media not found.",
         )
     _enforce_render_quota(db, user, clips)
+    clean_target_lang, clean_source_lang = _validate_render_languages(
+        target_language=target_language,
+        source_language=source_language,
+    )
+    if clean_source_lang:
+        next_s = dict(project.settings_json or {})
+        next_s["spoken_language"] = clean_source_lang
+        project.settings_json = next_s
 
     job = db_ops.create_render_job(db, project_id)
 
@@ -638,7 +682,8 @@ def start_autopilot(
         burn_hook=burn_hook,
         music_track=music_track,
         speech_cleanup=speech_cleanup,
-        target_language=target_language,
+        target_language=clean_target_lang,
+        source_language=clean_source_lang,
         bilingual=bilingual,
         split_two_speakers=split_two_speakers,
         framing_mode=framing_mode,
@@ -651,6 +696,7 @@ def start_autopilot(
         resolution_profile=resolution_profile,
         fps_mode=fps_mode,
         video_codec=video_codec,
+        skip_transcription=bool(skip_transcription or (not captions) or caption_style == "none"),
     )
     queue_job = jobs.enqueue_job(
         db,
@@ -945,6 +991,7 @@ class BatchRenderRequest(BaseModel):
     music_track: str | None = None
     speech_cleanup: bool = False
     target_language: str | None = None
+    source_language: str | None = None
     bilingual: bool = False
     split_two_speakers: bool = False
     framing_mode: str = "auto"
@@ -957,6 +1004,7 @@ class BatchRenderRequest(BaseModel):
     resolution_profile: str = "auto_source"
     fps_mode: str = "source"
     video_codec: str = "h264"
+    skip_transcription: bool = False
 
 
 @router.post(
@@ -982,6 +1030,14 @@ def batch_render_clips(
 
     clips_count = len(payload.clip_ids) if payload.clip_ids else settings.clip_count
     _enforce_render_quota(db, user, clips_count)
+    clean_target_lang, clean_source_lang = _validate_render_languages(
+        target_language=payload.target_language,
+        source_language=payload.source_language,
+    )
+    if clean_source_lang:
+        next_s = dict(project.settings_json or {})
+        next_s["spoken_language"] = clean_source_lang
+        project.settings_json = next_s
 
     job = db_ops.create_render_job(db, project_id)
 
@@ -1003,7 +1059,8 @@ def batch_render_clips(
         hook_texts=payload.hook_texts,
         music_track=payload.music_track,
         speech_cleanup=payload.speech_cleanup,
-        target_language=payload.target_language,
+        target_language=clean_target_lang,
+        source_language=clean_source_lang,
         bilingual=payload.bilingual,
         split_two_speakers=payload.split_two_speakers,
         framing_mode=payload.framing_mode,
@@ -1016,6 +1073,7 @@ def batch_render_clips(
         resolution_profile=payload.resolution_profile,
         fps_mode=payload.fps_mode,
         video_codec=payload.video_codec,
+        skip_transcription=bool(payload.skip_transcription or (not payload.burn_captions) or payload.caption_style == "none"),
     )
     queue_job = jobs.enqueue_job(
         db,
@@ -1053,6 +1111,40 @@ def _coerce_fx_style(style: str | None) -> str | None:
         return None
 
 
+def _validate_render_languages(
+    *,
+    target_language: str | None = None,
+    source_language: str | None = None,
+) -> tuple[str | None, str | None]:
+    from viralcut.editing.translator import (
+        ALLOWED_SOURCE_LANGUAGES,
+        SUPPORTED_LANGUAGES,
+        normalize_language_code,
+    )
+
+    clean_target: str | None = None
+    if target_language is not None and target_language.strip():
+        norm_t = normalize_language_code(target_language, allow_auto=False, default="")
+        if norm_t not in SUPPORTED_LANGUAGES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unsupported caption language '{target_language}'. Only 'en' and 'hi' are supported.",
+            )
+        clean_target = norm_t
+
+    clean_source: str | None = None
+    if source_language is not None and source_language.strip():
+        norm_s = normalize_language_code(source_language, allow_auto=True, default="")
+        if norm_s not in ALLOWED_SOURCE_LANGUAGES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unsupported audio language '{source_language}'. Use 'auto', 'en', or 'hi'.",
+            )
+        clean_source = norm_s
+
+    return clean_target, clean_source
+
+
 def _build_render_payload(
     *,
     render_job_id: str,
@@ -1073,6 +1165,7 @@ def _build_render_payload(
     music_track: str | None = None,
     speech_cleanup: bool = False,
     target_language: str | None = None,
+    source_language: str | None = None,
     bilingual: bool = False,
     split_two_speakers: bool = False,
     framing_mode: str = "auto",
@@ -1085,6 +1178,7 @@ def _build_render_payload(
     resolution_profile: str = "auto_source",
     fps_mode: str = "source",
     video_codec: str = "h264",
+    skip_transcription: bool = False,
 ) -> dict[str, Any]:
     """Build the engine-independent JSON payload stored on the queued job."""
     resolved_style = _coerce_fx_style(style) or settings.fx_style
@@ -1105,6 +1199,7 @@ def _build_render_payload(
         "music_track": music_track,
         "speech_cleanup": speech_cleanup,
         "target_language": target_language,
+        "source_language": source_language,
         "bilingual": bilingual,
         "split_two_speakers": split_two_speakers,
         "framing_mode": framing_mode,
@@ -1117,6 +1212,7 @@ def _build_render_payload(
         "resolution_profile": resolution_profile,
         "fps_mode": fps_mode,
         "video_codec": video_codec,
+        "skip_transcription": skip_transcription,
         "explicit_style": style is not None,
         "settings_update": {"fx_style": resolved_style},
     }
@@ -1149,6 +1245,7 @@ def _execute_queued_job(payload: dict[str, Any], settings: Settings) -> str | No
         music_track=payload.get("music_track"),
         speech_cleanup=bool(payload.get("speech_cleanup", False)),
         target_language=payload.get("target_language"),
+        source_language=payload.get("source_language"),
         bilingual=bool(payload.get("bilingual", False)),
         split_two_speakers=bool(payload.get("split_two_speakers", False)),
         framing_mode=str(payload.get("framing_mode", "auto")),
@@ -1162,6 +1259,7 @@ def _execute_queued_job(payload: dict[str, Any], settings: Settings) -> str | No
         resolution_profile=str(payload.get("resolution_profile", "auto_source")),
         fps_mode=str(payload.get("fps_mode", "source")),
         video_codec=str(payload.get("video_codec", "h264")),
+        skip_transcription=bool(payload.get("skip_transcription", False)),
     )
     from viralcut.projects.db import get_session_factory
 

@@ -22,8 +22,10 @@ import {
   Wand2,
   Check,
   Cpu,
+  Smartphone,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
 import { useProgressEta } from "@/lib/eta";
 import { CAPTION_STYLE_OPTIONS, getCaptionStyleMeta } from "@/lib/styles";
 import {
@@ -43,6 +45,7 @@ import {
   ProviderStatus,
   RenderJob,
   Studio2EngineSpec,
+  SupportedLanguage,
   TransitionPack,
   TTSEngineChoice,
 } from "@/types";
@@ -140,6 +143,7 @@ export default function ProjectStudio2Page() {
 
   // Script & Voice Controls
   const [plan, setPlan] = useState<NarrationPlan | null>(null);
+  const [narrationLanguage, setNarrationLanguage] = useState<SupportedLanguage>("en");
   const [narrationStyle, setNarrationStyle] = useState<NarrationStyle>("viral_storyteller");
   const [targetDuration, setTargetDuration] = useState<number>(45);
   const [ttsProvider, setTtsProvider] = useState<TTSEngineChoice>("auto");
@@ -149,6 +153,7 @@ export default function ProjectStudio2Page() {
 
   // Trending Edits, VFX & Jumpy Caption Settings
   const [platform, setPlatform] = useState<string>("tiktok");
+  const [burnCaptions, setBurnCaptions] = useState<boolean>(true);
   const [captionStyle, setCaptionStyle] = useState<string>("tiktok_pop");
   const [captionAnimation, setCaptionAnimation] = useState<CaptionAnimStyle>("bounce");
   const [captionFontSize, setCaptionFontSize] = useState<number | null>(58);
@@ -173,6 +178,7 @@ export default function ProjectStudio2Page() {
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const [autoAuditionPace, setAutoAuditionPace] = useState<boolean>(true);
   const [latestJob, setLatestJob] = useState<RenderJob | null>(null);
+  const [phoneTarget, setPhoneTarget] = useState<SendToPhoneTarget | null>(null);
 
   const isJobActive = latestJob?.status === "pending" || latestJob?.status === "running";
   const jobEta = useProgressEta(
@@ -199,6 +205,9 @@ export default function ProjectStudio2Page() {
         if (pStat) setProviderStatus(pStat);
         if (pRes.available && pRes.plan) {
           setPlan(pRes.plan);
+          if (pRes.plan.language === "hi" || pRes.plan.language === "en") {
+            setNarrationLanguage(pRes.plan.language);
+          }
           setVoiceId(pRes.plan.voice_id);
           setNarrationStyle(pRes.plan.style);
           setTargetDuration(pRes.plan.target_duration_sec);
@@ -265,7 +274,8 @@ export default function ProjectStudio2Page() {
         spd,
         controller.signal,
         ttsProvider,
-        (meta) => setLastPreviewMeta(meta)
+        (meta) => setLastPreviewMeta(meta),
+        narrationLanguage
       );
       if (controller.signal.aborted) {
         URL.revokeObjectURL(url);
@@ -306,16 +316,21 @@ export default function ProjectStudio2Page() {
 
   const handleGenerateScript = async () => {
     setGeneratingScript(true);
+    const skipStt = !burnCaptions || captionStyle === "none";
     try {
       const generated = await api.generateStudio2Script(projectId, {
         style: narrationStyle,
+        language: narrationLanguage,
         voice_id: voiceId,
         target_duration_sec: targetDuration,
         voice_speed: voiceSpeed,
+        skip_transcription: skipStt,
       });
       setPlan(generated);
       toast.success(
-        `Generated ${generated.beats.length}-beat full-video script (~${targetDuration}s target) from spoken dialogues!`
+        skipStt
+          ? `Generated ${generated.beats.length}-beat visual script (~${targetDuration}s) — Whisper STT skipped!`
+          : `Generated ${generated.beats.length}-beat full-video script (~${targetDuration}s target) from spoken dialogues!`
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to generate narration script");
@@ -328,7 +343,12 @@ export default function ProjectStudio2Page() {
     if (!plan) return;
     setSavingPlan(true);
     try {
-      const saved = await api.saveStudio2Plan(projectId, { ...plan, voice_id: voiceId, style: narrationStyle });
+      const saved = await api.saveStudio2Plan(projectId, {
+        ...plan,
+        voice_id: voiceId,
+        style: narrationStyle,
+        language: narrationLanguage,
+      });
       setPlan(saved);
       toast.success("Saved Studio 2 narration script & beats!");
     } catch (err) {
@@ -345,15 +365,22 @@ export default function ProjectStudio2Page() {
     }
     setRendering(true);
     try {
-      const syncedPlan: NarrationPlan = { ...plan, voice_id: voiceId, style: narrationStyle };
+      const syncedPlan: NarrationPlan = {
+        ...plan,
+        voice_id: voiceId,
+        style: narrationStyle,
+        language: narrationLanguage,
+      };
       const job = await api.startStudio2Render(projectId, {
         plan: syncedPlan,
         voice_id: voiceId,
         tts_provider: ttsProvider,
+        language: narrationLanguage,
         voice_speed: voiceSpeed,
         original_audio_mode: originalAudioMode,
         platform,
-        caption_style: captionStyle,
+        burn_captions: burnCaptions && captionStyle !== "none",
+        caption_style: burnCaptions ? captionStyle : "none",
         caption_animation: captionAnimation,
         caption_font_size: captionFontSize,
         transition_pack: transitionPack,
@@ -601,9 +628,31 @@ export default function ProjectStudio2Page() {
         <div className="space-y-3 pt-3 border-t border-cf-border/60">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
-              1B · Narrator Persona &amp; Accent
+              1B · Narrator Language (EN / HI) &amp; Persona
             </span>
-            <div className="flex items-center gap-1 bg-cf-deep p-1 rounded-full border border-cf-border text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 bg-cf-deep p-1 rounded-full border border-cf-border text-xs">
+                {(
+                  [
+                    { id: "en", label: "English" },
+                    { id: "hi", label: "Hindi (हिन्दी)" },
+                  ] as const
+                ).map((langOpt) => (
+                  <button
+                    key={langOpt.id}
+                    type="button"
+                    onClick={() => setNarrationLanguage(langOpt.id)}
+                    className={`px-3 py-1 rounded-full font-medium transition-all cursor-pointer ${
+                      narrationLanguage === langOpt.id
+                        ? "bg-cf-accent text-cf-accent-ink font-semibold"
+                        : "text-cf-muted hover:text-cf-text"
+                    }`}
+                  >
+                    {langOpt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1 bg-cf-deep p-1 rounded-full border border-cf-border text-xs">
               {(
                 [
                   { id: "all", label: `All (${voices.length})` },
@@ -624,6 +673,7 @@ export default function ProjectStudio2Page() {
                   {tab.label}
                 </button>
               ))}
+              </div>
             </div>
           </div>
 
@@ -774,6 +824,19 @@ export default function ProjectStudio2Page() {
             </label>
           </div>
         </div>
+
+        <div className="cf-step-footer">
+          <span className="text-xs text-cf-muted">
+            Selected: <strong className="text-cf-text">{activeVoice?.name || voiceId}</strong> @ {voiceSpeed.toFixed(2)}x ({narrationLanguage.toUpperCase()})
+          </span>
+          <button
+            type="button"
+            onClick={() => document.getElementById("s2-script")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            className="cf-cta-next"
+          >
+            Next: Step 2 — Script &amp; Visual Beats ↓
+          </button>
+        </div>
       </Card>
 
       {/* Main 2-Column Workspace: Step 2 (Script & Beats) + Step 3 (Captions, VFX & Render) */}
@@ -856,6 +919,24 @@ export default function ProjectStudio2Page() {
                       )}
                     </div>
                     <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setPhoneTarget({
+                            jobId: latestJob.id,
+                            clipIndex: 0,
+                            title: plan?.title || `${project.name} · Narrated Reel`,
+                            defaultCaption:
+                              plan?.hook_headline ||
+                              plan?.beats?.[0]?.narration_text?.slice(0, 220) ||
+                              "",
+                          })
+                        }
+                      >
+                        <Smartphone className="w-3.5 h-3.5 text-cf-accent" />
+                        Send to phone
+                      </Button>
                       <a
                         href={api.getDownloadUrl(latestJob.id, 0)}
                         download={`studio2_narrated_${latestJob.id.slice(0, 6)}.mp4`}
@@ -920,21 +1001,8 @@ export default function ProjectStudio2Page() {
                   )}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                {plan && (
-                  <Button size="sm" variant="secondary" onClick={handleSavePlan} disabled={savingPlan}>
-                    {savingPlan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    Save Edits
-                  </Button>
-                )}
-                <Button size="sm" onClick={handleGenerateScript} disabled={generatingScript}>
-                  {generatingScript ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
-                  )}
-                  {plan ? "Regenerate Script" : "Analyze Dialogues & Write Script"}
-                </Button>
+              <div className="text-[11px] font-mono text-cf-dim">
+                Configure style &amp; duration below first
               </div>
             </div>
 
@@ -988,6 +1056,23 @@ export default function ProjectStudio2Page() {
                     </button>
                   ))}
                 </div>
+                <label className="flex items-center gap-2 pt-1 text-[11px] text-cf-muted cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!burnCaptions || captionStyle === "none"}
+                    onChange={(e) => {
+                      const noCaps = e.target.checked;
+                      setBurnCaptions(!noCaps);
+                      if (noCaps) {
+                        setCaptionStyle("none");
+                      } else if (captionStyle === "none") {
+                        setCaptionStyle("tiktok_pop");
+                      }
+                    }}
+                    className="accent-cf-accent"
+                  />
+                  <span>No Captions (Fast Mode · Skip Whisper STT &amp; caption burn)</span>
+                </label>
               </div>
             </div>
 
@@ -1160,6 +1245,34 @@ export default function ProjectStudio2Page() {
                 </Button>
               </div>
             )}
+
+            <div className="cf-step-footer">
+              <div className="flex flex-wrap items-center gap-2">
+                {plan && (
+                  <Button size="sm" variant="secondary" onClick={handleSavePlan} disabled={savingPlan}>
+                    {savingPlan ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    Save Script Edits
+                  </Button>
+                )}
+                <Button size="sm" variant={plan ? "secondary" : "primary"} onClick={handleGenerateScript} disabled={generatingScript}>
+                  {generatingScript ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  {plan ? "Regenerate Script" : "Analyze Dialogues & Write Script"}
+                </Button>
+              </div>
+              {plan && (
+                <button
+                  type="button"
+                  onClick={() => document.getElementById("s2-render")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                  className="cf-cta-next"
+                >
+                  Next: Step 3 — Captions, VFX &amp; Render →
+                </button>
+              )}
+            </div>
           </Card>
         </div>
 
@@ -1181,17 +1294,35 @@ export default function ProjectStudio2Page() {
             <div className="space-y-3 p-3.5 rounded-2xl bg-cf-deep/90 border border-cf-border">
               <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-cf-accent font-semibold">
                 <span>Jumpy TTS Narration Captions</span>
-                <span>word-by-word</span>
+                <label className="inline-flex items-center gap-1.5 text-[10px] font-mono text-cf-text cursor-pointer normal-case">
+                  <input
+                    type="checkbox"
+                    checked={burnCaptions && captionStyle !== "none"}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setBurnCaptions(on);
+                      if (!on) setCaptionStyle("none");
+                      else if (captionStyle === "none") setCaptionStyle("tiktok_pop");
+                    }}
+                    className="accent-cf-accent"
+                  />
+                  <span>{burnCaptions && captionStyle !== "none" ? "Captions ON" : "Captions OFF"}</span>
+                </label>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="cf-label">Caption Look</label>
                   <select
-                    value={captionStyle}
-                    onChange={(e) => setCaptionStyle(e.target.value)}
+                    value={burnCaptions ? captionStyle : "none"}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setCaptionStyle(v);
+                      setBurnCaptions(v !== "none");
+                    }}
                     className="cf-select text-xs"
                   >
+                    <option value="none">No Captions (Fast · Skip STT)</option>
                     {CAPTION_STYLE_OPTIONS.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.label}
@@ -1203,8 +1334,9 @@ export default function ProjectStudio2Page() {
                   <label className="cf-label">Jump Animation</label>
                   <select
                     value={captionAnimation}
+                    disabled={!burnCaptions || captionStyle === "none"}
                     onChange={(e) => setCaptionAnimation(e.target.value as CaptionAnimStyle)}
-                    className="cf-select text-xs"
+                    className="cf-select text-xs disabled:opacity-45"
                   >
                     {CAPTION_ANIMS.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -1218,11 +1350,13 @@ export default function ProjectStudio2Page() {
               {captionMeta && (
                 <div className="px-2.5 py-2 rounded bg-black/90 border border-cf-border/70 text-center">
                   <span
-                    className="text-sm font-extrabold tracking-tight uppercase"
+                    className={`text-sm font-extrabold tracking-tight ${narrationLanguage === "en" ? "uppercase" : ""}`}
                     style={{ color: captionMeta.primaryHex }}
                   >
-                    WAIT FOR{" "}
-                    <span style={{ color: captionMeta.accentHex }}>THIS! 🔥</span>
+                    {narrationLanguage === "hi" ? "आगे क्या हुआ " : "WAIT FOR "}
+                    <span style={{ color: captionMeta.accentHex }}>
+                      {narrationLanguage === "hi" ? "ज़रा देखिए! 🔥" : "THIS! 🔥"}
+                    </span>
                   </span>
                 </div>
               )}
@@ -1412,6 +1546,9 @@ export default function ProjectStudio2Page() {
           { id: "s2-render", label: "3. FX & Render" },
         ]}
       />
+      {phoneTarget && (
+        <SendToPhoneModal target={phoneTarget} onClose={() => setPhoneTarget(null)} />
+      )}
     </div>
   );
 }

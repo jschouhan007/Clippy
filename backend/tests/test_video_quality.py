@@ -124,7 +124,8 @@ def test_quality_tiers_and_encoder_args() -> None:
     nv_args = get_hw_encoder_args("h264_nvenc", crf=17, preset="slow")
     assert "h264_nvenc" in nv_args
     assert "-spatial-aq" in nv_args
-    assert "-temporal-aq" in nv_args
+    assert "-temporal-aq" not in nv_args
+    assert "-rc-lookahead" not in nv_args
 
     hevc_cpu = get_hw_encoder_args("h264_nvenc", crf=18, preset="slow", video_codec="h265", prefer_cpu_quality=True)
     assert "libx265" in hevc_cpu

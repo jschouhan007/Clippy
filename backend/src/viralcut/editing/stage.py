@@ -24,7 +24,7 @@ from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from viralcut.core.cache import StageCache
+from viralcut.core.cache import CacheKey, StageCache
 from viralcut.core.config import Settings
 from viralcut.core.exceptions import ViralCutError
 from viralcut.core.ffmpeg import FFmpegCancelledError, active_render_job, is_render_job_cancelled
@@ -318,6 +318,33 @@ class RenderStage(PipelineStage):
                     if derived:
                         effective_hook_texts[c.id] = derived
 
+        plan_cache_key = CacheKey.from_params(
+            source_hash=ctx.source_hash,
+            stage_name="edit_plan",
+            stage_version="1.0.0",
+            params={
+                "candidates": [(c.id, round(c.start, 3), round(c.end, 3)) for c in candidates],
+                "w": plan_config.width,
+                "h": plan_config.height,
+                "aspect": plan_config.aspect_ratio,
+                "strategy": plan_config.crop_strategy.value,
+                "framing_mode": plan_config.default_framing_mode,
+                "split": plan_config.split_two_speakers,
+                "overrides": self._crop_overrides or {},
+                "hooks": effective_hook_texts or {},
+                "char_focus": plan_config.character_focus or {},
+            },
+        )
+        if not self._force and cache.exists(plan_cache_key):
+            cached_plan = cache.get(plan_cache_key)
+            if isinstance(cached_plan, dict):
+                try:
+                    plan = EditPlan.model_validate(cached_plan)
+                    ctx.artifacts["edit_plan"] = plan
+                    return plan
+                except Exception:
+                    pass
+
         plan = build_edit_plan(
             candidates,
             source_hash=ctx.source_hash,
@@ -330,6 +357,7 @@ class RenderStage(PipelineStage):
             hook_texts=effective_hook_texts or None,
             audio_wav_path=audio_wav_path,
         )
+        cache.set(plan_cache_key, plan.model_dump(mode="json"))
         ctx.artifacts["edit_plan"] = plan
         return plan
 
@@ -513,13 +541,24 @@ class RenderStage(PipelineStage):
             caption_config = caption_config_for(fx_scene.caption)
 
         r_cfg = render_config or self._render_config()
-        font_override = None
-        if self._target_language:
-            from viralcut.editing.translator import SUPPORTED_LANGUAGES
+        words: list[Any] = []
+        transcript_result = self._resolve_transcript(ctx, cache)
+        source_lang = "en"
+        if transcript_result is not None:
+            words = flatten_words(transcript_result.transcript)
+            source_lang = getattr(transcript_result.transcript, "language", "en") or "en"
 
-            lang_info = SUPPORTED_LANGUAGES.get(self._target_language.lower())
-            if lang_info:
-                font_override = lang_info.get("font_hint")
+        from viralcut.editing.translator import SUPPORTED_LANGUAGES, normalize_language_code
+
+        norm_target = (
+            normalize_language_code(self._target_language, allow_auto=False, default="")
+            if self._target_language
+            else ""
+        )
+        norm_source = normalize_language_code(source_lang, allow_auto=False, default="en")
+        effective_cap_lang = norm_target or norm_source
+        lang_info = SUPPORTED_LANGUAGES.get(effective_cap_lang)
+        font_override = lang_info.get("font_hint") if effective_cap_lang == "hi" and lang_info else None
 
         brand_ass = self._brand_color_to_ass(getattr(r_cfg, "brand_color", None))
         safe_margin = getattr(instruction, "caption_safe_margin_v", None)
@@ -532,13 +571,10 @@ class RenderStage(PipelineStage):
             brand_highlight_ass=brand_ass,
             font_size_override=self._caption_font_size,
         )
+        if effective_cap_lang == "hi" and getattr(caption_config, "spacing", 0.0) != 0.0:
+            from dataclasses import replace as _cap_replace
 
-        words: list[Any] = []
-        transcript_result = self._resolve_transcript(ctx, cache)
-        source_lang = "en"
-        if transcript_result is not None:
-            words = flatten_words(transcript_result.transcript)
-            source_lang = getattr(transcript_result.transcript, "language", "en") or "en"
+            caption_config = _cap_replace(caption_config, spacing=0.0)
 
         if keep_ranges is not None:
             # Re-time words onto the tightened timeline (already clip-local).
@@ -561,17 +597,21 @@ class RenderStage(PipelineStage):
                 config=caption_config,
             )
 
-        # Optional local translation / bilingual subtitles
-        if self._target_language and self._target_language.lower() != source_lang.lower():
+        # Optional local translation / bilingual subtitles (strictly EN <-> HI)
+        if norm_target and norm_target != norm_source:
             from viralcut.editing.translator import translate_caption_track
 
             track, _eng = translate_caption_track(
                 track,
-                self._target_language,
-                source_lang=source_lang,
+                norm_target,
+                source_lang=norm_source,
                 bilingual=self._bilingual,
                 settings=self._resolve_settings(ctx),
             )
+            if norm_target == "hi":
+                from dataclasses import replace as _cap_replace
+
+                caption_config = _cap_replace(caption_config, font_name="Nirmala UI", spacing=0.0)
 
         # Only burn an opening hook banner when explicit custom hook_text was provided;
         # never auto-copy the first caption/transcript line across the top of the frame.

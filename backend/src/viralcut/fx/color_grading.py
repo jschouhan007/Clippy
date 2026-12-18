@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from viralcut.editing.captions import escape_ffmpeg_filter_path
 from viralcut.fx.keyframes import KeyframeTrack, compile_ffmpeg_expr
 
 __all__ = [
@@ -22,6 +21,25 @@ COLOR_LOOK_ALIASES: dict[str, str] = {
     "warm_vintage": "vintage",
     "cool_blue": "cool_cyber",
     "cinematic_vignette": "kodak_film",
+    "f_cinematic": "teal_orange",
+    "f_vivid": "vibrant",
+    "f_dark_moody": "moody_dark",
+    "f_noir": "noir_bw",
+    "f_sepia": "sepia",
+    "f_cold_blue": "cool_cyber",
+    "f_warm_gold": "golden_hour",
+    "f_pastel": "pastel_clean",
+    "f_cyberpunk": "cyberpunk",
+    "f_horror": "horror",
+    "f_bleach": "bleach_bypass",
+    "f_fade_matte": "fade_matte",
+    "f_vhs": "vhs",
+    "f_polaroid": "polaroid",
+    "f_invert": "invert",
+    "f_duotone": "duotone",
+    "f_posterize": "posterize",
+    "f_sketch": "sketch",
+    "f_sharpen_ai": "sharpen",
 }
 
 #: Curated FFmpeg color presets designed to preserve natural skin tones and TV/PC luma range.
@@ -43,12 +61,25 @@ COLOR_LOOKS: dict[str, str] = {
     "golden_hour": "eq=contrast=1.07:brightness=0.02:saturation=1.18,colorbalance=rs=0.09:gs=0.04:bs=-0.07",
     "moody_dark": "eq=contrast=1.16:brightness=-0.05:saturation=0.90,vignette=angle=PI/4.5",
     "pastel_clean": "eq=contrast=0.95:brightness=0.04:saturation=0.92,curves=all='0/0.04 0.5/0.54 1/0.96'",
+    "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,vignette=angle=PI/5",
+    "cold_blue": "eq=contrast=1.10:saturation=0.86,colorbalance=rs=-0.08:gs=0.0:bs=0.14:rh=-0.04:gh=0.0:bh=0.10",
+    "warm_gold": "eq=contrast=1.06:brightness=0.02:saturation=1.16,colorbalance=rs=0.10:gs=0.05:bs=-0.08",
+    "pastel": "eq=contrast=0.94:brightness=0.05:saturation=0.95,colorbalance=rs=0.04:gs=0.0:bs=0.04",
+    "cyberpunk": "eq=contrast=1.16:saturation=1.42,colorbalance=rs=0.06:gs=-0.06:bs=0.12:rh=-0.06:gh=0.04:bh=0.10",
+    "horror": "eq=contrast=1.20:brightness=-0.06:saturation=0.52,colorbalance=rs=0.10:gs=-0.04:bs=-0.04,vignette=angle=PI/4",
+    "bleach_bypass": "eq=contrast=1.28:saturation=0.62:brightness=-0.02,unsharp=5:5:0.75:5:5:0.0",
+    "fade_matte": "eq=contrast=0.96:saturation=0.88,curves=all='0/0.08 0.5/0.52 1/0.94'",
+    "vhs": "chromashift=cbh=3:crh=-3,eq=contrast=1.06:saturation=0.90,noise=alls=8:allf=t",
+    "polaroid": "eq=contrast=1.04:saturation=0.92,curves=all='0/0.06 1/0.95',colorbalance=rs=0.06:gs=0.03:bs=-0.04,vignette=angle=PI/5",
+    "duotone": "hue=s=0,colorbalance=rs=0.10:gs=-0.04:bs=0.14:rh=0.12:gh=0.04:bh=-0.08,eq=contrast=1.14",
+    "posterize": "elbg=l=16,edgedetect=low=0.1:high=0.3:mode=colormix",
+    "sketch": "hue=s=0,edgedetect=low=0.08:high=0.25,negate",
+    "invert": "negate",
     "cinematic_vignette": "eq=contrast=1.10:saturation=1.18,unsharp=3:3:0.45:3:3:0.0,vignette=angle=PI/5",
     "vignette": "vignette=angle=PI/5",
     "sharpen": "unsharp=5:5:0.8:5:5:0.0",
     "noir": "hue=s=0,eq=contrast=1.24:brightness=-0.02",
     "warm_vintage": "eq=saturation=1.05,colorbalance=rs=0.08:gs=0.04:bs=-0.06:rh=0.05:gh=0.02:bh=-0.05",
-    "cool_blue": "eq=contrast=1.10:saturation=1.15,colorbalance=rs=-0.05:gs=0.0:bs=0.10:rh=-0.03:gh=0.0:bh=0.08",
 }
 
 
@@ -125,6 +156,8 @@ def build_color_grade_filters(
     if lut_path:
         lp = Path(lut_path)
         if lp.is_file() and lp.suffix.lower() in (".cube", ".3dl"):
+            from viralcut.editing.captions import escape_ffmpeg_filter_path
+
             lut_f = f"lut3d=file={escape_ffmpeg_filter_path(lp)}"
             raw_filters.append(f"{lut_f}:{enable_clause}" if enable_clause else lut_f)
 

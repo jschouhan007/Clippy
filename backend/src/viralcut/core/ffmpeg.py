@@ -44,6 +44,7 @@ __all__ = [
     "clear_render_job_cancellation",
     "detect_hw_decoder",
     "detect_hw_encoder",
+    "get_clean_mp4_metadata_args",
     "get_hw_decoder_args",
     "get_hw_encoder_args",
     "is_render_job_cancelled",
@@ -478,15 +479,20 @@ def detect_hw_encoder(codec: str = "h264") -> str:
         logger.info("GPU encoder detection: no hardware encoders found, using %s", cpu_fallback)
         return cpu_fallback
 
-    # Test each candidate with a quick null encode (256x256 satisfies AMD AMF minimum surface size)
+    # Test each candidate with representative encoder flags (256x256 satisfies AMD AMF minimum surface size)
     for enc in candidates:
+        probe_extra = (
+            ["-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", "20", "-spatial-aq", "1", "-pix_fmt", "yuv420p"]
+            if enc in ("h264_nvenc", "hevc_nvenc")
+            else []
+        )
         try:
             test_result = subprocess.run(
                 [
                     ffmpeg_path,
                     "-hide_banner", "-loglevel", "error", "-y",
                     "-f", "lavfi", "-i", "nullsrc=s=256x256:d=0.1",
-                    "-c:v", enc, "-f", "null", "-",
+                    "-c:v", enc, *probe_extra, "-f", "null", "-",
                 ],
                 capture_output=True,
                 text=True,
@@ -594,23 +600,22 @@ def get_hw_encoder_args(
         else:
             use_enc = "libx265"
 
+    nvenc_preset = "p4" if preset in ("ultrafast", "veryfast", "fast", "medium") else "p5"
     if use_enc == "h264_nvenc":
         return [
             "-c:v", "h264_nvenc",
-            "-preset", "p6",
+            "-preset", nvenc_preset,
             "-tune", "hq",
             "-rc", "vbr",
             "-cq", str(crf),
             "-spatial-aq", "1",
-            "-temporal-aq", "1",
-            "-rc-lookahead", "20",
             "-profile:v", "high",
             "-pix_fmt", "yuv420p",
         ]
     if use_enc == "hevc_nvenc":
         return [
             "-c:v", "hevc_nvenc",
-            "-preset", "p6",
+            "-preset", nvenc_preset,
             "-tune", "hq",
             "-rc", "vbr",
             "-cq", str(crf),
@@ -666,3 +671,25 @@ def get_hw_encoder_args(
         "-profile:v", "high",
         "-pix_fmt", "yuv420p",
     ]
+
+
+def get_clean_mp4_metadata_args(*, with_audio: bool = True, bitexact: bool = True) -> list[str]:
+    """Return FFmpeg args that strip container/stream/chapter metadata and tool/encoder tags."""
+    args = [
+        "-map_metadata", "-1",
+        "-map_chapters", "-1",
+        "-metadata", "encoder=",
+        "-metadata", "creation_time=",
+        "-metadata:s:v:0", "encoder=",
+        "-metadata:s:v:0", "handler_name=VideoHandler",
+    ]
+    if with_audio:
+        args += [
+            "-metadata:s:a:0", "encoder=",
+            "-metadata:s:a:0", "handler_name=SoundHandler",
+        ]
+    if bitexact:
+        args += ["-fflags", "+bitexact", "-flags:v", "+bitexact"]
+        if with_audio:
+            args += ["-flags:a", "+bitexact"]
+    return args

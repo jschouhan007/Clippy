@@ -40,6 +40,7 @@ class WindowsLocalTTSProvider:
         speed: float,
         settings: Settings,
         cancel_check: CancelCheckFn | None = None,
+        language: str = "en",
     ) -> ProviderAudioResult:
         global _WINRT_RETRY_AT
         from viralcut.narration.tts import (
@@ -65,7 +66,9 @@ class WindowsLocalTTSProvider:
             used_winrt = False
             if time.monotonic() >= _WINRT_RETRY_AT:
                 try:
-                    raw_marks, picked_voice, _gender = _synthesize_windows_winrt(text, raw_wav, profile=profile)
+                    raw_marks, picked_voice, _gender = _synthesize_windows_winrt(
+                        text, raw_wav, profile=profile, language=language
+                    )
                     used_winrt = raw_wav.is_file() and raw_wav.stat().st_size >= 256
                 except subprocess.TimeoutExpired:
                     _WINRT_RETRY_AT = time.monotonic() + 300.0
@@ -79,6 +82,7 @@ class WindowsLocalTTSProvider:
                         raw_wav,
                         profile=profile,
                         rate=profile.sapi_rate,
+                        language=language,
                     )
                 except Exception as exc:
                     raise ProviderUnavailableError(

@@ -284,7 +284,7 @@ CONTENT_PROFILES: dict[str, ContentProfileSpec] = {
     "music_clip": ContentProfileSpec(
         id="music_clip",
         name="Music / Beat Clip",
-        description="BPM-locked visual pulses, waveform visualizer, teal-orange or cyber look & smooth dissolves.",
+        description="BPM-locked visual pulses, teal-orange or cyber look & smooth dissolves.",
         edit_style="cinematic",
         caption_preset="retro_arcade",
         caption_animation="pulse",

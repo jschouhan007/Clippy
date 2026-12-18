@@ -14,7 +14,7 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, getRemoteBackendConfig } from "@/lib/api";
 import { useProgressEta } from "@/lib/eta";
 import { ProbedUrlInfo } from "@/types";
 import { Card } from "@/components/ui/card";
@@ -43,6 +43,7 @@ export default function NewProjectPage() {
   const [videoUrl, setVideoUrl] = useState("");
   const [probingUrl, setProbingUrl] = useState(false);
   const [probedInfo, setProbedInfo] = useState<ProbedUrlInfo | null>(null);
+  const [usedLocalRelay, setUsedLocalRelay] = useState(false);
   const [maxHeightCap, setMaxHeightCap] = useState<number | null>(null); // null = highest available
 
   // Progress / submit state
@@ -79,6 +80,9 @@ export default function NewProjectPage() {
     setUploadStage("");
   };
 
+  const isYoutubeBotError = (msg: string) =>
+    /sign in to confirm|not a bot|--cookies|failed to probe video url|http error 403/i.test(msg);
+
   const handleProbeUrl = async () => {
     const clean = videoUrl.trim();
     if (!clean) {
@@ -87,19 +91,106 @@ export default function NewProjectPage() {
     }
     setProbingUrl(true);
     setProbedInfo(null);
+    setUsedLocalRelay(false);
     setTrimRange(null);
     try {
-      const info = await api.probeVideoUrl(clean);
+      let info: ProbedUrlInfo;
+      let viaRelay = false;
+      try {
+        info = await api.probeVideoUrl(clean);
+      } catch (probeErr) {
+        const msg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+        const remote = getRemoteBackendConfig();
+        if (remote && isYoutubeBotError(msg) && (await api.isLocalBackendReachable())) {
+          info = await api.probeVideoUrlLocal(clean);
+          viaRelay = true;
+        } else if (remote && isYoutubeBotError(msg)) {
+          throw new Error(
+            "YouTube blocked Colab's IP. Keep your local backend running (start_clipcat.bat) so ClipCat can auto-download via your PC home IP, or upload the MP4 file directly."
+          );
+        } else {
+          throw probeErr;
+        }
+      }
       setProbedInfo(info);
+      setUsedLocalRelay(viaRelay);
       setMaxHeightCap(null);
       if (!projectName.trim() && info.title) {
         setProjectName(info.title);
       }
-      toast.success(`Ready to trim & download (${info.best_quality_label})`);
+      toast.success(
+        viaRelay
+          ? `Colab IP was bot-blocked by YouTube — loaded via your PC home IP (${info.best_quality_label})!`
+          : `Ready to trim & download (${info.best_quality_label})`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not inspect video URL");
     } finally {
       setProbingUrl(false);
+    }
+  };
+
+  const ingestUrlViaLocalRelayToColab = async (
+    cleanUrl: string,
+    effectiveName: string,
+    trimArgs?: { start: number; end: number }
+  ) => {
+    setUploadStage("Downloading & trimming via your PC home IP...");
+    const localProj = await api.createProjectFromUrlLocal({
+      url: cleanUrl,
+      name: effectiveName,
+      max_height: maxHeightCap,
+      trim_start: trimArgs?.start ?? null,
+      trim_end: trimArgs?.end ?? null,
+    });
+    setActiveCreatedAt(localProj.created_at || null);
+
+    try {
+      while (true) {
+        await new Promise((r) => setTimeout(r, 1200));
+        const latest = await api.getProjectLocal(localProj.id);
+        setUploadProgress(Math.max(5, Math.min(50, Math.round((latest.progress ?? 0.05) * 50))));
+        setUploadStage(`PC Home IP: ${latest.stage_message || latest.status}`);
+
+        if (latest.status === "ready" || latest.status === "completed") {
+          break;
+        }
+        if (latest.status === "error" || latest.status === "failed") {
+          throw new Error(latest.error || "Local YouTube download failed");
+        }
+      }
+
+      setUploadProgress(52);
+      setUploadStage("Preparing trimmed MP4 for Colab T4 upload...");
+      const localFile = await api.fetchLocalSourceFile(localProj.id, effectiveName);
+
+      const colabProj = await api.createProject(effectiveName);
+      try {
+        await api.uploadAsset(
+          colabProj.id,
+          localFile,
+          (pct, loaded, total) => {
+            setUploadProgress(52 + Math.round(pct * 0.48));
+            const loadedMb = (loaded / (1024 * 1024)).toFixed(1);
+            const totalMb = (total / (1024 * 1024)).toFixed(1);
+            setUploadStage(`Uploading to Colab T4 (${loadedMb} / ${totalMb} MB)...`);
+          }
+        );
+      } catch (upErr) {
+        await api.deleteProject(colabProj.id).catch(() => {});
+        throw upErr;
+      }
+
+      setUploadProgress(100);
+      setUploadStage("Ready on Colab T4! Opening Creator Studio...");
+      toast.success(
+        trimArgs
+          ? `Downloaded via PC & sent (${formatTimecode(trimArgs.start)} → ${formatTimecode(trimArgs.end)}) to Colab T4!`
+          : "Downloaded via PC & sent to Colab T4!"
+      );
+      router.push(`/projects/${colabProj.id}`);
+    } finally {
+      await api.deleteProjectLocal(localProj.id).catch(() => {});
     }
   };
 
@@ -129,6 +220,11 @@ export default function NewProjectPage() {
         : undefined;
 
       try {
+        if (usedLocalRelay && getRemoteBackendConfig()) {
+          await ingestUrlViaLocalRelayToColab(cleanUrl, effectiveName, trimArgs);
+          return;
+        }
+
         const proj = await api.createProjectFromUrl({
           url: cleanUrl,
           name: effectiveName,
@@ -156,7 +252,17 @@ export default function NewProjectPage() {
             return;
           }
           if (latest.status === "error" || latest.status === "failed") {
-            throw new Error(latest.error || "YouTube / URL download failed");
+            const errMsg = latest.error || "YouTube / URL download failed";
+            if (
+              getRemoteBackendConfig() &&
+              isYoutubeBotError(errMsg) &&
+              (await api.isLocalBackendReachable())
+            ) {
+              await api.deleteProject(proj.id).catch(() => {});
+              await ingestUrlViaLocalRelayToColab(cleanUrl, effectiveName, trimArgs);
+              return;
+            }
+            throw new Error(errMsg);
           }
         }
       } catch (err) {
@@ -410,6 +516,7 @@ export default function NewProjectPage() {
                       setVideoUrl(e.target.value);
                       if (probedInfo) {
                         setProbedInfo(null);
+                        setUsedLocalRelay(false);
                         setTrimRange(null);
                       }
                     }}
@@ -450,6 +557,11 @@ export default function NewProjectPage() {
                         {probedInfo.uploader && (
                           <div className="text-[11px] text-cf-muted">
                             Channel: {probedInfo.uploader}
+                          </div>
+                        )}
+                        {usedLocalRelay && (
+                          <div className="text-[11px] font-mono text-cf-accent mt-0.5">
+                            Home-IP Relay active: downloads trimmed MP4 on PC, then auto-uploads to Colab T4
                           </div>
                         )}
                       </div>

@@ -518,13 +518,6 @@ export function EffectsMotionStudio({
           <Button size="sm" variant="ghost" onClick={handleRedo} disabled={redoStack.length === 0}>
             <Redo2 className="w-3.5 h-3.5" /> Redo
           </Button>
-          <Button size="sm" variant="secondary" onClick={handleSavePlan} disabled={saving || !plan}>
-            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-cf-accent" />}
-            Save Effect Plan
-          </Button>
-          <Button size="sm" onClick={async () => { await handleSavePlan(); onRenderClip(clip.id); }}>
-            <Film className="w-3.5 h-3.5" /> Export Clip
-          </Button>
         </div>
       </Card>
 
@@ -1239,6 +1232,32 @@ export function EffectsMotionStudio({
             )}
           </div>
         </div>
+      )}
+
+      {plan && (
+        <Card className="p-4 cf-step-footer mt-0">
+          <div className="text-xs text-cf-muted">
+            Save your timeline keyframes &amp; effects before exporting clip{" "}
+            <strong className="font-mono text-cf-accent">{clip.id}</strong>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={handleSavePlan} disabled={saving}>
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5 text-cf-accent" />}
+              Save Effect Plan
+            </Button>
+            <button
+              type="button"
+              onClick={async () => {
+                await handleSavePlan();
+                onRenderClip(clip.id);
+              }}
+              className="cf-cta-next"
+            >
+              <Film className="w-3.5 h-3.5" />
+              Save &amp; Export Clip
+            </button>
+          </div>
+        </Card>
       )}
     </div>
   );

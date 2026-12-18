@@ -223,12 +223,137 @@ def _load_cascades() -> dict[str, Any]:
 
 _YUNET_MODEL_PATH = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2023mar.onnx"
 _THREAD_YUNET = threading.local()
+_CUDA_YUNET_LOCK = threading.Lock()
+_CUDA_YUNET_INSTANCE: Any = None
+_YUNET_INPUT_SIZE = 640
+_YUNET_GRIDS: tuple[tuple[int, int, Any, Any], ...] | None = None
+
+
+def _get_yunet_grids() -> tuple[tuple[int, int, Any, Any], ...]:
+    """Precompute anchor-free YuNet grid coordinates for strides (8, 16, 32) on 640x640."""
+    global _YUNET_GRIDS
+    if _YUNET_GRIDS is None:
+        grids: list[tuple[int, int, Any, Any]] = []
+        for idx_s, stride in enumerate((8, 16, 32)):
+            cols = _YUNET_INPUT_SIZE // stride
+            gy, gx = np.meshgrid(np.arange(cols), np.arange(cols), indexing="ij")
+            grids.append((idx_s, stride, gx.reshape(-1), gy.reshape(-1)))
+        _YUNET_GRIDS = tuple(grids)
+    return _YUNET_GRIDS
+
+
+class _CudaOnnxYuNet:
+    """CUDA ONNX Runtime YuNet wrapper matching ``cv2.FaceDetectorYN.detect`` output format."""
+
+    def __init__(self, session: Any, *, score_threshold: float, nms_threshold: float = 0.30, top_k: int = 24) -> None:
+        self._session = session
+        self._input_name = session.get_inputs()[0].name
+        self._score_threshold = float(score_threshold)
+        self._nms_threshold = float(nms_threshold)
+        self._top_k = int(top_k)
+
+    def setInputSize(self, _size: tuple[int, int]) -> None:  # noqa: N802
+        return None
+
+    def detect(self, bgr: Any) -> tuple[int, Any]:
+        if bgr is None or getattr(bgr, "size", 0) == 0:
+            return 1, None
+        import cv2
+
+        h, w = bgr.shape[:2]
+        scale = min(_YUNET_INPUT_SIZE / float(max(1, w)), _YUNET_INPUT_SIZE / float(max(1, h)))
+        nw = max(1, int(round(w * scale)))
+        nh = max(1, int(round(h * scale)))
+        resized = bgr if (nw == w and nh == h) else cv2.resize(bgr, (nw, nh))
+        pad = np.zeros((_YUNET_INPUT_SIZE, _YUNET_INPUT_SIZE, 3), dtype=np.float32)
+        pad[:nh, :nw] = resized
+        inp = np.ascontiguousarray(pad.transpose(2, 0, 1)[None, ...], dtype=np.float32)
+
+        outs = self._session.run(None, {self._input_name: inp})
+        rows_all: list[list[float]] = []
+        thresh = self._score_threshold
+        for idx_s, stride, gx, gy in _get_yunet_grids():
+            cls = outs[idx_s][0].reshape(-1)
+            obj = outs[idx_s + 3][0].reshape(-1)
+            bbox = outs[idx_s + 6][0]
+            kps = outs[idx_s + 9][0]
+            scores = np.sqrt(np.clip(cls, 0.0, 1.0) * np.clip(obj, 0.0, 1.0))
+            mask = scores >= thresh
+            if not np.any(mask):
+                continue
+            gx_m = gx[mask]
+            gy_m = gy[mask]
+            bb_m = bbox[mask]
+            kp_m = kps[mask]
+            sc_m = scores[mask]
+            cx = (gx_m + bb_m[:, 0]) * stride / scale
+            cy = (gy_m + bb_m[:, 1]) * stride / scale
+            bw = np.exp(bb_m[:, 2]) * stride / scale
+            bh = np.exp(bb_m[:, 3]) * stride / scale
+            x1 = cx - bw * 0.5
+            y1 = cy - bh * 0.5
+            for k in range(len(cx)):
+                pts: list[float] = []
+                gxk = float(gx_m[k])
+                gyk = float(gy_m[k])
+                for j in range(5):
+                    pts.append((gxk + float(kp_m[k, 2 * j])) * stride / scale)
+                    pts.append((gyk + float(kp_m[k, 2 * j + 1])) * stride / scale)
+                rows_all.append([float(x1[k]), float(y1[k]), float(bw[k]), float(bh[k]), *pts, float(sc_m[k])])
+
+        if not rows_all:
+            return 1, None
+        keep = cv2.dnn.NMSBoxes(
+            [[r[0], r[1], r[2], r[3]] for r in rows_all],
+            [r[14] for r in rows_all],
+            thresh,
+            self._nms_threshold,
+            top_k=self._top_k,
+        )
+        if keep is None or len(keep) == 0:
+            return 1, None
+        kept_rows = np.asarray([rows_all[int(i)] for i in np.asarray(keep).reshape(-1)], dtype=np.float32)
+        return 1, kept_rows
+
+
+def _get_cuda_yunet_session() -> Any:
+    global _CUDA_YUNET_INSTANCE
+    if _CUDA_YUNET_INSTANCE is False:
+        return None
+    if _CUDA_YUNET_INSTANCE is not None:
+        return _CUDA_YUNET_INSTANCE
+    with _CUDA_YUNET_LOCK:
+        if _CUDA_YUNET_INSTANCE is False:
+            return None
+        if _CUDA_YUNET_INSTANCE is not None:
+            return _CUDA_YUNET_INSTANCE
+        try:
+            from viralcut.core.resources import get_onnx_execution_providers, has_cuda_gpu
+
+            if not has_cuda_gpu():
+                _CUDA_YUNET_INSTANCE = False
+                return None
+            import onnxruntime as ort
+
+            _CUDA_YUNET_INSTANCE = ort.InferenceSession(
+                str(_YUNET_MODEL_PATH),
+                providers=get_onnx_execution_providers(),
+            )
+            _logger.info("YuNet face detector offloaded to CUDA ONNX GPU")
+            return _CUDA_YUNET_INSTANCE
+        except Exception as exc:
+            _logger.debug("CUDA YuNet init failed, using OpenCV CPU fallback: %s", exc)
+            _CUDA_YUNET_INSTANCE = False
+            return None
 
 
 def _get_yunet_detector(scan_w: int, scan_h: int, score_threshold: float) -> Any:
-    """Return a thread-local ``cv2.FaceDetectorYN`` configured for ``(scan_w, scan_h)``."""
+    """Return a CUDA-ONNX or thread-local OpenCV ``FaceDetectorYN`` for ``(scan_w, scan_h)``."""
     if not _YUNET_MODEL_PATH.is_file():
         return None
+    cuda_sess = _get_cuda_yunet_session()
+    if cuda_sess is not None:
+        return _CudaOnnxYuNet(cuda_sess, score_threshold=score_threshold)
     try:
         import cv2
 

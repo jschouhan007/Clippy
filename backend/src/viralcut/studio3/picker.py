@@ -1,0 +1,1687 @@
+"""Manual Panel Picker + Synced Narration Reel Engine (Phases 2, 4, 5, 6).
+
+Implements:
+1. Background all-panel OCR with SHA-256 disk caching + watermark/credit/SFX cleaning.
+2. Persistent Selection management (autosave, out-of-order picks, per-panel fit/effect).
+3. Full-context, selected-only narration generation with strict JSON validation + repair.
+4. Per-panel TTS synthesis + zero-drift audio-driven timeline assembly.
+5. 9:16 1080x1920 (and 540x960 fast preview) renderer supporting ``contain_blur``,
+   ``fit_width``, ``cover``, and tall-panel ``pan_down`` + effects, captions, BGM & AMF GPU.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
+
+from viralcut.core.config import Settings, get_settings
+from viralcut.core.ffmpeg import (
+    active_render_job,
+    detect_hw_encoder,
+    get_clean_mp4_metadata_args,
+    get_hw_decoder_args,
+    get_hw_encoder_args,
+    run_ffmpeg,
+)
+from viralcut.core.hashing import hash_bytes
+from viralcut.core.logging import get_logger
+from viralcut.core.resources import (
+    apply_opencv_thread_cap,
+    get_cpu_thread_budget,
+    get_ffmpeg_thread_cap,
+    low_priority_worker_context,
+)
+from viralcut.editing.captions import escape_ffmpeg_filter_path
+from viralcut.fx.color_grading import build_color_grade_filters
+from viralcut.fx.transitions import build_xfade_concat_chains
+from viralcut.studio3.analyzer import run_rapidocr_on_image
+from viralcut.studio3.audio_fx import ensure_studio3_sfx_library, get_sfx_path, resolve_music_track
+from viralcut.studio3.captions_ass import build_caption_config_for_style, build_studio3_subtitles
+from viralcut.studio3.panels import _compute_panel_metrics, _crop_bgr_to_aspect_focal
+from viralcut.studio3.renderer import (
+    _STUDIO3_TX_TO_XFADE,
+    _build_master_voice_wav,
+    _ensure_speedlines_overlay_png,
+)
+from viralcut.studio3.schemas import (
+    CaptionRenderConfig,
+    NarrationScript,
+    OcrBlockRecord,
+    PanelRecord,
+    PanelSelectionDocument,
+    PanelSelectionItem,
+    PickerEffectMode,
+    PickerFitMode,
+    ScriptBeat,
+    StripManifest,
+    StripRawSlice,
+    StripTileInfo,
+    Studio3Job,
+    Studio3Language,
+    Studio3PresetId,
+    Studio3RenderOutputs,
+    TimelinePanelClip,
+)
+from viralcut.studio3.scriptwriter import _PRESET_PROMPTS, _call_script_llm, _lang_directive
+from viralcut.studio3.storage import (
+    clear_studio3_cancellation,
+    get_studio3_job_dirs,
+    is_studio3_cancelled,
+    load_selection,
+    load_studio3_job,
+    save_selection,
+    save_studio3_job,
+    update_studio3_job_status,
+)
+from viralcut.studio3.voice import synthesize
+
+__all__ = [
+    "PickerCancelledError",
+    "PickerError",
+    "build_continuous_strip",
+    "capture_strip_viewport",
+    "clean_ocr_text_lines",
+    "compute_selection_timeline_math",
+    "generate_selection_narration",
+    "get_or_init_selection",
+    "load_or_build_continuous_strip",
+    "render_selection_reel",
+    "run_background_ocr_all_panels",
+    "snap_strip_window",
+    "synthesize_selection_tts",
+]
+
+_logger = get_logger("studio3.picker")
+
+# Scanlation credit / watermark patterns stripped from panel OCR output
+_WATERMARK_RE = re.compile(
+    r"(join\s+our\s+discord|discord\.gg|https?://|www\.|\.com\b|\.io\b|\.net\b|"
+    r"\.xyz\b|read\s+(more|at|on|first)|translated\s+by|typeset\s+by|cleaned\s+by|"
+    r"proofread\s+by|patreon|ko-fi|mangak|asurascans|reaperscans|flamecomics|"
+    r"to\s+be\s+continued|end\s+of\s+chapter|credits?\s+page)",
+    re.IGNORECASE,
+)
+
+_PURE_SFX_RE = re.compile(
+    r"^[\W_]*(?:bam|boom|crack|crash|thud|whoosh|slash|swipe|swoosh|bang|"
+    r"slam|drip|clack|snap|roar|gasp|sigh|hiss|buzz|ding|ring|pop|"
+    r"ba-?dum|du-?dum|wham|pow|kaboom|shing|tsk|hm+|uh+|ah+|oh+)[\W_!?.~]*$",
+    re.IGNORECASE,
+)
+
+
+class PickerError(RuntimeError):
+    """Raised when Manual Panel Picker OCR, narration, TTS, or render fails."""
+
+
+class PickerCancelledError(PickerError):
+    """Raised when a Manual Panel Picker synthesis or render is cancelled."""
+
+
+class _RawPickerNarrationItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    panel_id: str
+    narration: str = ""
+
+
+class _RawPickerNarrationList(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    items: list[_RawPickerNarrationItem] = Field(default_factory=list)
+
+
+def _get_ocr_cache_dir(settings: Settings | None = None) -> Path:
+    cfg = settings or get_settings()
+    d = cfg.resolved_cache_dir() / "studio3_ocr_cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _get_picker_prep_cache_dir(settings: Settings | None = None) -> Path:
+    cfg = settings or get_settings()
+    d = cfg.resolved_cache_dir() / "studio3_picker_prep"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def clean_ocr_text_lines(
+    raw_lines: list[str],
+    *,
+    keep_sfx: bool = False,
+) -> tuple[str, list[str]]:
+    """Strip scanlation credits/watermarks, dedupe, and separate pure SFX noise."""
+    seen: set[str] = set()
+    speech_lines: list[str] = []
+    sfx_lines: list[str] = []
+
+    for raw in raw_lines:
+        txt = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if len(txt) < 2:
+            continue
+        if _WATERMARK_RE.search(txt):
+            continue
+        # Skip pure punctuation/numbers clutter
+        if not re.search(r"[a-zA-Z0-9\u0900-\u097f]", txt):
+            continue
+        key = txt.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+
+        if _PURE_SFX_RE.match(txt) or (len(txt) <= 8 and txt.isupper() and txt.endswith("!")):
+            sfx_lines.append(txt)
+            if keep_sfx:
+                speech_lines.append(f"[{txt}]")
+            continue
+
+        speech_lines.append(txt)
+
+    merged = re.sub(r"\s+", " ", " ".join(speech_lines)).strip()
+    return merged, sfx_lines
+
+
+def _bbox_from_polygon(poly: list[list[float]]) -> list[int]:
+    if not poly:
+        return [0, 0, 0, 0]
+    xs = [float(pt[0]) for pt in poly if len(pt) >= 2]
+    ys = [float(pt[1]) for pt in poly if len(pt) >= 2]
+    if not xs or not ys:
+        return [0, 0, 0, 0]
+    x0, x1 = int(round(min(xs))), int(round(max(xs)))
+    y0, y1 = int(round(min(ys))), int(round(max(ys)))
+    return [x0, y0, max(1, x1 - x0), max(1, y1 - y0)]
+
+
+def run_background_ocr_all_panels(
+    job_id: str,
+    *,
+    force: bool = False,
+    include_sfx: bool = False,
+    settings: Settings | None = None,
+) -> Studio3Job:
+    """Run hash-cached RapidOCR across all panels in reading order without blocking UI."""
+    cfg = settings or get_settings()
+    apply_opencv_thread_cap()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    if not job.panels:
+        return job
+
+    cache_dir = _get_ocr_cache_dir(cfg)
+    rtl = False  # Manhwa webtoons are top-to-bottom, left-to-right
+
+    # Mark pending downloaded panels running (skip strip captures — OCR always runs on raw scraped splits)
+    targets: list[tuple[int, PanelRecord]] = []
+    for i, p in enumerate(job.panels):
+        if p.is_strip_capture:
+            continue
+        if force or p.ocr_status in {"pending", "failed"}:
+            p.ocr_status = "running"
+            targets.append((i, p))
+    if targets:
+        save_studio3_job(job, cfg)
+
+    def _ocr_worker(args: tuple[int, PanelRecord]) -> tuple[int, str, str, list[OcrBlockRecord], list[str], str]:
+        idx, pan = args
+        if is_studio3_cancelled(job_id):
+            return idx, "failed", pan.ocr_text, pan.ocr_blocks, pan.ocr_sfx_lines, pan.ocr_raw_text
+        pan_p = Path(pan.panel_path) if pan.panel_path else None
+        raw_p = Path(pan.raw_path) if pan.raw_path else None
+        p_path = pan_p if (pan_p is not None and pan_p.is_file()) else (raw_p or Path(""))
+        if not p_path.is_file():
+            return idx, "failed", "", [], [], ""
+
+        sha = hash_bytes(p_path.read_bytes())
+        cache_file = cache_dir / f"{sha}.json"
+        if not force and cache_file.is_file():
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                raw_lines = [str(b.get("text", "")) for b in cached.get("blocks", [])]
+                cleaned, sfx_l = clean_ocr_text_lines(raw_lines, keep_sfx=include_sfx)
+                blocks = [OcrBlockRecord.model_validate(b) for b in cached.get("blocks", [])]
+                return idx, "cached", cleaned, blocks, sfx_l, cached.get("raw_text", "")
+            except Exception:
+                pass
+
+        img = cv2.imread(str(p_path), cv2.IMREAD_COLOR)
+        if img is None:
+            return idx, "failed", "", [], [], ""
+
+        txt, polys, conf = run_rapidocr_on_image(img, slot=idx)
+        raw_lines = [line.strip() for line in (txt or "").split("|") if line.strip()]
+        blocks_list: list[OcrBlockRecord] = []
+        if raw_lines and polys and len(raw_lines) == len(polys):
+            paired = [
+                {"poly": polys[k], "text": raw_lines[k], "conf": conf}
+                for k in range(len(raw_lines))
+            ]
+            if rtl:
+                paired.sort(key=lambda d: (round(_bbox_from_polygon(d["poly"])[1] / 40.0), -_bbox_from_polygon(d["poly"])[0]))
+            blocks_list = [
+                OcrBlockRecord(
+                    text=d["text"],
+                    bbox=_bbox_from_polygon(d["poly"]),
+                    conf=round(max(0.0, min(1.0, float(d["conf"]))), 3),
+                )
+                for d in paired
+            ]
+        elif raw_lines:
+            blocks_list = [OcrBlockRecord(text=t, bbox=[0, 0, 0, 0], conf=round(conf, 3)) for t in raw_lines]
+
+        cleaned, sfx_l = clean_ocr_text_lines([b.text for b in blocks_list], keep_sfx=include_sfx)
+        raw_joined = " | ".join(b.text for b in blocks_list)
+        try:
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "sha256": sha,
+                        "raw_text": raw_joined,
+                        "blocks": [b.model_dump(mode="json") for b in blocks_list],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        return idx, "done", cleaned, blocks_list, sfx_l, raw_joined
+
+    if targets:
+        workers = max(1, min(2, get_cpu_thread_budget()))
+        with low_priority_worker_context(low_priority=True):
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(_ocr_worker, targets))
+
+        fresh = load_studio3_job(job_id, cfg) or job
+        for idx, st, cleaned, blocks_list, sfx_l, raw_joined in results:
+            if idx < len(fresh.panels):
+                p = fresh.panels[idx]
+                p.ocr_status = st  # type: ignore[assignment]
+                p.ocr_raw_text = raw_joined
+                # Preserve manual edits unless forced or blank
+                if force or not p.ocr_text.strip():
+                    p.ocr_text = cleaned
+                p.ocr_blocks = blocks_list
+                p.ocr_sfx_lines = sfx_l
+        save_studio3_job(fresh, cfg)
+        return fresh
+    return job
+
+
+def get_or_init_selection(
+    job_id: str,
+    settings: Settings | None = None,
+) -> PanelSelectionDocument:
+    """Return persistent selection.json or initialize defaults from job.settings."""
+    cfg = settings or get_settings()
+    existing = load_selection(job_id, cfg)
+    if existing is not None:
+        return existing
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    doc = PanelSelectionDocument(
+        job_id=job_id,
+        tone=job.settings.preset,
+        language=job.settings.language,
+        voice_id=job.settings.voice_id,
+        voice_engine=job.settings.voice_engine,
+        voice_speed=job.settings.voice_speed,
+        voice_pitch_semitones=job.settings.voice_pitch_semitones,
+    )
+    return save_selection(job_id, doc, cfg)
+
+
+def _fallback_panel_narration(
+    panel: PanelRecord,
+    *,
+    is_first: bool,
+    language: Studio3Language,
+) -> str:
+    txt = (panel.ocr_text or "").strip()
+    if txt:
+        clean = re.sub(r"\s+", " ", txt).strip()
+        if len(clean) > 150:
+            clean = clean[:147].rsplit(" ", 1)[0] + "..."
+        return clean
+    if language == "hi":
+        return "एक पल में पूरा माहौल बदल जाता है।" if is_first else "अचानक कहानी नया मोड़ लेती है।"
+    if language == "hinglish":
+        return "Ek second mein poora scene badal jaata hai." if is_first else "Achanak kahani naya mod leti hai."
+    return "Watch closely — this moment changes everything." if is_first else "Tension rises as the next moment hits."
+
+
+def generate_selection_narration(
+    job_id: str,
+    *,
+    tone: Studio3PresetId | None = None,
+    language: Studio3Language | None = None,
+    words_per_panel: int | None = None,
+    allow_spoilers: bool | None = None,
+    include_sfx_ocr: bool | None = None,
+    target_panel_id: str | None = None,
+    settings: Settings | None = None,
+) -> PanelSelectionDocument:
+    """Generate synced per-panel narration: full chapter OCR context -> selected panels ONLY in selected order."""
+    cfg = settings or get_settings()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    sel = get_or_init_selection(job_id, cfg)
+    if not sel.items:
+        raise PickerError("Select at least one panel in the Panel Picker before generating narration.")
+
+    eff_tone: Studio3PresetId = tone or sel.tone or "recap_narrator"
+    eff_lang: Studio3Language = language or sel.language or "en"
+    eff_wpp = max(6, min(40, int(words_per_panel or sel.words_per_panel or 16)))
+    eff_spoilers = bool(allow_spoilers if allow_spoilers is not None else sel.allow_spoilers)
+    eff_sfx = bool(include_sfx_ocr if include_sfx_ocr is not None else sel.include_sfx_ocr)
+
+    sel.tone = eff_tone
+    sel.language = eff_lang
+    sel.words_per_panel = eff_wpp
+    sel.allow_spoilers = eff_spoilers
+    sel.include_sfx_ocr = eff_sfx
+
+    panel_by_id = {p.id: p for p in job.panels}
+    # Full ordered chapter text (original scraped splits only, excluding user-ignored ad/credit panels)
+    ctx_lines: list[str] = []
+    for idx, p in enumerate(job.panels, start=1):
+        if p.ignored or p.is_strip_capture:
+            continue
+        ocr_s = (p.ocr_text or "").strip()
+        if eff_sfx and p.ocr_sfx_lines:
+            ocr_s = (ocr_s + " " + " ".join(f"[{s}]" for s in p.ocr_sfx_lines)).strip()
+        ctx_lines.append(f"[P{idx} | id={p.id}] {ocr_s or '(silent visual panel)'}")
+    chapter_ctx = "\n".join(ctx_lines[:120])
+
+    # Selected panels strictly in user's selection order (supports out-of-order picks!)
+    target_items = [it for it in sel.items if (target_panel_id is None or it.panel_id == target_panel_id)]
+    selected_spec = []
+    for ord_i, it in enumerate(sel.items):
+        pan = panel_by_id.get(it.panel_id)
+        selected_spec.append(
+            {
+                "selection_order": ord_i + 1,
+                "panel_id": it.panel_id,
+                "panel_ocr": (pan.ocr_text if pan else "")[:260],
+                "is_silent": it.is_silent,
+                "edit_this_one": (target_panel_id is None or it.panel_id == target_panel_id),
+            }
+        )
+
+    spoiler_rule = (
+        "You may foreshadow or reference later chapter twists."
+        if eff_spoilers
+        else "NO SPOILERS beyond the panel currently shown — only narrate what has happened up to that panel."
+    )
+
+    sys_prompt = (
+        "You are an expert viral Manhwa Shorts scriptwriter.\n"
+        f"Tone: {_PRESET_PROMPTS[eff_tone]}\n"
+        f"{_lang_directive(eff_lang)}\n"
+        "RULES:\n"
+        "1. Read ALL panels in chapter_context for full story understanding, but write narration ONLY for the selected_panels, in their EXACT selected order.\n"
+        "2. First selected panel must open with a punchy storytelling hook.\n"
+        f"3. Keep each panel's narration around {eff_wpp} spoken words (range {max(5, eff_wpp - 5)}-{eff_wpp + 7} words). Bridge skipped panels smoothly.\n"
+        f"4. {spoiler_rule}\n"
+        "5. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a short atmospheric bridge.\n"
+        '6. Return strictly valid JSON: {"items":[{"panel_id":"p001","narration":"..."}]}. Every selected panel_id MUST appear once in the exact same order.\n'
+    )
+    user_prompt = (
+        f"Series/Title: {job.source_attribution.title or job.name}\n"
+        f"Selected Panels (in playback order): {json.dumps(selected_spec, ensure_ascii=False)}\n\n"
+        f"Full Chapter Context (all panels in reading order):\n{chapter_ctx}"
+    )
+
+    mapped_narrations: dict[str, str] = {}
+    llm_res = _call_script_llm(
+        sys_prompt=sys_prompt,
+        user_prompt=user_prompt,
+        settings=cfg,
+        schema_cls=_RawPickerNarrationList,
+    )
+
+    # Validate returned panel coverage (retry once with repair prompt if needed)
+    expected_ids = [it.panel_id for it in target_items]
+    if llm_res is not None:
+        raw_list, _model = llm_res
+        for entry in raw_list.items:
+            if entry.panel_id in panel_by_id:
+                mapped_narrations[entry.panel_id] = entry.narration.strip()[:360]
+
+        missing = [pid for pid in expected_ids if pid not in mapped_narrations]
+        if missing and len(expected_ids) > 1:
+            repair_prompt = (
+                f"Your JSON missed panel_ids {missing}. Return strictly JSON "
+                '{"items":[{"panel_id":"...","narration":"..."}]} covering ALL selected panel_ids: '
+                f"{json.dumps(expected_ids)}"
+            )
+            rep_res = _call_script_llm(
+                sys_prompt=sys_prompt,
+                user_prompt=repair_prompt + "\n\n" + user_prompt,
+                settings=cfg,
+                schema_cls=_RawPickerNarrationList,
+            )
+            if rep_res is not None:
+                for entry in rep_res[0].items:
+                    if entry.panel_id in panel_by_id and entry.panel_id not in mapped_narrations:
+                        mapped_narrations[entry.panel_id] = entry.narration.strip()[:360]
+
+    for idx, it in enumerate(sel.items):
+        if target_panel_id is not None and it.panel_id != target_panel_id:
+            continue
+        if it.is_silent:
+            it.narration_text = ""
+            continue
+        pan = panel_by_id.get(it.panel_id)
+        nar = mapped_narrations.get(it.panel_id, "").strip()
+        if not nar and pan is not None:
+            nar = _fallback_panel_narration(pan, is_first=(idx == 0), language=eff_lang)
+        it.narration_text = nar
+        # Reset stale audio when narration changes
+        it.audio_path = None
+        it.audio_duration_s = 0.0
+        it.word_timings = []
+
+    return save_selection(job_id, sel, cfg)
+
+
+def synthesize_selection_tts(
+    job_id: str,
+    *,
+    voice_id: str | None = None,
+    voice_engine: str | None = None,
+    voice_speed: float | None = None,
+    voice_pitch_semitones: float | None = None,
+    force: bool = False,
+    skip_word_align: bool | None = None,
+    settings: Settings | None = None,
+) -> PanelSelectionDocument:
+    """Synthesize per-panel TTS WAV + word timings for selected items (reusing unchanged WAVs)."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    sel = get_or_init_selection(job_id, cfg)
+    if not sel.items:
+        raise PickerError("No panels selected in timeline strip.")
+
+    eff_voice = (voice_id or sel.voice_id or "male_deep").strip()
+    eff_eng = (voice_engine or sel.voice_engine or "auto").strip()
+    eff_speed = float(voice_speed if voice_speed is not None else sel.voice_speed or 1.04)
+    eff_pitch = float(
+        voice_pitch_semitones
+        if voice_pitch_semitones is not None
+        else sel.voice_pitch_semitones or 0.0
+    )
+
+    voice_changed = (
+        eff_voice != (sel.voice_id or "male_deep")
+        or eff_eng != (sel.voice_engine or "auto")
+        or abs(eff_speed - float(sel.voice_speed or 1.04)) > 1e-4
+        or abs(eff_pitch - float(sel.voice_pitch_semitones or 0.0)) > 1e-4
+    )
+
+    sel.voice_id = eff_voice
+    sel.voice_engine = eff_eng
+    sel.voice_speed = eff_speed
+    sel.voice_pitch_semitones = eff_pitch
+
+    clear_studio3_cancellation(job_id)
+    update_studio3_job_status(
+        job_id,
+        status="voicing",
+        progress=0.1,
+        stage_message=f"Synthesizing synced audio for {len(sel.items)} selected panels...",
+        clear_errors=True,
+        settings=cfg,
+    )
+
+    with low_priority_worker_context(low_priority=True):
+        for idx, item in enumerate(sel.items):
+            if is_studio3_cancelled(job_id):
+                raise PickerCancelledError("Voice synthesis cancelled by user.")
+            txt = (item.narration_text or "").strip()
+            if item.is_silent or not txt:
+                item.audio_path = None
+                item.audio_duration_s = 0.0
+                item.word_timings = []
+                continue
+            existing_wav = Path(item.audio_path) if item.audio_path else None
+            if (
+                not force
+                and not voice_changed
+                and existing_wav is not None
+                and existing_wav.is_file()
+                and float(item.audio_duration_s or 0.0) > 0.0
+            ):
+                continue
+            wav_p = dirs.audio_dir / f"sel_{idx + 1:03d}_{item.panel_id}.wav"
+            should_skip_align = (
+                bool(skip_word_align)
+                if skip_word_align is not None
+                else (not sel.burn_captions or sel.caption_style == "none")
+            )
+            v_res = synthesize(
+                txt,
+                voice=eff_voice,
+                speed=eff_speed,
+                emotion="intense" if idx == 0 else "neutral",
+                pitch_semitones=eff_pitch,
+                language=sel.language,
+                preferred_provider=eff_eng,
+                out_wav=wav_p,
+                settings=cfg,
+                skip_word_align=should_skip_align,
+            )
+            item.audio_path = str(v_res.wav_path)
+            item.audio_duration_s = float(v_res.duration)
+            item.word_timings = list(v_res.words)
+            item.timing_kind = v_res.timing_kind
+            item.tts_provider = v_res.provider_id
+
+            update_studio3_job_status(
+                job_id,
+                status="voicing",
+                progress=round(0.15 + 0.8 * ((idx + 1) / float(len(sel.items))), 3),
+                stage_message=f"Voiced panel {idx + 1}/{len(sel.items)} ({v_res.provider_id})...",
+                settings=cfg,
+            )
+
+    save_selection(job_id, sel, cfg)
+    job.has_audio = True
+    job.status = "done"
+    job.progress = 1.0
+    job.stage_message = f"Synced audio ready for {len(sel.items)} selected panels."
+    save_studio3_job(job, cfg)
+    return sel
+
+
+def compute_selection_timeline_math(
+    items: list[PanelSelectionItem],
+    *,
+    padding_s: float = 0.25,
+) -> tuple[list[tuple[float, float]], float]:
+    """Compute exact (start_s, duration_s) per panel so panel_duration = max(min_duration_s, audio + pad)."""
+    slots: list[tuple[float, float]] = []
+    cursor = 0.0
+    for it in items:
+        aud_d = float(it.audio_duration_s or 0.0)
+        pad = padding_s if aud_d > 0.0 else 0.0
+        dur = round(max(float(it.min_duration_s or 1.4), aud_d + pad), 4)
+        slots.append((round(cursor, 4), dur))
+        cursor += dur
+    return slots, round(cursor, 4)
+
+
+def _prepare_picker_panel_image(
+    panel: PanelRecord,
+    item: PanelSelectionItem,
+    *,
+    out_w: int,
+    out_h: int,
+    dest_path: Path,
+    cache_dir: Path | None = None,
+) -> tuple[Path, str]:
+    """Compose static base image per fit_mode (`contain_blur`, `fit_width`, `cover`, `pan_down`)."""
+    src_path = (
+        Path(panel.cleaned_path)
+        if (panel.cleaned_path and Path(panel.cleaned_path).is_file())
+        else Path(panel.panel_path)
+    )
+    mode: PickerFitMode = item.fit_mode or "contain_blur"
+    effect: PickerEffectMode = item.effect or "none"
+    eff_mode = mode
+    is_tall = bool(panel.is_tall) or (panel.height > max(1, panel.width) * 1.95)
+    if eff_mode in {"contain_blur", "fit_width"} and is_tall:
+        eff_mode = "pan_down"
+    pad_scale = 1.14 if effect in {"zoom_in", "zoom_out", "pop", "shake"} else 1.0
+    tw = int(round(out_w * pad_scale)) // 2 * 2
+    th = int(round(out_h * pad_scale)) // 2 * 2
+
+    cache_file: Path | None = None
+    if cache_dir is not None and panel.sha256:
+        fx_i = int(round(float(panel.focal_x) * 100))
+        fy_i = int(round(float(panel.focal_y) * 100))
+        key = f"{panel.sha256[:16]}_{eff_mode}_{tw}x{th}_f{fx_i}_{fy_i}.jpg"
+        cache_file = cache_dir / key
+        if cache_file.is_file() and cache_file.stat().st_size > 512:
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(cache_file, dest_path)
+            return dest_path, eff_mode
+
+    img = cv2.imread(str(src_path), cv2.IMREAD_COLOR)
+    if img is None:
+        img = np.zeros((out_h, out_w, 3), dtype=np.uint8)
+
+    ih, iw = img.shape[:2]
+    if eff_mode in {"contain_blur", "fit_width"} and ih > iw * 1.95:
+        eff_mode = "pan_down"
+
+    if eff_mode == "cover":
+        canvas = _crop_bgr_to_aspect_focal(
+            img,
+            target_w_over_h=tw / float(th),
+            focal_x=float(panel.focal_x),
+            focal_y=float(panel.focal_y),
+            out_width=tw,
+            out_height=th,
+        )
+        mode_used = "cover"
+    elif eff_mode == "pan_down":
+        # Preserve aspect ratio cleanly while ensuring tall scroll headroom >= th + 48
+        scale_w = tw
+        scale_h = max(2, round(ih * (tw / float(max(1, iw))))) // 2 * 2
+        if scale_h < th + 48:
+            scale_h = (th + 48) // 2 * 2
+            scale_w = max(tw, round(iw * (scale_h / float(max(1, ih))))) // 2 * 2
+        interp = cv2.INTER_LANCZOS4 if scale_w > iw else cv2.INTER_AREA
+        canvas = cv2.resize(img, (scale_w, scale_h), interpolation=interp)
+        mode_used = "pan_down"
+    else:
+        # fit_width or contain_blur (full panel scaled cleanly to width, centered vertically)
+        scale_h = min(th, max(2, round(ih * (tw / float(max(1, iw))))) // 2 * 2)
+        fg_w = tw
+        fg_h = scale_h
+        if ih * (tw / float(max(1, iw))) > th:
+            fg_h = th
+            fg_w = max(2, round(iw * (th / float(max(1, ih))))) // 2 * 2
+        interp = cv2.INTER_LANCZOS4 if fg_w > iw else cv2.INTER_AREA
+        fg = cv2.resize(img, (fg_w, fg_h), interpolation=interp)
+
+        if eff_mode == "contain_blur":
+            bg = _crop_bgr_to_aspect_focal(
+                img,
+                target_w_over_h=tw / float(th),
+                focal_x=0.5,
+                focal_y=0.5,
+                out_width=tw,
+                out_height=th,
+            )
+            bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=24)
+            bg = (bg.astype(np.float32) * 0.42).clip(0, 255).astype(np.uint8)
+        else:
+            bg = np.full((th, tw, 3), (10, 12, 16), dtype=np.uint8)
+
+        x0 = (tw - fg_w) // 2
+        y0 = (th - fg_h) // 2
+        bg[y0 : y0 + fg_h, x0 : x0 + fg_w] = fg
+        canvas = bg
+        mode_used = eff_mode
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(dest_path), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    if cache_file is not None:
+        try:
+            shutil.copyfile(dest_path, cache_file)
+        except Exception:
+            pass
+    return dest_path, mode_used
+
+
+def _build_picker_vf(
+    item: PanelSelectionItem,
+    *,
+    mode_used: str,
+    target_w: int,
+    target_h: int,
+    fps: int,
+    dur: float,
+) -> str:
+    """Cheap per-panel FFmpeg filter matching `pan_down` & requested effect + normalized AVTB."""
+    parts = [f"fps={fps}"]
+    d_str = f"{max(0.4, dur):.4f}"
+    eff: PickerEffectMode = item.effect or "none"
+
+    if mode_used == "pan_down":
+        parts.append(
+            f"crop={target_w}:{target_h}:(iw-{target_w})/2:'(ih-{target_h})*clip(t/{d_str}\\,0\\,1)'"
+        )
+    elif eff == "zoom_in":
+        parts.append(
+            f"scale=w='max({target_w}\\,trunc({target_w}*(1.0+0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':"
+            f"h='max({target_h}\\,trunc({target_h}*(1.0+0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
+            f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2"
+        )
+    elif eff == "zoom_out":
+        parts.append(
+            f"scale=w='max({target_w}\\,trunc({target_w}*(1.12-0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':"
+            f"h='max({target_h}\\,trunc({target_h}*(1.12-0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
+            f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2"
+        )
+    elif eff == "pop":
+        parts.append(
+            f"scale=w='max({target_w}\\,trunc({target_w}*(1.0+0.10*clip(t/0.22\\,0\\,1))/2)*2)':"
+            f"h='max({target_h}\\,trunc({target_h}*(1.0+0.10*clip(t/0.22\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
+            f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2"
+        )
+    elif eff == "shake":
+        parts.append(
+            f"crop={target_w}:{target_h}:'(iw-{target_w})/2+6*sin(t*32)':'(ih-{target_h})/2+7*cos(t*38)'"
+        )
+    elif eff == "fade":
+        parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2,fade=t=in:st=0:d=0.22")
+    else:
+        parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2")
+
+    parts.append("settb=AVTB,setsar=1,format=yuv420p")
+    return ",".join(parts)
+
+
+def render_selection_reel(
+    job_id: str,
+    *,
+    preview_mode: bool = False,
+    burn_captions: bool | None = None,
+    caption_style: str | None = None,
+    caption_font_name: str | None = None,
+    caption_font_size: int | None = None,
+    caption_position: str | None = None,
+    music_track: str | None = None,
+    color_look: str | None = None,
+    enable_sfx: bool | None = None,
+    speed_lines: bool | None = None,
+    hook_text: str | None = None,
+    settings: Settings | None = None,
+) -> Studio3RenderOutputs:
+    """Render synced 9:16 MP4 (single-pass for <=8 panels, AMF GPU + SFX/Color/ASS)."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+    clear_studio3_cancellation(job_id)
+
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    sel = load_selection(job_id, cfg)
+    if sel is None or not sel.items:
+        raise PickerError("Select panels before rendering.")
+
+    # Auto-synthesize any missing voiced lines before rendering
+    missing_audio = [
+        it
+        for it in sel.items
+        if (
+            not it.is_silent
+            and (it.narration_text or "").strip()
+            and (not it.audio_path or not Path(it.audio_path).is_file())
+        )
+    ]
+    if missing_audio:
+        sel = synthesize_selection_tts(job_id, settings=cfg)
+
+    eff_cap_style = caption_style or sel.caption_style or "karaoke"
+    eff_cap_font = caption_font_name or getattr(sel, "caption_font_name", None)
+    eff_cap_size = caption_font_size if caption_font_size is not None else getattr(sel, "caption_font_size", None)
+    eff_cap_pos = caption_position or getattr(sel, "caption_position", "bottom_safe")
+    captions_on = (sel.burn_captions if burn_captions is None else bool(burn_captions)) and (
+        str(eff_cap_style).strip().lower() != "none"
+    )
+    eff_music = music_track if music_track is not None else (sel.music_track or "hype_beat")
+    eff_look = color_look if color_look is not None else (sel.color_look or "none")
+    eff_sfx = bool(sel.enable_sfx if enable_sfx is None else enable_sfx)
+    eff_speed_lines = bool(sel.speed_lines if speed_lines is None else speed_lines)
+    eff_hook = (hook_text if hook_text is not None else (sel.hook_text or "")).strip()
+
+    slots, total_dur = compute_selection_timeline_math(sel.items)
+    out_w, out_h = (540, 960) if preview_mode else (1080, 1920)
+    eff_fps = 24 if preview_mode else 30
+    ff_threads = get_ffmpeg_thread_cap(getattr(cfg, "ffmpeg_threads", 0) or None)
+
+    try:
+        hw_enc = detect_hw_encoder("h264")
+    except Exception:
+        hw_enc = "libx264"
+    enc_args = get_hw_encoder_args(
+        hw_enc,
+        24 if preview_mode else 18,
+        "ultrafast" if preview_mode else "veryfast",
+        video_codec="h264",
+        prefer_cpu_quality=False,
+    )
+    interm_enc_args = get_hw_encoder_args(
+        hw_enc,
+        22 if preview_mode else 15,
+        "ultrafast",
+        video_codec="h264",
+        prefer_cpu_quality=False,
+    )
+
+    t_render_start = time.monotonic()
+    update_studio3_job_status(
+        job_id,
+        status="rendering",
+        progress=0.10,
+        stage_message=(
+            f"Preparing {len(sel.items)} panels for "
+            f"{'540x960 preview' if preview_mode else '1080x1920 export'} via {hw_enc}..."
+        ),
+        clear_errors=True,
+        settings=cfg,
+    )
+
+    panel_by_id = {p.id: p for p in job.panels}
+    fallback_panel = job.panels[0]
+
+    # Build temporary ScriptBeat / TimelinePanelClip objects cleanly so ASS subtitles reuse engine
+    beats: list[ScriptBeat] = []
+    tl_clips: list[TimelinePanelClip] = []
+    sfx_cues: list[tuple[Path, float, float]] = []
+    if eff_sfx:
+        ensure_studio3_sfx_library(cfg)
+
+    for idx, (item, (st_s, dur_s)) in enumerate(zip(sel.items, slots, strict=True)):
+        bid = f"sel_b_{idx + 1}"
+        beats.append(
+            ScriptBeat(
+                id=bid,
+                order=idx,
+                role="hook" if idx == 0 else "escalation",
+                text=item.narration_text or "",
+                panel_ids=[item.panel_id],
+                speaker="Narrator",
+                emotion="hype" if idx == 0 else "neutral",
+                pause_after_sec=0.25 if item.audio_duration_s > 0 else 0.0,
+                audio_path=item.audio_path,
+                audio_duration=float(item.audio_duration_s or 0.0),
+                word_timings=list(item.word_timings),
+                timing_kind=item.timing_kind,
+                tts_provider=item.tts_provider,
+            )
+        )
+        pan = panel_by_id.get(item.panel_id, fallback_panel)
+        tl_clips.append(
+            TimelinePanelClip(
+                id=f"sel_c_{idx + 1}",
+                panel_id=item.panel_id,
+                beat_id=bid,
+                speaker="Narrator",
+                start=st_s,
+                duration=dur_s,
+                motion="pan_vertical" if item.fit_mode == "pan_down" else "ken_burns",
+                transition_in=item.transition_in,
+                vfx="none",
+                focal_x=float(pan.focal_x),
+                focal_y=float(pan.focal_y),
+                is_tall=bool(pan.is_tall),
+            )
+        )
+        if eff_sfx and len(sfx_cues) < 8:
+            sfx_name: str | None = None
+            if item.effect == "shake":
+                sfx_name = "boom"
+            elif item.effect == "pop":
+                sfx_name = "pop"
+            elif item.transition_in in {"slash_wipe", "whip_pan", "flash", "zoom_through"}:
+                sfx_name = "whoosh" if item.transition_in != "slash_wipe" else "slash"
+            if sfx_name:
+                sp = get_sfx_path(sfx_name, cfg)
+                if sp and sp.is_file():
+                    sfx_cues.append((sp, st_s, 0.34 if sfx_name == "boom" else 0.28))
+
+    pseudo_script = NarrationScript(
+        job_id=job_id,
+        preset=sel.tone,
+        language=sel.language,
+        lines=beats,
+    )
+    ass_path: Path | None = (
+        dirs.output_dir / ("picker_preview.ass" if preview_mode else "picker_captions.ass")
+        if captions_on
+        else None
+    )
+    srt_path: Path | None = (
+        dirs.output_dir / ("picker_preview.srt" if preview_mode else "picker_captions.srt")
+        if captions_on
+        else None
+    )
+    if captions_on and ass_path is not None and srt_path is not None:
+        cap_cfg = build_caption_config_for_style(
+            eff_cap_style,
+            font_name=eff_cap_font,
+            font_size=eff_cap_size,
+            position=eff_cap_pos,
+        )
+        build_studio3_subtitles(
+            pseudo_script,
+            tl_clips,
+            cfg=cap_cfg,
+            width=out_w,
+            height=out_h,
+            ass_path=ass_path,
+            srt_path=srt_path,
+        )
+
+    temp_root = cfg.resolved_temp_dir()
+    temp_root.mkdir(parents=True, exist_ok=True)
+    work_dir = Path(tempfile.mkdtemp(prefix=f"s3_pick_{job_id}_", dir=str(temp_root)))
+    prep_cache_dir = _get_picker_prep_cache_dir(cfg)
+
+    try:
+        # 1. Exact sample-accurate master WAV placing each item audio at start_s (zero drift)
+        master_wav = work_dir / "picker_voice.wav"
+        _build_master_voice_wav(pseudo_script, tl_clips, total_dur, master_wav)
+
+        # 2. Prepare fit-mode images in parallel (with SHA-256 disk canvas cache)
+        max_prep = max(1, min(3, get_cpu_thread_budget()))
+
+        def _prep_idx(idx: int) -> tuple[int, Path, str]:
+            it = sel.items[idx]
+            pan = panel_by_id.get(it.panel_id, fallback_panel)
+            p_path, mode_used = _prepare_picker_panel_image(
+                pan,
+                it,
+                out_w=out_w,
+                out_h=out_h,
+                dest_path=work_dir / f"pick_{idx:03d}.jpg",
+                cache_dir=prep_cache_dir,
+            )
+            return idx, p_path, mode_used
+
+        with low_priority_worker_context(low_priority=True):
+            with ThreadPoolExecutor(max_workers=max_prep) as pool:
+                prepped_raw = list(pool.map(_prep_idx, range(len(sel.items))))
+        prepped = [(p, m) for _, p, m in sorted(prepped_raw, key=lambda x: x[0])]
+
+        chunk_size = 8
+        tx_dur = 0.20
+        music_path, _, _ = resolve_music_track(eff_music, None, settings=cfg)
+        has_music = bool(music_path and music_path.is_file() and eff_music != "none")
+        speed_png = (
+            _ensure_speedlines_overlay_png(work_dir / "picker_speedlines.png", out_w, out_h)
+            if eff_speed_lines
+            else None
+        )
+        grade_filters = build_color_grade_filters(look=eff_look, intensity=0.85)
+        out_name = "picker_preview.mp4" if preview_mode else "picker_final.mp4"
+        target_mp4 = dirs.output_dir / out_name
+
+        def _build_tail_and_audio_filters(
+            v_in_label: str,
+            voice_inp_idx: int,
+            music_inp_idx: int | None,
+            speed_inp_idx: int | None,
+            sfx_inp_list: list[tuple[int, float, float]],
+        ) -> list[str]:
+            comp_f: list[str] = []
+            cur_v = f"[{v_in_label}]"
+            if speed_inp_idx is not None:
+                comp_f.append(f"{cur_v}[{speed_inp_idx}:v]overlay=0:0:shortest=1[v_sl]")
+                cur_v = "[v_sl]"
+            v_tail: list[str] = []
+            if grade_filters:
+                v_tail.extend(grade_filters)
+            if ass_path is not None:
+                v_tail.append(f"ass={escape_ffmpeg_filter_path(ass_path)}")
+            if eff_hook:
+                safe_hook = eff_hook.replace("'", "").replace(":", " ").replace("\\", " ")[:70]
+                f_sz = max(22, round(out_w * 0.044))
+                v_tail.append(
+                    f"drawtext=text='{safe_hook}':fontcolor=white:fontsize={f_sz}:"
+                    f"box=1:boxcolor=black@0.65:boxborderw=12:"
+                    f"x=(w-text_w)/2:y={round(out_h * 0.09)}:enable='lt(t,2.6)'"
+                )
+            v_tail.append("format=yuv420p")
+            comp_f.append(f"{cur_v}" + ",".join(v_tail) + "[vout]")
+
+            comp_f.append(f"[{voice_inp_idx}:a]aresample=48000,aformat=channel_layouts=stereo[avoice]")
+            a_parts = ["[avoice]"]
+            if music_inp_idx is not None:
+                comp_f.append("[avoice]asplit=2[vmain][vsc]")
+                a_parts[0] = "[vmain]"
+                comp_f.append(
+                    f"[{music_inp_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume=0.14[bgm];"
+                    "[bgm][vsc]sidechaincompress=threshold=0.03:ratio=5:"
+                    "attack=15:release=260[bgm_duck]"
+                )
+                a_parts.append("[bgm_duck]")
+            for si, (inp_i, ct_s, cv_vol) in enumerate(sfx_inp_list):
+                ms = max(0, round(ct_s * 1000))
+                comp_f.append(
+                    f"[{inp_i}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume={cv_vol:.2f},adelay={ms}|{ms}[asfx_{si}]"
+                )
+                a_parts.append(f"[asfx_{si}]")
+            if len(a_parts) == 1:
+                comp_f.append(f"{a_parts[0]}loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+            else:
+                comp_f.append(
+                    f"{''.join(a_parts)}amix=inputs={len(a_parts)}:duration=first:"
+                    "normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
+                )
+            return comp_f
+
+        def _build_chunk_graph(sub_indices: list[int]) -> tuple[list[str], list[str], str]:
+            inputs_c: list[str] = []
+            filters_c: list[str] = []
+            v_labels: list[str] = []
+            v_durs: list[float] = []
+            tx_seq: list[str] = []
+            for local_i, global_i in enumerate(sub_indices):
+                img_p, mode_used = prepped[global_i]
+                item = sel.items[global_i]
+                dur_s = slots[global_i][1]
+                extra = 0.0
+                if local_i < len(sub_indices) - 1:
+                    nxt_item = sel.items[sub_indices[local_i + 1]]
+                    nxt_dur = slots[sub_indices[local_i + 1]][1]
+                    nxt_tx = _STUDIO3_TX_TO_XFADE.get(nxt_item.transition_in, "cut")
+                    if nxt_tx != "cut" and min(dur_s, nxt_dur) >= 0.7:
+                        extra = tx_dur
+                trim_d = dur_s + extra
+                inputs_c.extend(["-loop", "1", "-t", f"{trim_d:.4f}", "-i", str(img_p)])
+                vf = _build_picker_vf(
+                    item,
+                    mode_used=mode_used,
+                    target_w=out_w,
+                    target_h=out_h,
+                    fps=eff_fps,
+                    dur=trim_d,
+                )
+                filters_c.append(f"[{local_i}:v]{vf}[vc_{local_i}]")
+                v_labels.append(f"vc_{local_i}")
+                v_durs.append(trim_d)
+                if local_i < len(sub_indices) - 1:
+                    nxt_item = sel.items[sub_indices[local_i + 1]]
+                    tx_seq.append(_STUDIO3_TX_TO_XFADE.get(nxt_item.transition_in, "cut"))
+            xf_chains, v_joined, _, _ = build_xfade_concat_chains(
+                v_labels,
+                v_durs,
+                tx_seq,
+                audio_labels=None,
+                transition_duration=tx_dur,
+                v_out="vchunk",
+            )
+            filters_c.extend(xf_chains)
+            return inputs_c, filters_c, v_joined
+
+        with low_priority_worker_context(low_priority=True), active_render_job(job_id):
+            if len(prepped) <= chunk_size:
+                # Single-pass fast GPU/FFmpeg render (no double encode!)
+                if is_studio3_cancelled(job_id):
+                    raise PickerCancelledError("Render cancelled by user.")
+                update_studio3_job_status(
+                    job_id,
+                    status="rendering",
+                    progress=0.32,
+                    stage_message=f"Single-pass GPU rendering via {hw_enc}...",
+                    settings=cfg,
+                )
+                inputs_c, filters_c, v_joined = _build_chunk_graph(list(range(len(prepped))))
+                next_inp = len(prepped)
+                inputs_c.extend(["-i", str(master_wav)])
+                voice_idx = next_inp
+                next_inp += 1
+                music_idx: int | None = None
+                if has_music and music_path is not None:
+                    inputs_c.extend(["-stream_loop", "-1", "-i", str(music_path)])
+                    music_idx = next_inp
+                    next_inp += 1
+                speed_idx: int | None = None
+                if speed_png is not None and speed_png.is_file():
+                    inputs_c.extend(["-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(speed_png)])
+                    speed_idx = next_inp
+                    next_inp += 1
+                sfx_inp_list: list[tuple[int, float, float]] = []
+                for sp, ct_s, cv_vol in sfx_cues:
+                    inputs_c.extend(["-i", str(sp)])
+                    sfx_inp_list.append((next_inp, ct_s, cv_vol))
+                    next_inp += 1
+
+                filters_c.extend(
+                    _build_tail_and_audio_filters(
+                        v_joined, voice_idx, music_idx, speed_idx, sfx_inp_list
+                    )
+                )
+                fd, tmp_out = tempfile.mkstemp(
+                    prefix=".s3_pick_", suffix=".mp4", dir=str(dirs.output_dir)
+                )
+                os.close(fd)
+                tmp_mp4 = Path(tmp_out)
+                try:
+                    run_ffmpeg(
+                        [
+                            "-hide_banner", "-loglevel", "error", "-y",
+                            "-threads", str(ff_threads),
+                            *inputs_c,
+                            "-filter_complex", ";".join(filters_c),
+                            "-map", "[vout]",
+                            "-map", "[aout]",
+                            *enc_args,
+                            "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
+                            "-t", f"{total_dur:.3f}",
+                            *get_clean_mp4_metadata_args(with_audio=True, bitexact=True),
+                            "-movflags", "+faststart",
+                            str(tmp_mp4),
+                        ]
+                    )
+                    os.replace(tmp_mp4, target_mp4)
+                except Exception:
+                    tmp_mp4.unlink(missing_ok=True)
+                    raise
+            else:
+                # Multi-chunk render with chunk progress/ETA + near-lossless intermediate encode
+                total_chunks = (len(prepped) + chunk_size - 1) // chunk_size
+                chunk_mp4s: list[Path] = []
+                for c_idx, c_start in enumerate(range(0, len(prepped), chunk_size)):
+                    if is_studio3_cancelled(job_id):
+                        raise PickerCancelledError("Render cancelled by user.")
+                    sub_indices = list(range(c_start, min(len(prepped), c_start + chunk_size)))
+                    inputs_c, filters_c, v_joined = _build_chunk_graph(sub_indices)
+                    chunk_out = work_dir / f"pchunk_{len(chunk_mp4s):02d}.mp4"
+                    run_ffmpeg(
+                        [
+                            "-hide_banner", "-loglevel", "error", "-y",
+                            "-threads", str(ff_threads),
+                            *inputs_c,
+                            "-filter_complex", ";".join(filters_c),
+                            "-map", f"[{v_joined}]",
+                            *interm_enc_args,
+                            "-an",
+                            str(chunk_out),
+                        ]
+                    )
+                    chunk_mp4s.append(chunk_out)
+                    done_frac = (c_idx + 1) / float(max(1, total_chunks))
+                    elapsed = max(0.5, time.monotonic() - t_render_start)
+                    eta_s = max(1, round((elapsed / max(0.05, done_frac)) * (1.0 - done_frac) + 3))
+                    update_studio3_job_status(
+                        job_id,
+                        status="rendering",
+                        progress=round(0.18 + 0.54 * done_frac, 3),
+                        stage_message=(
+                            f"Rendered chunk {c_idx + 1}/{total_chunks} "
+                            f"({hw_enc} · ~{eta_s}s left)..."
+                        ),
+                        settings=cfg,
+                    )
+
+                clist = work_dir / "pchunks.txt"
+                clist.write_text(
+                    "\n".join(f"file '{p.as_posix()}'" for p in chunk_mp4s),
+                    encoding="utf-8",
+                )
+                raw_video = work_dir / "pmerged.mp4"
+                run_ffmpeg(
+                    [
+                        "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "concat", "-safe", "0", "-i", str(clist),
+                        "-c", "copy",
+                        str(raw_video),
+                    ]
+                )
+
+                update_studio3_job_status(
+                    job_id,
+                    status="rendering",
+                    progress=0.78,
+                    stage_message=f"Compositing captions, audio & {eff_look} grade...",
+                    settings=cfg,
+                )
+
+                hw_dec_args = get_hw_decoder_args(enabled=getattr(cfg, "ffmpeg_hwaccel", True))
+                final_inputs: list[str] = [*hw_dec_args, "-i", str(raw_video), "-i", str(master_wav)]
+                next_inp = 2
+                music_idx = None
+                if has_music and music_path is not None:
+                    final_inputs.extend(["-stream_loop", "-1", "-i", str(music_path)])
+                    music_idx = next_inp
+                    next_inp += 1
+                speed_idx = None
+                if speed_png is not None and speed_png.is_file():
+                    final_inputs.extend(["-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(speed_png)])
+                    speed_idx = next_inp
+                    next_inp += 1
+                sfx_inp_list = []
+                for sp, ct_s, cv_vol in sfx_cues:
+                    final_inputs.extend(["-i", str(sp)])
+                    sfx_inp_list.append((next_inp, ct_s, cv_vol))
+                    next_inp += 1
+
+                comp = _build_tail_and_audio_filters(
+                    "0:v", 1, music_idx, speed_idx, sfx_inp_list
+                )
+                fd, tmp_out = tempfile.mkstemp(
+                    prefix=".s3_pick_", suffix=".mp4", dir=str(dirs.output_dir)
+                )
+                os.close(fd)
+                tmp_mp4 = Path(tmp_out)
+                try:
+                    run_ffmpeg(
+                        [
+                            "-hide_banner", "-loglevel", "error", "-y",
+                            "-threads", str(ff_threads),
+                            *final_inputs,
+                            "-filter_complex", ";".join(comp),
+                            "-map", "[vout]",
+                            "-map", "[aout]",
+                            *enc_args,
+                            "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
+                            "-t", f"{total_dur:.3f}",
+                            *get_clean_mp4_metadata_args(with_audio=True, bitexact=True),
+                            "-movflags", "+faststart",
+                            str(tmp_mp4),
+                        ]
+                    )
+                    os.replace(tmp_mp4, target_mp4)
+                except Exception:
+                    tmp_mp4.unlink(missing_ok=True)
+                    raise
+
+        prev_out = (
+            Studio3RenderOutputs.model_validate(job.render_outputs)
+            if job.render_outputs
+            else Studio3RenderOutputs()
+        )
+        if preview_mode:
+            prev_out.preview_mp4 = str(target_mp4)
+        else:
+            prev_out.final_mp4 = str(target_mp4)
+        prev_out.ass_path = str(ass_path) if ass_path else None
+        prev_out.srt_path = str(srt_path) if srt_path else None
+        prev_out.duration = round(total_dur, 2)
+        prev_out.width = out_w
+        prev_out.height = out_h
+        prev_out.fps = eff_fps
+        prev_out.encoder = hw_enc
+
+        refreshed = load_studio3_job(job_id, cfg) or job
+        refreshed.has_render = True
+        refreshed.render_outputs = prev_out.model_dump(mode="json")
+        refreshed.status = "done"
+        refreshed.progress = 1.0
+        refreshed.stage_message = (
+            f"Picker preview ready ({out_w}x{out_h}, {hw_enc})"
+            if preview_mode
+            else f"Picker reel exported {out_w}x{out_h} MP4 ({prev_out.duration}s)"
+        )
+        refreshed.error = None
+        save_studio3_job(refreshed, cfg)
+        return prev_out
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Continuous Lossless Vertical Strip + Exact Seamless Viewport Capture
+# ---------------------------------------------------------------------------
+
+_STRIP_TILE_MAX_H = 5600
+
+
+def _read_raw_panel_bgr(pan: PanelRecord) -> np.ndarray | None:
+    pan_p = Path(pan.panel_path) if pan.panel_path else None
+    if pan_p is not None and pan_p.is_file():
+        return cv2.imread(str(pan_p), cv2.IMREAD_COLOR)
+    raw_p = Path(pan.raw_path) if pan.raw_path else None
+    if raw_p is not None and raw_p.is_file():
+        return cv2.imread(str(raw_p), cv2.IMREAD_COLOR)
+    return None
+
+
+def build_continuous_strip(
+    job_id: str,
+    *,
+    force: bool = False,
+    settings: Settings | None = None,
+) -> StripManifest:
+    """Stitch all original scraped panels seamlessly into lossless vertical tiles without degrading OCR panels."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+
+    raw_panels = [
+        p for p in job.panels
+        if not p.is_strip_capture and not p.ignored and not p.is_blank_or_cut
+    ]
+    if not raw_panels:
+        raise PickerError("No scraped panels available to stitch.")
+
+    tiles_dir = dirs.panels_dir / ".strip_tiles"
+    if not force and dirs.strip_json.is_file():
+        try:
+            strip_mtime = dirs.strip_json.stat().st_mtime
+            existing = StripManifest.model_validate_json(
+                dirs.strip_json.read_text(encoding="utf-8")
+            )
+            src_paths = [
+                Path(p.panel_path) if (p.panel_path and Path(p.panel_path).is_file()) else Path(p.raw_path or "")
+                for p in raw_panels
+            ]
+            if (
+                existing.strip_version >= 2
+                and len(existing.raw_slices) == len(raw_panels)
+                and all(
+                    s.panel_id == p.id
+                    for s, p in zip(existing.raw_slices, raw_panels, strict=True)
+                )
+                and all(sp.is_file() and sp.stat().st_mtime <= strip_mtime for sp in src_paths)
+                and existing.tiles
+                and all((tiles_dir / t.filename).is_file() for t in existing.tiles)
+            ):
+                # Sync live OCR text onto slices cleanly
+                by_pid = {p.id: p for p in raw_panels}
+                for sl in existing.raw_slices:
+                    src_p = by_pid.get(sl.panel_id)
+                    if src_p:
+                        sl.ocr_text = src_p.ocr_text
+                        sl.ocr_status = src_p.ocr_status
+                return existing
+        except Exception:
+            pass
+
+    tiles_dir.mkdir(parents=True, exist_ok=True)
+    for old in tiles_dir.iterdir():
+        if old.is_file():
+            old.unlink(missing_ok=True)
+
+    # Full native canonical width = max width of scraped panels (never downscales!)
+    canonical_w = max(max(1, int(p.width or 0)) for p in raw_panels)
+    if canonical_w <= 1:
+        canonical_w = 800
+
+    raw_slices: list[StripRawSlice] = []
+    tiles: list[StripTileInfo] = []
+    cur_y = 0
+    tile_buf: list[np.ndarray] = []
+    tile_buf_h = 0
+    tile_y_start = 0
+
+    def _flush_tile() -> None:
+        nonlocal tile_buf, tile_buf_h, tile_y_start
+        if not tile_buf:
+            return
+        stitched = np.vstack(tile_buf) if len(tile_buf) > 1 else tile_buf[0]
+        fname = f"tile_{len(tiles):03d}.png"
+        cv2.imwrite(str(tiles_dir / fname), stitched)
+        tiles.append(
+            StripTileInfo(
+                filename=fname,
+                y_start=tile_y_start,
+                y_end=tile_y_start + stitched.shape[0],
+                width=stitched.shape[1],
+                height=stitched.shape[0],
+            )
+        )
+        tile_y_start += stitched.shape[0]
+        tile_buf = []
+        tile_buf_h = 0
+
+    for idx, pan in enumerate(raw_panels):
+        im = _read_raw_panel_bgr(pan)
+        if im is None or im.size == 0:
+            continue
+        ih, iw = im.shape[:2]
+        if iw != canonical_w:
+            new_h = max(1, int(round(ih * (canonical_w / float(max(1, iw))))))
+            interp = cv2.INTER_LANCZOS4 if canonical_w > iw else cv2.INTER_AREA
+            im = cv2.resize(im, (canonical_w, new_h), interpolation=interp)
+            ih = new_h
+
+        raw_slices.append(
+            StripRawSlice(
+                panel_id=pan.id,
+                order=idx,
+                y_start=cur_y,
+                y_end=cur_y + ih,
+                width=canonical_w,
+                height=ih,
+                ocr_text=pan.ocr_text,
+                ocr_status=pan.ocr_status,
+            )
+        )
+        cur_y += ih
+        tile_buf.append(im)
+        tile_buf_h += ih
+        if tile_buf_h >= _STRIP_TILE_MAX_H:
+            _flush_tile()
+
+    _flush_tile()
+
+    manifest = StripManifest(
+        job_id=job_id,
+        strip_version=2,
+        canonical_width=canonical_w,
+        total_height=cur_y,
+        raw_slices=raw_slices,
+        tiles=tiles,
+    )
+    dirs.strip_json.write_text(
+        json.dumps(manifest.model_dump(mode="json"), indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def load_or_build_continuous_strip(
+    job_id: str,
+    *,
+    settings: Settings | None = None,
+) -> StripManifest:
+    """Return up-to-date continuous strip manifest (building lossless tiles if missing)."""
+    return build_continuous_strip(job_id, force=False, settings=settings)
+
+
+def capture_strip_viewport(
+    job_id: str,
+    *,
+    y_start: int,
+    y_end: int,
+    settings: Settings | None = None,
+) -> tuple[PanelRecord, PanelSelectionDocument, list[tuple[float, float]], float]:
+    """Losslessly slice exact `[y_start, y_end]` from overlapping raw panels and append to selection."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+
+    manifest = load_or_build_continuous_strip(job_id, settings=cfg)
+    if manifest.total_height <= 0 or not manifest.raw_slices:
+        raise PickerError("Continuous strip is empty.")
+
+    y0 = max(0, min(manifest.total_height - 40, int(y_start)))
+    y1 = max(y0 + 40, min(manifest.total_height, int(y_end)))
+
+    by_pid = {p.id: p for p in job.panels}
+    chunks: list[np.ndarray] = []
+    source_ids: list[str] = []
+    ocr_parts: list[str] = []
+    used_subregion_bbox = False
+
+    for sl in manifest.raw_slices:
+        if sl.y_end <= y0 or sl.y_start >= y1:
+            continue
+        pan = by_pid.get(sl.panel_id)
+        if pan is None:
+            continue
+        im = _read_raw_panel_bgr(pan)
+        if im is None or im.size == 0:
+            continue
+        ih, iw = im.shape[:2]
+        scale_y = 1.0
+        if iw != manifest.canonical_width:
+            scale_y = manifest.canonical_width / float(max(1, iw))
+            new_h = max(1, round(ih * scale_y))
+            interp = cv2.INTER_LANCZOS4 if manifest.canonical_width > iw else cv2.INTER_AREA
+            im = cv2.resize(im, (manifest.canonical_width, new_h), interpolation=interp)
+        loc0 = max(0, y0 - sl.y_start)
+        loc1 = min(im.shape[0], y1 - sl.y_start)
+        if loc1 > loc0:
+            chunks.append(im[loc0:loc1, :])
+            source_ids.append(pan.id)
+            blocks_with_box = [b for b in pan.ocr_blocks if len(b.bbox) >= 4 and b.bbox[3] > 0]
+            if blocks_with_box:
+                used_subregion_bbox = True
+                for blk in blocks_with_box:
+                    by0 = blk.bbox[1] * scale_y
+                    by1 = (blk.bbox[1] + blk.bbox[3]) * scale_y
+                    if by1 > loc0 + 6 and by0 < loc1 - 6:
+                        txt_clean, _ = clean_ocr_text_lines([blk.text], keep_sfx=False)
+                        if txt_clean:
+                            ocr_parts.append(txt_clean)
+            elif (pan.ocr_text or "").strip():
+                ocr_parts.append(pan.ocr_text.strip())
+
+    if not chunks:
+        raise PickerError("Requested strip range did not match any panel pixels.")
+
+    cropped = np.vstack(chunks) if len(chunks) > 1 else chunks[0]
+    cap_id = f"cap_{uuid.uuid4().hex[:6]}"
+    cap_fname = f"{cap_id}.png"
+    cap_path = dirs.panels_dir / cap_fname
+    cv2.imwrite(str(cap_path), cropped)
+
+    metrics = _compute_panel_metrics(cropped)
+    merged_ocr = " ".join(dict.fromkeys(ocr_parts)).strip()
+    # Run exact sub-region OCR when overlapping raw blocks had no bbox coords
+    if not used_subregion_bbox and not merged_ocr:
+        try:
+            raw_ocr, _, _ = run_rapidocr_on_image(cropped, slot=0)
+            lines = [ln.strip() for ln in (raw_ocr or "").split("|") if ln.strip()]
+            merged_ocr, _ = clean_ocr_text_lines(lines, keep_sfx=False)
+        except Exception:
+            pass
+    ch, cw = cropped.shape[:2]
+
+    rec = PanelRecord(
+        id=cap_id,
+        order=len(job.panels),
+        filename=cap_fname,
+        raw_path=str(cap_path),
+        panel_path=str(cap_path),
+        width=int(cw),
+        height=int(ch),
+        file_size_bytes=cap_path.stat().st_size if cap_path.is_file() else 0,
+        sha256=hash_bytes(cap_path.read_bytes()),
+        kept=True,
+        is_hero=False,
+        is_tall=(ch > cw * 1.95),
+        focal_x=float(metrics["focal_x"]),
+        focal_y=float(metrics["focal_y"]),
+        face_boxes=list(metrics["face_boxes"]),
+        ocr_text=merged_ocr,
+        ocr_status="done",
+        visual_score=float(metrics["visual_score"]),
+        panel_category=(
+            "face_closeup"
+            if metrics.get("has_faces")
+            else ("high_graphic" if float(metrics.get("visual_score", 0.0)) >= 6.8 else "dialogue")
+        ),
+        has_clear_faces=bool(metrics.get("has_faces")),
+        is_blank_or_cut=False,
+        is_strip_capture=True,
+        strip_y_start=y0,
+        strip_y_end=y1,
+        source_panel_ids=source_ids,
+    )
+    job.panels.append(rec)
+    save_studio3_job(job, cfg)
+
+    sel = get_or_init_selection(job_id, cfg)
+    fit_mode: PickerFitMode = "pan_down" if rec.is_tall else "cover"
+    sel.items.append(
+        PanelSelectionItem(
+            panel_id=cap_id,
+            order=len(sel.items),
+            fit_mode=fit_mode,
+            effect="none",
+            transition_in="cut" if len(sel.items) == 0 else "fade",
+            min_duration_s=1.6,
+            is_silent=False,
+            narration_text="",
+            audio_path=None,
+            audio_duration_s=0.0,
+            word_timings=[],
+        )
+    )
+    saved_sel = save_selection(job_id, sel, cfg)
+    slots, total_s = compute_selection_timeline_math(saved_sel.items)
+    return rec, saved_sel, slots, total_s
+
+
+def snap_strip_window(
+    job_id: str,
+    *,
+    y_start: int,
+    y_end: int,
+    search_radius: int = 140,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Detect uniform white/black horizontal gutter bands near y_start & y_end to snap clean boundaries."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg)
+    manifest = load_or_build_continuous_strip(job_id, settings=cfg)
+    tiles_dir = dirs.panels_dir / ".strip_tiles"
+    if manifest.total_height <= 100 or not manifest.tiles:
+        return {"y_start": y_start, "y_end": y_end, "snapped_top": False, "snapped_bottom": False}
+
+    def _find_gutter_y(target_y: int) -> int | None:
+        lo = max(0, target_y - search_radius)
+        hi = min(manifest.total_height - 1, target_y + search_radius)
+        best_y: int | None = None
+        best_dist = 10**9
+        for t in manifest.tiles:
+            if t.y_end <= lo or t.y_start >= hi:
+                continue
+            tp = tiles_dir / t.filename
+            if not tp.is_file():
+                continue
+            img = cv2.imread(str(tp), cv2.IMREAD_GRAYSCALE)
+            if img is None:
+                continue
+            l0 = max(0, lo - t.y_start)
+            l1 = min(img.shape[0], hi - t.y_start)
+            if l1 - l0 < 6:
+                continue
+            band = img[l0:l1, :]
+            row_std = np.std(band, axis=1)
+            row_mean = np.mean(band, axis=1)
+            is_gutter = (row_std < 9.5) & ((row_mean >= 232.0) | (row_mean <= 28.0))
+            run = 0
+            for offset in range(len(is_gutter)):
+                if is_gutter[offset]:
+                    run += 1
+                    if run >= 4:
+                        center_y = t.y_start + l0 + offset - 2
+                        d = abs(center_y - target_y)
+                        if d < best_dist:
+                            best_dist = d
+                            best_y = center_y
+                else:
+                    run = 0
+        return best_y
+
+    new_y0 = _find_gutter_y(int(y_start))
+    new_y1 = _find_gutter_y(int(y_end))
+    out_y0 = new_y0 if new_y0 is not None else int(y_start)
+    out_y1 = new_y1 if new_y1 is not None else int(y_end)
+    if out_y1 - out_y0 < 160:
+        return {
+            "y_start": int(y_start),
+            "y_end": int(y_end),
+            "snapped_top": False,
+            "snapped_bottom": False,
+        }
+    return {
+        "y_start": out_y0,
+        "y_end": out_y1,
+        "snapped_top": new_y0 is not None,
+        "snapped_bottom": new_y1 is not None,
+    }

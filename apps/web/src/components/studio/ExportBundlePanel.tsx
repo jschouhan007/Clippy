@@ -1,12 +1,13 @@
 "use client";
 
-import React from "react";
-import { Archive, Download, Film, FolderOpen, Copy, CheckCircle2 } from "lucide-react";
+import React, { useState } from "react";
+import { Archive, Download, Film, FolderOpen, Copy, CheckCircle2, Smartphone } from "lucide-react";
 import { api } from "@/lib/api";
 import { CandidateClip, RenderJob } from "@/types";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
 
 interface ExportBundlePanelProps {
   latestJob: RenderJob | null;
@@ -18,6 +19,7 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
   clips,
 }) => {
   const { toast } = useStudio();
+  const [phoneTarget, setPhoneTarget] = useState<SendToPhoneTarget | null>(null);
   const hasDoneRender = Boolean(
     latestJob && latestJob.status === "done" && latestJob.output_paths.length > 0
   );
@@ -117,6 +119,21 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
                       <Copy className="w-3 h-3" />
                       Locate
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setPhoneTarget({
+                          jobId: latestJob.id,
+                          clipIndex: idx,
+                          title: manifestClip?.label || match?.hook_caption || `Clip #${idx + 1}`,
+                          defaultCaption: match?.hook_caption || match?.text?.slice(0, 220) || "",
+                        })
+                      }
+                      title="Upload byte-identical MP4 to SendToPhone PWA"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 text-cf-accent" /> Send to phone
+                    </Button>
                     <a href={api.getDownloadUrl(latestJob.id, idx)} download>
                       <Button size="sm">
                         <Download className="w-3.5 h-3.5" /> MP4
@@ -129,6 +146,9 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
           </div>
         )}
       </Card>
+      {phoneTarget && (
+        <SendToPhoneModal target={phoneTarget} onClose={() => setPhoneTarget(null)} />
+      )}
     </div>
   );
 };

@@ -149,11 +149,15 @@ def test_clip_edit_instruction_new_fields() -> None:
 # ---------------------------------------------------------------------------
 def test_translation_capabilities_and_fallback() -> None:
     caps = get_translation_capabilities()
-    assert "es" in caps.supported_languages
+    assert set(caps.supported_languages.keys()) == {"en", "hi"}
 
     out, engine = translate_texts(["Hello world"], "en", source_lang="en")
     assert out == ["Hello world"]
     assert engine == "identity"
+
+    unsupported_out, unsupported_eng = translate_texts(["Hello world"], "es", source_lang="en")
+    assert unsupported_out == ["Hello world"]
+    assert unsupported_eng == "unsupported_language"
 
     track = CaptionTrack(
         clip_start=0.0,
@@ -166,7 +170,7 @@ def test_translation_capabilities_and_fallback() -> None:
             )
         ],
     )
-    t_track, _ = translate_caption_track(track, "es", source_lang="en", bilingual=True)
+    t_track, _ = translate_caption_track(track, "hi", source_lang="en", bilingual=True)
     assert len(t_track.lines) == 1
 
 

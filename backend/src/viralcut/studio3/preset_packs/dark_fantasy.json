@@ -1,0 +1,17 @@
+{
+  "id": "dark_fantasy",
+  "name": "Dark Fantasy",
+  "description": "Brooding dungeon & power awakening atmosphere with ink wipes, film burn & slow Ken Burns tension.",
+  "is_custom": false,
+  "caption_style": "hormozi",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#F59E0B",
+  "motion_palette": ["ken_burns", "handheld", "zoom_in", "pan_vertical"],
+  "transition_palette": ["dip_black", "ink_wipe", "film_burn", "cut"],
+  "vfx_overlays": ["vignette", "film_grain", "embers"],
+  "color_look": "moody_dark",
+  "music_mood": "cinematic_pad",
+  "music_volume": 0.18,
+  "sfx_enabled": true,
+  "beat_sync": false
+}

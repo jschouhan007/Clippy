@@ -1,9 +1,10 @@
-"""Local multi-language subtitle translation (zero-cost first).
+"""Local English <-> Hindi subtitle translation (zero-cost first).
 
-Translates caption lines or full transcript tracks into target languages using:
+Translates caption lines or full transcript tracks strictly between English
+(``en``) and Hindi (``hi``) using:
 1. **Argos Translate** (``argostranslate``) — 100% free & offline local neural MT
    when installed with language packages;
-2. **Configured LLM Router** (Ollama local model or configured free OpenRouter/Groq)
+2. **Configured LLM Router** (Ollama local model or configured free Groq/OpenRouter)
    when Argos is unavailable and ``local_only`` / LLM settings permit;
 3. Clean bilingual ASS/SRT line stacking so creators can burn original +
    translated subtitles simultaneously.
@@ -16,32 +17,27 @@ from dataclasses import dataclass
 from typing import Any
 
 from viralcut.core.config import Settings
+from viralcut.core.languages import (
+    ALLOWED_SOURCE_LANGUAGES,
+    SUPPORTED_LANGUAGES,
+    contains_devanagari,
+    normalize_language_code,
+)
 from viralcut.core.logging import get_logger
 from viralcut.editing.captions import CaptionLine, CaptionLineWord, CaptionTrack
 
 __all__ = [
+    "ALLOWED_SOURCE_LANGUAGES",
     "SUPPORTED_LANGUAGES",
     "TranslationStatus",
+    "contains_devanagari",
     "get_translation_capabilities",
+    "normalize_language_code",
     "translate_caption_track",
     "translate_texts",
 ]
 
 _logger = get_logger("editing.translator")
-
-SUPPORTED_LANGUAGES: dict[str, dict[str, str]] = {
-    "en": {"name": "English", "font_hint": "Arial"},
-    "es": {"name": "Spanish", "font_hint": "Arial"},
-    "fr": {"name": "French", "font_hint": "Arial"},
-    "de": {"name": "German", "font_hint": "Arial"},
-    "pt": {"name": "Portuguese", "font_hint": "Arial"},
-    "it": {"name": "Italian", "font_hint": "Arial"},
-    "hi": {"name": "Hindi", "font_hint": "Nirmala UI"},
-    "ar": {"name": "Arabic", "font_hint": "Arial"},
-    "ja": {"name": "Japanese", "font_hint": "Meiryo"},
-    "ko": {"name": "Korean", "font_hint": "Malgun Gothic"},
-    "zh": {"name": "Chinese", "font_hint": "Microsoft YaHei"},
-}
 
 
 @dataclass(frozen=True)
@@ -72,7 +68,8 @@ def get_translation_capabilities(settings: Settings | None = None) -> Translatio
         argos_ok = True
         for lang in argos_t.get_installed_languages():
             for trans in getattr(lang, "translations_from", []):
-                pairs.append((lang.code, trans.to_lang.code))
+                if lang.code in SUPPORTED_LANGUAGES and trans.to_lang.code in SUPPORTED_LANGUAGES:
+                    pairs.append((lang.code, trans.to_lang.code))
     except Exception:
         pass
 
@@ -80,7 +77,11 @@ def get_translation_capabilities(settings: Settings | None = None) -> Translatio
     if settings is not None:
         if settings.llm_provider == "ollama":
             llm_ok = True
-        elif not settings.local_only and (settings.llm_api_key or settings.openrouter_api_key):
+        elif not settings.local_only and (
+            settings.llm_api_key
+            or settings.resolved_openrouter_api_key()
+            or settings.resolved_groq_api_key()
+        ):
             llm_ok = True
 
     return TranslationStatus(
@@ -108,6 +109,61 @@ def _translate_via_argos(texts: list[str], source_lang: str, target_lang: str) -
         return None
 
 
+def _build_llm_endpoints(settings: Settings) -> list[tuple[str, str, str, dict[str, str]]]:
+    """Build ordered ``(base_url, api_key, model, extra_headers)`` candidates."""
+    endpoints: list[tuple[str, str, str, dict[str, str]]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(base_url: str, api_key: str, model: str, headers: dict[str, str] | None = None) -> None:
+        cleaned_url = base_url.rstrip("/")
+        if not cleaned_url or not api_key or not model:
+            return
+        sig = (cleaned_url, model)
+        if sig in seen:
+            return
+        seen.add(sig)
+        endpoints.append((cleaned_url, api_key, model, headers or {}))
+
+    if settings.llm_provider == "ollama":
+        raw_ollama = (settings.llm_base_url or "http://127.0.0.1:11434").rstrip("/")
+        _add(
+            raw_ollama if raw_ollama.endswith("/v1") else f"{raw_ollama}/v1",
+            settings.llm_api_key or "ollama",
+            settings.llm_model or "llama3.1:8b",
+        )
+        return endpoints
+
+    if settings.local_only:
+        return endpoints
+
+    or_key = settings.resolved_openrouter_api_key() or ""
+    groq_key = settings.resolved_groq_api_key() or ""
+    or_url = settings.openrouter_base_url or "https://openrouter.ai/api/v1"
+    groq_url = settings.groq_base_url or "https://api.groq.com/openai/v1"
+    or_headers = {"HTTP-Referer": "https://clippy.local", "X-Title": "Clippy AI Studio"}
+
+    if settings.llm_provider == "groq":
+        if groq_key:
+            _add(groq_url, groq_key, settings.groq_model or settings.llm_model or "llama-3.3-70b-versatile")
+        if or_key:
+            _add(or_url, or_key, settings.openrouter_model, or_headers)
+    elif settings.llm_provider == "openrouter":
+        if or_key:
+            _add(or_url, or_key, settings.openrouter_model, or_headers)
+        if groq_key:
+            _add(groq_url, groq_key, settings.groq_model or "llama-3.3-70b-versatile")
+    else:
+        if settings.llm_api_key and settings.llm_base_url and settings.llm_model:
+            _add(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+        # Prefer low-latency Groq text LLM before free-tier OpenRouter fallback
+        if groq_key:
+            _add(groq_url, groq_key, settings.groq_model or "llama-3.3-70b-versatile")
+        if or_key:
+            _add(or_url, or_key, settings.openrouter_model, or_headers)
+
+    return endpoints
+
+
 def _translate_via_llm(
     texts: list[str],
     source_lang: str,
@@ -117,80 +173,71 @@ def _translate_via_llm(
     """Translate caption lines via configured free/local LLM preserving line count."""
     if not texts:
         return []
-    target_name = SUPPORTED_LANGUAGES.get(target_lang, {}).get("name", target_lang)
-    src_name = SUPPORTED_LANGUAGES.get(source_lang, {}).get("name", source_lang)
 
-    use_openrouter = (
-        not settings.local_only
-        and bool(settings.openrouter_api_key)
-        and (settings.llm_provider == "openrouter" or not settings.llm_api_key)
-    )
-    is_ollama = settings.llm_provider == "ollama"
-
-    if not is_ollama and settings.local_only:
+    endpoints = _build_llm_endpoints(settings)
+    if not endpoints:
         return None
 
-    try:
-        import httpx
+    import httpx
 
-        if is_ollama:
-            raw_ollama = (settings.llm_base_url or "http://127.0.0.1:11434").rstrip("/")
-            base_url = raw_ollama if raw_ollama.endswith("/v1") else f"{raw_ollama}/v1"
-            api_key = settings.llm_api_key or "ollama"
-            model = settings.llm_model or "llama3.1:8b"
-        elif use_openrouter:
-            base_url = (settings.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
-            api_key = settings.resolved_openrouter_api_key() or ""
-            model = settings.openrouter_model
-        elif settings.resolved_groq_api_key() or settings.llm_api_key:
-            base_url = (settings.llm_base_url or settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
-            api_key = settings.resolved_groq_api_key() or settings.llm_api_key or ""
-            model = settings.llm_model or settings.groq_model or "llama-3.3-70b-versatile"
-        else:
-            return None
+    target_name = SUPPORTED_LANGUAGES.get(target_lang, {}).get("name", target_lang)
+    src_name = SUPPORTED_LANGUAGES.get(source_lang, {}).get("name", source_lang)
+    script_rule = (
+        "Output ONLY natural, conversational Hindi written cleanly in Unicode Devanagari script "
+        "(हिन्दी देवनागरी). Do NOT use Urdu/Arabic script or Romanized Hinglish unless a brief "
+        "unavoidable tech acronym (e.g. AI, GPU) is needed. Keep lines concise for vertical Reels."
+        if target_lang == "hi"
+        else "Output crisp, natural, conversational English captions suited for short-form Reels/Shorts."
+    )
 
-        prompt = (
-            f"Translate the following {len(texts)} video subtitle lines from {src_name} "
-            f"to concise natural {target_name}. Keep the exact array length ({len(texts)}). "
-            "Return ONLY a JSON object: {\"translations\": [\"line1\", ...]}.\n\n"
-            f"Lines: {json.dumps(texts, ensure_ascii=False)}"
-        )
-        headers = {"Authorization": f"Bearer {api_key}"}
-        payload: dict[str, Any] = {
-            "model": model,
-            "temperature": 0.2,
-            "messages": [
-                {"role": "system", "content": "You are an accurate subtitle translator. Return strict JSON."},
-                {"role": "user", "content": prompt},
-            ],
-        }
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-            resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
+    batch_size = 24
+    for base_url, api_key, model, extra_headers in endpoints:
+        try:
+            all_translated: list[str] = []
+            headers = {"Authorization": f"Bearer {api_key}", **extra_headers}
+            for start_idx in range(0, len(texts), batch_size):
+                chunk = texts[start_idx : start_idx + batch_size]
+                prompt = (
+                    f"Translate these {len(chunk)} video subtitle lines from {src_name} to {target_name}.\n"
+                    f"{script_rule}\n"
+                    f"Preserve exact order and exact array length ({len(chunk)}).\n"
+                    'Return ONLY a valid JSON object: {"translations": ["line1", ...]}.\n\n'
+                    f"Lines: {json.dumps(chunk, ensure_ascii=False)}"
+                )
+                payload: dict[str, Any] = {
+                    "model": model,
+                    "temperature": 0.15,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are an expert English<->Hindi subtitle translator. Return strict JSON only.",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                }
+                with httpx.Client(timeout=30.0) as client:
+                    resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+                    resp.raise_for_status()
+                    content = resp.json()["choices"][0]["message"]["content"]
 
-        stripped = content.strip()
-        if "{" in stripped and "}" in stripped:
-            stripped = stripped[stripped.find("{") : stripped.rfind("}") + 1]
-        data = json.loads(stripped)
-        translated = data.get("translations")
-        if isinstance(translated, list) and len(translated) == len(texts):
-            return [str(x).strip() for x in translated]
-    except Exception as exc:
-        _logger.warning("LLM translation fallback failed: %s", exc)
+                stripped = content.strip()
+                if "{" in stripped and "}" in stripped:
+                    stripped = stripped[stripped.find("{") : stripped.rfind("}") + 1]
+                data = json.loads(stripped)
+                translated = data.get("translations")
+                if not isinstance(translated, list) or len(translated) != len(chunk):
+                    raise ValueError(f"Mismatched translation array length from {model}")
+                all_translated.extend(str(x).strip() for x in translated)
+            if len(all_translated) == len(texts):
+                return all_translated
+        except Exception as exc:
+            _logger.warning("LLM translation endpoint (%s / %s) failed: %s", base_url, model, exc)
+            continue
     return None
 
 
-_LANG_NAME_TO_CODE: dict[str, str] = {
-    info["name"].lower(): code for code, info in SUPPORTED_LANGUAGES.items()
-}
-
-
 def _normalize_lang_code(raw: str | None) -> str:
-    cleaned = (raw or "en").strip().lower()
-    if cleaned in _LANG_NAME_TO_CODE:
-        return _LANG_NAME_TO_CODE[cleaned]
-    return cleaned.split("-")[0].split("_")[0]
+    return normalize_language_code(raw, allow_auto=False, default="en")
 
 
 def translate_texts(
@@ -200,13 +247,30 @@ def translate_texts(
     source_lang: str = "en",
     settings: Settings | None = None,
 ) -> tuple[list[str], str]:
-    """Translate ``texts`` from ``source_lang`` to ``target_lang``.
+    """Translate ``texts`` between English (``en``) and Hindi (``hi``).
 
     Returns ``(translated_texts, engine_used)`` where ``engine_used`` is one of
-    ``"identity"``, ``"argostranslate"``, ``"llm"``, or ``"untranslated"``.
+    ``"identity"``, ``"argostranslate"``, ``"llm"``, ``"unsupported_language"``, or ``"untranslated"``.
     """
     src = _normalize_lang_code(source_lang)
     tgt = _normalize_lang_code(target_lang)
+
+    if tgt not in SUPPORTED_LANGUAGES:
+        _logger.warning(
+            "Unsupported caption/translation target '%s'; only English ('en') and Hindi ('hi') are supported.",
+            target_lang,
+        )
+        return list(texts), "unsupported_language"
+
+    joined_sample = " ".join(texts[:6])
+    if tgt == "hi" and contains_devanagari(joined_sample) and not any("a" <= c.lower() <= "z" for c in joined_sample):
+        return list(texts), "identity"
+    if src not in SUPPORTED_LANGUAGES:
+        src = "hi" if contains_devanagari(joined_sample) else "en"
+    elif src == "en" and contains_devanagari(joined_sample) and tgt == "en":
+        src = "hi"
+    elif src == "hi" and not contains_devanagari(joined_sample) and tgt == "hi":
+        src = "en"
 
     if not texts or tgt == src:
         return list(texts), "identity"
@@ -224,7 +288,8 @@ def translate_texts(
 
     _logger.warning(
         "Translation %s->%s unavailable: install argostranslate language pack or configure Ollama/LLM",
-        src, tgt,
+        src,
+        tgt,
     )
     return list(texts), "untranslated"
 
@@ -253,14 +318,28 @@ def translate_caption_track(
     for orig_line, trans_text in zip(track.lines, translated_lines):
         if bilingual and trans_text and trans_text != orig_line.text:
             combined = f"{orig_line.text}\n{trans_text}"
-        else:
-            combined = trans_text or orig_line.text
-
-        # Map translated line cleanly with line-level timing so captions stay synced.
-        # Note: for non-bilingual or translated lines we turn off per-word karaoke
-        # by emitting one CaptionLineWord across the line span when text changed.
-        if trans_text != orig_line.text:
             words = [CaptionLineWord(text=combined, start=orig_line.start, end=orig_line.end)]
+        elif trans_text and trans_text != orig_line.text:
+            tokens = [tok for tok in trans_text.split() if tok.strip()]
+            if len(tokens) > 1:
+                weights = [max(2.0, float(len(tok))) for tok in tokens]
+                total_w = sum(weights) or float(len(tokens))
+                span = max(0.08, float(orig_line.end) - float(orig_line.start))
+                cursor = float(orig_line.start)
+                words = []
+                for tok, w in zip(tokens, weights):
+                    w_dur = span * (w / total_w)
+                    w_end = min(float(orig_line.end), cursor + w_dur)
+                    words.append(
+                        CaptionLineWord(
+                            text=tok,
+                            start=round(cursor, 3),
+                            end=round(max(cursor + 0.02, w_end), 3),
+                        )
+                    )
+                    cursor = w_end
+            else:
+                words = [CaptionLineWord(text=trans_text, start=orig_line.start, end=orig_line.end)]
         else:
             words = list(orig_line.words)
 

@@ -1,0 +1,17 @@
+{
+  "id": "retro_anime",
+  "name": "Retro Anime",
+  "description": "Vintage VHS/Polaroid palette, focus lines, blinds/page-turn cuts & comic-style captions.",
+  "is_custom": false,
+  "caption_style": "bold_hook",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#FACC15",
+  "motion_palette": ["ken_burns", "bounce", "slight_rotate", "pan_vertical"],
+  "transition_palette": ["blinds", "page_turn", "circle_wipe", "fade"],
+  "vfx_overlays": ["scanlines", "film_grain", "vignette"],
+  "color_look": "vhs",
+  "music_mood": "lofi_chill",
+  "music_volume": 0.16,
+  "sfx_enabled": true,
+  "beat_sync": false
+}

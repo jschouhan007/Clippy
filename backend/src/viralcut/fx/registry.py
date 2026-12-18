@@ -201,6 +201,15 @@ def _build_registry() -> dict[str, EffectDefinition]:
         ("tx_geometric_wipe", "Geometric Crop Wipe", "Rectilinear aperture wipe transition.", 0.2, 1.0, 0.35, False, False, False, []),
         ("tx_pixel_tx", "Pixelate Cut", "Digital pixel dissolve across cut.", 0.2, 0.8, 0.3, False, False, True, ["gaming"]),
         ("tx_ripple_tx", "Radial Ripple", "Concentric radial transition sweep.", 0.2, 1.0, 0.35, False, False, True, []),
+        ("tx_sword_slash", "Sword Slash Cut", "Razor-sharp diagonal anime slash across adjacent scenes.", 0.15, 0.6, 0.24, True, True, False, ["beat_drop", "anime_edit"]),
+        ("tx_shatter_tx", "Glass Shatter Slice", "High-energy vertical shard fracture cut.", 0.15, 0.65, 0.25, False, False, True, ["beat_drop"]),
+        ("tx_blinds", "Venetian Blinds", "Multi-slat horizontal shutter wipe transition.", 0.2, 0.8, 0.3, False, True, False, ["scene_cut"]),
+        ("tx_page_turn", "Manga Page Turn", "Book/manhwa page cover reveal transition.", 0.2, 0.9, 0.32, True, True, False, ["story_peak"]),
+        ("tx_ink_wipe", "Ink Splash Wipe", "Dark fantasy ink dissolve across scenes.", 0.2, 0.9, 0.35, False, True, False, ["chapter_shift"]),
+        ("tx_shake_cut", "Impact Shake Cut", "Motion blur jolt slam cut between high-action moments.", 0.15, 0.6, 0.22, False, True, False, ["beat_drop"]),
+        ("tx_curtain", "Curtain Reveal", "Theatrical two-half outward curtain open transition.", 0.2, 0.9, 0.32, False, False, False, []),
+        ("tx_wind_left", "Wind Streak Wipe", "Directional wind-streaked swipe across cuts.", 0.18, 0.75, 0.28, True, True, False, ["fast_cut"]),
+        ("tx_squeeze_h", "Elastic Squeeze", "Horizontal compression squash cut.", 0.18, 0.7, 0.26, False, False, True, ["surprise"]),
     ]
     for eid, name, desc, dmin, dmax, ddef, has_dir, auto_ok, confirm, triggers in tx_specs:
         add(

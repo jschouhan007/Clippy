@@ -38,6 +38,7 @@ class KokoroLocalTTSProvider:
         speed: float,
         settings: Settings,
         cancel_check: CancelCheckFn | None = None,
+        language: str = "en",
     ) -> ProviderAudioResult:
         from viralcut.narration.tts import _VOICE_PROFILES, _synthesize_kokoro_onnx, probe_wav_duration
 
@@ -56,6 +57,7 @@ class KokoroLocalTTSProvider:
                 speed=speed,
                 cache_dir=settings.resolved_cache_dir(),
                 allow_download=not settings.local_only,
+                language=language,
             )
             if res is None or not tmp_wav.is_file() or tmp_wav.stat().st_size < 128:
                 raise ProviderUnavailableError(

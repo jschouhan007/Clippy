@@ -32,6 +32,7 @@ __all__ = [
     "CaptionLineWord",
     "CaptionTrack",
     "build_caption_track",
+    "caption_config_for_language",
     "caption_config_for_platform",
     "escape_ffmpeg_filter_path",
     "format_ass_timestamp",
@@ -41,6 +42,41 @@ __all__ = [
     "write_ass",
     "write_srt",
 ]
+
+
+def _has_devanagari_text(text: str | None) -> bool:
+    if not text:
+        return False
+    return any("\u0900" <= ch <= "\u097f" for ch in text)
+
+
+def caption_config_for_language(
+    config: CaptionConfig,
+    language: str | None = None,
+    *,
+    track: CaptionTrack | None = None,
+    extra_text: str | None = None,
+) -> CaptionConfig:
+    """Adapt font and letter-spacing for Hindi Devanagari so libass shapes matras cleanly."""
+    from dataclasses import replace as _replace
+
+    lang_norm = (language or "").strip().lower()
+    is_hindi = lang_norm in {"hi", "hin", "hindi", "hi-in"} or _has_devanagari_text(extra_text)
+    if not is_hindi and track is not None:
+        is_hindi = any(_has_devanagari_text(line.text) for line in track.lines)
+
+    if not is_hindi:
+        return config
+
+    updates: dict[str, object] = {}
+    if config.font_name != "Nirmala UI":
+        updates["font_name"] = "Nirmala UI"
+    # Non-zero horizontal Spacing in ASS detaches Devanagari matras/conjuncts.
+    if config.spacing != 0.0:
+        updates["spacing"] = 0.0
+    if not updates:
+        return config
+    return _replace(config, **updates)
 
 
 @dataclass(frozen=True)
@@ -667,6 +703,11 @@ def render_ass(
         animation_intensity: 0..1 strength hint for the animation.
     """
     resolved = config or CaptionConfig()
+    resolved = caption_config_for_language(
+        resolved,
+        track=track,
+        extra_text=hook_title,
+    )
     styles = [_ass_style_line(resolved)]
     if hook_title and hook_title.strip():
         styles.append(_hook_style_line(resolved, hook_style))

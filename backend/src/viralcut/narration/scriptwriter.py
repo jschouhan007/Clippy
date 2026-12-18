@@ -20,8 +20,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from viralcut.core.config import Settings
+from viralcut.core.languages import contains_devanagari, normalize_language_code
 from viralcut.core.logging import get_logger
 from viralcut.core.schemas import Transcript
+from viralcut.editing.translator import translate_texts
 from viralcut.intelligence.clickbait import DialogueHook, extract_dialogue_hooks
 from viralcut.intelligence.segmenter import SegmentationConfig, SegmentationResult, segment_transcript
 from viralcut.narration.schemas import (
@@ -29,6 +31,7 @@ from viralcut.narration.schemas import (
     NarrationPlan,
     NarrationStyle,
     NarratorVoiceId,
+    SupportedLanguage,
 )
 
 __all__ = ["generate_narration_plan"]
@@ -44,7 +47,7 @@ _INLINE_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…。।])\s+")
-_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'-]{2,}")
+_WORD_RE = re.compile(r"(?:[A-Za-z][A-Za-z'-]{2,}|[\u0900-\u097F]{2,})")
 
 _STOPWORDS = frozenset(
     {
@@ -90,6 +93,11 @@ class _ChapterAnchor:
 def _normalize_reported_clause(text: str, *, max_words: int = 22) -> str:
     """Distill messy ASR speech into crisp, natural storyteller prose."""
     clean = re.sub(r"\s+", " ", text or "").strip()
+    if contains_devanagari(clean):
+        words = clean.split()
+        if len(words) > max_words:
+            clean = " ".join(words[:max_words]).rstrip(",.;:!?।-")
+        return clean.rstrip(".!?।")
     clean = _INLINE_FILLER_RE.sub("", clean)
     clean = re.sub(r"\b(\w+)\s+\1\b", r"\1", clean, flags=re.IGNORECASE)
     for _ in range(4):
@@ -218,7 +226,7 @@ def _beat_target_count(target_duration_sec: float) -> int:
     return 14
 
 
-def _compose_cinematic_beat(
+def _compose_cinematic_beat_hi(
     *,
     role: str,
     theme: str,
@@ -228,7 +236,160 @@ def _compose_cinematic_beat(
     beat_idx: int,
     target_words: int,
 ) -> str:
-    """Craft rhythmic, multi-sentence storytelling prose tailored to role, theme, and word budget."""
+    """Compose gripping Hindi (Devanagari) storytelling prose tailored to role & budget."""
+    c1 = (clauses[0] if clauses else f"{video_topic} की कहानी यहाँ अचानक बदल जाती है").strip()
+    c2 = clauses[1].strip() if len(clauses) > 1 else ""
+    c3 = clauses[2].strip() if len(clauses) > 2 else ""
+
+    if style == "dramatic_doc":
+        lead_bank = {
+            "hook": [
+                f"सब कुछ बिल्कुल सामान्य लग रहा था, लेकिन तभी {c1}।",
+                f"एक ही पल में {video_topic} की पूरी कहानी बदल गई — {c1}।",
+            ],
+            "setup": [
+                f"शुरुआत से देखें तो दबाव धीरे-धीरे बन रहा था: {c1}।",
+                f"इस घटना के पहले हिस्से में ही सामने आया कि {c1}।",
+            ],
+            "twist": [
+                f"और यहीं पर असली सच्चाई सबके सामने आ गई: {c1}!",
+                f"इसके बाद जो हुआ, उसने हर किसी को चौंका दिया — {c1}।",
+            ],
+            "payoff": [
+                f"आखिर तक पहुँचते-पहुँचते हर सुराग इसी नतीजे पर आ रुका: {c1}।",
+                f"जब सब साफ़ हुआ, तो सबसे बड़ा सबक बिल्कुल साफ़ था — {c1}।",
+            ],
+        }
+        mid_bank = {
+            "conflict": f"असली मुश्किल उम्मीद से ज़्यादा तेज़ी से सामने आई क्योंकि {c1}।",
+            "revelation": f"पर्दे के पीछे छिपी सच्चाई आखिर बाहर आ गई: {c1}।",
+            "proof": f"आँकड़े खुद पूरी तस्वीर बयाँ कर रहे थे — {c1}।",
+            "turning_point": f"फिर आया वो निर्णायक मोड़: {c1}।",
+            "intrigue": f"यहाँ से एक बड़ा सवाल खड़ा हुआ जिसे कोई अनदेखा नहीं कर सकता: {c1}।",
+            "progression": f"जैसे-जैसे कहानी आगे बढ़ी, {c1}।",
+        }
+        bridge_bank = (
+            f"इसके ठीक बाद स्थिति और गहरी हो गई जब {c2}।",
+            f"और उसी पल एक और अहम बात सामने आई — {c2}।",
+        )
+        punch_bank = (
+            f"आखिरकार एक छोटे से फैसले ने सब तय कर दिया: {c3}।",
+            "अगले ही सीन में पूरी रफ़्तार बदलती नज़र आती है।",
+        )
+    elif style == "fast_recap":
+        lead_bank = {
+            "hook": [
+                f"रुकिए — आगे बढ़ने से पहले सुनिए क्योंकि {c1}!",
+                f"बस तीन सेकंड ध्यान दीजिए, कहानी कमाल होने वाली है: {c1}!",
+            ],
+            "setup": [
+                f"फटाफट शुरुआत से समझिए — {c1}।",
+                f"सारा मामला ठीक यहीं से शुरू होता है जब {c1}।",
+            ],
+            "twist": [
+                f"और ठीक यहीं आया वो ट्विस्ट जिसकी किसी ने उम्मीद नहीं की थी: {c1}!",
+                f"जैसे ही लगा सब आसान है, अचानक {c1}!",
+            ],
+            "payoff": [
+                f"आख़िरी मोड़ पूरी कहानी को जोड़ देता है — {c1}!",
+                f"देखिए अंत में बाज़ी कैसे पलटती है: {c1}!",
+            ],
+        }
+        mid_bank = {
+            "conflict": f"तुरंत तनाव बढ़ जाता है क्योंकि {c1}!",
+            "revelation": f"तभी सामने आती है हैरान करने वाली बात: {c1}!",
+            "proof": f"ज़रा इन आँकड़ों पर नज़र डालिए: {c1}!",
+            "turning_point": f"अगले ही पल सब कुछ उलट जाता है जब {c1}!",
+            "intrigue": f"आगे जो होने वाला है उसे ज़रूर सुनिए: {c1}!",
+            "progression": f"कुछ ही सेकंड बाद {c1}।",
+        }
+        bridge_bank = (
+            f"इतना ही नहीं, ठीक आगे {c2}!",
+            f"और इसके साथ ही {c2}।",
+        )
+        punch_bank = (
+            f"और यह ज़रूरी बात भी नोट कीजिए — {c3}!",
+            "अंत तक बने रहिए क्योंकि आख़िरी सीन सबसे दमदार है!",
+        )
+    else:
+        lead_bank = {
+            "hook": [
+                f"ज़रा ध्यान से देखिए कि {video_topic} में अचानक क्या मोड़ आया — {c1}!",
+                f"ज़्यादातर लोग इस पल को नज़रअंदाज़ कर देते हैं, लेकिन {c1}।",
+            ],
+            "setup": [
+                f"पूरी बात की शुरुआत बिल्कुल यहीं से हुई जब {c1}।",
+                f"मामला बढ़ने से पहले कहानी सीधी लग रही थी: {c1}।",
+            ],
+            "twist": [
+                f"और फिर अचानक पूरी तस्वीर बदल गई: {c1}!",
+                f"यहीं वो पल आया जिसकी किसी को उम्मीद नहीं थी — {c1}।",
+            ],
+            "payoff": [
+                f"आख़िरी सेकंड तक पूरी कहानी साफ हो जाती है: {c1}।",
+                f"शुरू से अंत तक देखने पर असली वजह साफ़ दिखती है — {c1}।",
+            ],
+        }
+        mid_bank = {
+            "conflict": f"कुछ ही देर बाद असली टकराव शुरू हुआ जब {c1}।",
+            "revelation": f"यहीं से एक बड़ा राज़ खुलकर सामने आया: {c1}।",
+            "proof": f"मामले की गंभीरता यहीं साफ दिखती है — {c1}।",
+            "turning_point": f"फिर आया वो कदम जिसने सब बदल दिया: {c1}।",
+            "intrigue": f"सबसे दिलचस्प बात यह रही कि {c1}।",
+            "progression": f"वीडियो में कुछ ही पलों बाद {c1}।",
+        }
+        bridge_bank = (
+            f"इसके ठीक साथ-साथ {c2}।",
+            f"गौर से सुनें तो आगे पता चलता है कि {c2}।",
+        )
+        punch_bank = (
+            f"अगले सीन से पहले एक और खास बात — {c3}।",
+            "हर एक सीन सीधे इस बड़े नतीजे की तरफ़ इशारा करता है!",
+        )
+
+    if role in lead_bank:
+        options = lead_bank[role]
+        sent1 = options[beat_idx % len(options)]
+    else:
+        sent1 = mid_bank.get(theme, mid_bank["progression"])
+
+    sentences = [sent1.strip()]
+    cur_words = len(sentences[0].split())
+    if c2 and cur_words < target_words - 4:
+        sentences.append(bridge_bank[beat_idx % len(bridge_bank)].strip())
+        cur_words = sum(len(s.split()) for s in sentences)
+    if cur_words < target_words - 5:
+        p_txt = punch_bank[0] if c3 else punch_bank[1]
+        sentences.append(p_txt.strip())
+
+    composed = " ".join(s for s in sentences if s).strip()
+    if len(composed) > 580:
+        composed = composed[:577].rsplit(" ", 1)[0].rstrip(",;:।") + "।"
+    return composed
+
+
+def _compose_cinematic_beat(
+    *,
+    role: str,
+    theme: str,
+    clauses: tuple[str, ...],
+    video_topic: str,
+    style: NarrationStyle,
+    beat_idx: int,
+    target_words: int,
+    language: SupportedLanguage = "en",
+) -> str:
+    """Craft rhythmic, multi-sentence storytelling prose tailored to role, language, and budget."""
+    if language == "hi":
+        return _compose_cinematic_beat_hi(
+            role=role,
+            theme=theme,
+            clauses=clauses,
+            video_topic=video_topic,
+            style=style,
+            beat_idx=beat_idx,
+            target_words=target_words,
+        )
     c1 = clauses[0] if clauses else f"the situation around {video_topic} suddenly takes a sharp turn"
     c2 = clauses[1] if len(clauses) > 1 else ""
     c3 = clauses[2] if len(clauses) > 2 else ""
@@ -649,13 +810,16 @@ def _maybe_llm_polish_plan(
     words_per_beat: int,
     video_topic: str,
     settings: Settings | None,
+    language: SupportedLanguage = "en",
 ) -> NarrationPlan | None:
     """Optionally polish whole-video narration copy using configured local Ollama / LLM."""
     if settings is None:
         return None
     if settings.local_only and settings.llm_provider != "ollama":
         return None
-    if settings.llm_provider in ("none", "", "disabled"):
+    if settings.llm_provider in ("none", "", "disabled") and not (
+        not settings.local_only and (settings.resolved_groq_api_key() or settings.resolved_openrouter_api_key())
+    ):
         return None
 
     try:
@@ -683,19 +847,28 @@ def _maybe_llm_polish_plan(
             }
             for b in draft_plan.beats
         ]
+        lang_instruction = (
+            "Write EVERY beat's narration_text AND hook_headline strictly in natural, conversational "
+            "Hindi written in Unicode Devanagari script (हिन्दी देवनागरी). Never use Romanized Hinglish "
+            "or Urdu script; keep only essential English tech/brand acronyms if needed. "
+            if language == "hi"
+            else "Write EVERY beat's narration_text AND hook_headline strictly in crisp, natural conversational English. "
+        )
         sys_prompt = (
             "You are a top YouTube Shorts / documentary storytelling narrator. "
             "Write gripping, spoken, conversational narration beats that sound 100% human when "
             "read aloud: vary short punchy sentences with rich narrative lines, avoid clichés or "
             "robotic filler, cover the entire video arc accurately, and hit ~target_words per beat. "
-            "Return strict JSON only."
+            + lang_instruction
+            + "Return strict JSON only."
         )
         usr_prompt = (
+            f"Target narration language: {'Hindi (Devanagari)' if language == 'hi' else 'English'}\n"
             f"Style: {draft_plan.style} | Core subject: {video_topic}\n"
             f"Target total speech duration: {draft_plan.target_duration_sec:.0f}s "
             f"(~{words_per_beat} words per beat)\n"
             f"Full-video spoken dialogues:\n{dialogue_preview}\n\n"
-            f"Beats JSON:\n{json.dumps(beat_specs)}\n\n"
+            f"Beats JSON:\n{json.dumps(beat_specs, ensure_ascii=False)}\n\n"
             'Return JSON: {"hook_headline":"...", "beats":[{"id":"beat_1","narration_text":"..."}]}'
         )
         raw = router._resolve_client().complete(system_prompt=sys_prompt, user_prompt=usr_prompt)
@@ -718,6 +891,7 @@ def _maybe_llm_polish_plan(
             update={
                 "hook_headline": headline,
                 "beats": updated_beats,
+                "language": language,
                 "generator": f"llm:{router.provider}:{router.model or 'local'}",
             }
         )
@@ -734,15 +908,17 @@ def generate_narration_plan(
     transcript: Transcript,
     media_duration: float,
     style: NarrationStyle = "viral_storyteller",
+    language: SupportedLanguage = "en",
     voice_id: NarratorVoiceId = "male_deep",
     target_duration_sec: float = 45.0,
     voice_speed: float = 1.06,
     settings: Settings | None = None,
 ) -> NarrationPlan:
-    """Understand the whole video's dialogues and generate a length-matched NarrationPlan."""
+    """Understand the whole video's dialogues and generate a length-matched NarrationPlan (EN/HI)."""
     safe_dur = max(4.0, float(media_duration or 30.0))
     clamped_target = max(15.0, min(180.0, float(target_duration_sec)))
     clamped_speed = max(0.75, min(1.50, float(voice_speed)))
+    target_lang: SupportedLanguage = "hi" if normalize_language_code(language, default="en") == "hi" else "en"
 
     beat_count = _beat_target_count(clamped_target)
     effective_wps = 2.45 * clamped_speed
@@ -751,6 +927,40 @@ def generate_narration_plan(
 
     video_topic = _extract_video_topic(transcript)
     chapters = _extract_whole_video_chapters(transcript, safe_dur, beat_count)
+
+    # Cross-language chapter adaptation when spoken transcript differs from narration target language
+    src_lang_guess = normalize_language_code(getattr(transcript, "language", None), default="en")
+    if settings is not None and chapters:
+        sample_clause = " ".join(c for ch in chapters[:3] for c in ch.clauses)
+        needs_hi = target_lang == "hi" and not contains_devanagari(sample_clause)
+        needs_en = target_lang == "en" and contains_devanagari(sample_clause)
+        if needs_hi or needs_en:
+            flat_clauses = [c for ch in chapters for c in ch.clauses]
+            if flat_clauses:
+                trans_clauses, _eng = translate_texts(
+                    flat_clauses,
+                    target_lang,
+                    source_lang="en" if needs_hi else "hi",
+                    settings=settings,
+                )
+                if len(trans_clauses) == len(flat_clauses):
+                    pos = 0
+                    updated_chapters: list[_ChapterAnchor] = []
+                    for ch in chapters:
+                        n_c = len(ch.clauses)
+                        new_c = tuple(trans_clauses[pos : pos + n_c])
+                        pos += n_c
+                        updated_chapters.append(
+                            _ChapterAnchor(
+                                source_start=ch.source_start,
+                                source_end=ch.source_end,
+                                clauses=new_c,
+                                raw_dialogue=ch.raw_dialogue,
+                                hook_score=ch.hook_score,
+                                beat_theme=ch.beat_theme,
+                            )
+                        )
+                    chapters = updated_chapters
 
     roles: list[Any] = ["hook"]
     if beat_count >= 5:
@@ -773,6 +983,7 @@ def generate_narration_plan(
             style=style,
             beat_idx=idx,
             target_words=words_per_beat,
+            language=target_lang,
         )
         tx_in, vfx = _TRANSITIONS_CYCLE[idx % len(_TRANSITIONS_CYCLE)]
         if idx == 0:
@@ -796,8 +1007,21 @@ def generate_narration_plan(
     from viralcut.intelligence.clickbait import distill_clickbait_caption
 
     hook_headline, _ = distill_clickbait_caption(hook_src, max_words=7)
-    if not hook_headline:
-        hook_headline = (project_name or "WATCH THIS")[:42].upper()
+    if target_lang == "hi" and hook_headline and not contains_devanagari(hook_headline):
+        if settings is not None:
+            tr_hook, tr_eng = translate_texts(
+                [hook_headline], "hi", source_lang=src_lang_guess, settings=settings
+            )
+            if tr_eng in {"llm", "argostranslate"} and tr_hook and tr_hook[0]:
+                hook_headline = tr_hook[0][:72]
+        if not contains_devanagari(hook_headline):
+            hook_headline = (chapters[0].clauses[0][:60] if chapters and chapters[0].clauses else "आगे क्या हुआ ज़रूर देखें!")
+    elif not hook_headline:
+        hook_headline = (
+            "आगे क्या हुआ ज़रूर देखें!"
+            if target_lang == "hi"
+            else (project_name or "WATCH THIS")[:42].upper()
+        )
 
     draft = NarrationPlan(
         project_id=project_id,
@@ -805,6 +1029,7 @@ def generate_narration_plan(
         title=f"{project_name} · Narrated Cut",
         hook_headline=hook_headline,
         style=style,
+        language=target_lang,
         voice_id=voice_id,
         target_duration_sec=clamped_target,
         beats=beats,
@@ -817,5 +1042,6 @@ def generate_narration_plan(
         words_per_beat=words_per_beat,
         video_topic=video_topic,
         settings=settings,
+        language=target_lang,
     )
     return polished or draft

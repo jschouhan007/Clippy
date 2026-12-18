@@ -27,14 +27,115 @@ import {
 } from "@/types";
 
 const RAW_API_ORIGIN = (process.env.NEXT_PUBLIC_API_BASE_URL || "").trim().replace(/\/+$/, "");
-const API_BASE = RAW_API_ORIGIN
+const DEFAULT_API_BASE = RAW_API_ORIGIN
   ? RAW_API_ORIGIN.endsWith("/api/v1")
     ? RAW_API_ORIGIN
     : `${RAW_API_ORIGIN}/api/v1`
   : "/api/v1";
 
+const REMOTE_BACKEND_STORAGE_KEY = "clipcat.remote_backend.v1";
+
+export interface RemoteBackendConfig {
+  url: string;
+  token: string;
+}
+
+export function normalizeRemoteOrigin(rawUrl: string): string {
+  let clean = rawUrl.trim().replace(/\/+$/, "");
+  if (clean.toLowerCase().endsWith("/api/v1")) {
+    clean = clean.slice(0, -"/api/v1".length).replace(/\/+$/, "");
+  }
+  return clean;
+}
+
+export function getRemoteBackendConfig(): RemoteBackendConfig | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(REMOTE_BACKEND_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RemoteBackendConfig>;
+    const url = normalizeRemoteOrigin(String(parsed.url || ""));
+    const token = String(parsed.token || "").trim();
+    if (!url || !token) return null;
+    return { url, token };
+  } catch {
+    return null;
+  }
+}
+
+export function setRemoteBackendConfig(cfg: RemoteBackendConfig): RemoteBackendConfig | null {
+  if (typeof window === "undefined") return null;
+  const url = normalizeRemoteOrigin(cfg.url);
+  const token = cfg.token.trim();
+  if (!url || !token) {
+    clearRemoteBackendConfig();
+    return null;
+  }
+  const saved: RemoteBackendConfig = { url, token };
+  window.localStorage.setItem(REMOTE_BACKEND_STORAGE_KEY, JSON.stringify(saved));
+  window.dispatchEvent(new CustomEvent("clipcat:backend-changed", { detail: saved }));
+  return saved;
+}
+
+export function clearRemoteBackendConfig(): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(REMOTE_BACKEND_STORAGE_KEY);
+  window.dispatchEvent(new CustomEvent("clipcat:backend-changed", { detail: null }));
+}
+
 export function getActiveApiBase(): string {
-  return API_BASE;
+  const remote = getRemoteBackendConfig();
+  if (remote) {
+    return `${remote.url}/api/v1`;
+  }
+  return DEFAULT_API_BASE;
+}
+
+function normalizeEndpoint(endpoint: string): string {
+  return endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+}
+
+export function apiUrl(endpoint: string): string {
+  return `${getActiveApiBase()}${normalizeEndpoint(endpoint)}`;
+}
+
+export function mediaUrl(endpoint: string): string {
+  const base = apiUrl(endpoint);
+  const remote = getRemoteBackendConfig();
+  if (!remote?.token) return base;
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}token=${encodeURIComponent(remote.token)}`;
+}
+
+function getAuthHeaders(): Record<string, string> {
+  const remote = getRemoteBackendConfig();
+  return remote?.token ? { Authorization: `Bearer ${remote.token}` } : {};
+}
+
+export async function testRemoteBackend(cfg: RemoteBackendConfig): Promise<ProviderStatus> {
+  const url = normalizeRemoteOrigin(cfg.url);
+  const token = cfg.token.trim();
+  if (!url || !token) {
+    throw new Error("Both Colab Tunnel URL and Access Token are required.");
+  }
+  const res = await fetch(`${url}/api/v1/providers/status`, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) {
+    let detail = `Connection failed (${res.status})`;
+    try {
+      const json = (await res.json()) as { detail?: string };
+      if (json.detail) detail = json.detail;
+    } catch {
+      // ignore non-json
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as ProviderStatus;
 }
 
 export class ApiError extends Error {
@@ -50,8 +151,48 @@ export class ApiError extends Error {
   }
 }
 
+async function throwIfNotOk(res: Response): Promise<void> {
+  if (res.ok) return;
+  let errorMsg = `API error ${res.status}: ${res.statusText}`;
+  let errCode: string | undefined;
+  let errRedirect: string | undefined;
+  try {
+    const errorJson = await res.json();
+    if (errorJson.detail) {
+      if (typeof errorJson.detail === "string") {
+        errorMsg = errorJson.detail;
+      } else if (typeof errorJson.detail === "object") {
+        errorMsg = String(errorJson.detail.message || JSON.stringify(errorJson.detail));
+        errCode = errorJson.detail.code;
+        errRedirect = errorJson.detail.redirect;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  throw new ApiError(errorMsg, res.status, errCode, errRedirect);
+}
+
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
-  const url = `${API_BASE}${endpoint}`;
+  const url = apiUrl(endpoint);
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      Accept: "application/json",
+      ...getAuthHeaders(),
+      ...options?.headers,
+    },
+  });
+
+  await throwIfNotOk(res);
+  if (res.status === 204) {
+    return {} as T;
+  }
+  return res.json();
+}
+
+async function localRequest<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  const url = `${DEFAULT_API_BASE}${normalizeEndpoint(endpoint)}`;
   const res = await fetch(url, {
     ...options,
     headers: {
@@ -60,31 +201,10 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
     },
   });
 
-  if (!res.ok) {
-    let errorMsg = `API error ${res.status}: ${res.statusText}`;
-    let errCode: string | undefined;
-    let errRedirect: string | undefined;
-    try {
-      const errorJson = await res.json();
-      if (errorJson.detail) {
-        if (typeof errorJson.detail === "string") {
-          errorMsg = errorJson.detail;
-        } else if (typeof errorJson.detail === "object") {
-          errorMsg = String(errorJson.detail.message || JSON.stringify(errorJson.detail));
-          errCode = errorJson.detail.code;
-          errRedirect = errorJson.detail.redirect;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    throw new ApiError(errorMsg, res.status, errCode, errRedirect);
-  }
-
+  await throwIfNotOk(res);
   if (res.status === 204) {
     return {} as T;
   }
-
   return res.json();
 }
 
@@ -118,6 +238,57 @@ export const api = {
     }),
   deleteProject: (id: string) => request<void>(`/projects/${id}`, { method: "DELETE" }),
 
+  // Local PC Home-IP Relay (used when remote Colab IP hits YouTube bot checks)
+  isLocalBackendReachable: async (): Promise<boolean> => {
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? window.setTimeout(() => ctrl.abort(), 2500) : null;
+      try {
+        const res = await fetch(`${DEFAULT_API_BASE}/health`, {
+          method: "GET",
+          signal: ctrl?.signal,
+        });
+        return res.ok;
+      } finally {
+        if (timer !== null) window.clearTimeout(timer);
+      }
+    } catch {
+      return false;
+    }
+  },
+  probeVideoUrlLocal: (url: string) =>
+    localRequest<ProbedUrlInfo>("/projects/probe-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    }),
+  createProjectFromUrlLocal: (payload: {
+    url: string;
+    name?: string;
+    max_height?: number | null;
+    trim_start?: number | null;
+    trim_end?: number | null;
+  }) =>
+    localRequest<Project>("/projects/from-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getProjectLocal: (id: string) => localRequest<Project>(`/projects/${id}`),
+  deleteProjectLocal: (id: string) => localRequest<void>(`/projects/${id}`, { method: "DELETE" }),
+  fetchLocalSourceFile: async (projectId: string, preferredName = "video.mp4"): Promise<File> => {
+    let res = await fetch(`${DEFAULT_API_BASE}/projects/${projectId}/source`);
+    if (res.status === 404 || res.status === 405) {
+      res = await fetch(`${DEFAULT_API_BASE}/projects/${projectId}/proxy`);
+    }
+    await throwIfNotOk(res);
+    const blob = await res.blob();
+    const safeName = preferredName.toLowerCase().endsWith(".mp4")
+      ? preferredName
+      : `${preferredName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 60) || "video"}.mp4`;
+    return new File([blob], safeName, { type: blob.type || "video/mp4" });
+  },
+
   // Media Asset, Local Path Import & Pre-Processing Trim
   importLocalAsset: (
     projectId: string,
@@ -150,8 +321,12 @@ export const api = {
     }
     return new Promise<Project>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${API_BASE}/projects/${projectId}/assets`);
+      xhr.open("POST", apiUrl(`/projects/${projectId}/assets`));
       xhr.setRequestHeader("Accept", "application/json");
+      const auth = getAuthHeaders();
+      if (auth.Authorization) {
+        xhr.setRequestHeader("Authorization", auth.Authorization);
+      }
       xhr.upload.onprogress = (ev) => {
         const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size;
         const pct = total > 0 ? Math.min(99, Math.round((ev.loaded / total) * 100)) : 0;
@@ -205,7 +380,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getCharacterThumbnailUrl: (projectId: string, characterId: string) =>
-    `${API_BASE}/projects/${projectId}/characters/${encodeURIComponent(characterId)}/thumbnail`,
+    mediaUrl(`/projects/${projectId}/characters/${encodeURIComponent(characterId)}/thumbnail`),
   detectFrameFaces: (projectId: string, t: number) =>
     request<FrameFacesResponse>(`/projects/${projectId}/characters/frame-faces`, {
       method: "POST",
@@ -243,7 +418,7 @@ export const api = {
       body: formData,
     });
   },
-  getLogoUrl: (projectId: string) => `${API_BASE}/projects/${projectId}/branding/logo`,
+  getLogoUrl: (projectId: string) => mediaUrl(`/projects/${projectId}/branding/logo`),
   uploadCustomMusic: async (projectId: string, file: File): Promise<ProjectBranding> => {
     const formData = new FormData();
     formData.append("file", file);
@@ -255,7 +430,7 @@ export const api = {
 
   // Audio Library
   getAudioLibrary: () => request<{ tracks: MusicTrack[] }>("/audio/library"),
-  getAudioTrackUrl: (trackId: string) => `${API_BASE}/audio/library/${trackId}`,
+  getAudioTrackUrl: (trackId: string) => mediaUrl(`/audio/library/${trackId}`),
 
   // Clips & Suggestions
   getClips: (projectId: string) => request<CandidateClip[]>(`/projects/${projectId}/clips`),
@@ -264,12 +439,16 @@ export const api = {
     count = 5,
     targetDuration?: number,
     strictUnder1Min = false,
-    clickbaitHooks = false
+    clickbaitHooks = false,
+    sourceLanguage?: import("@/types").SourceSpeechLanguage,
+    skipTranscription = false
   ) => {
     const params = new URLSearchParams({ count: count.toString() });
     if (targetDuration) params.set("target_duration", targetDuration.toString());
     if (strictUnder1Min) params.set("strict_under_1min", "true");
     if (clickbaitHooks) params.set("clickbait_hooks", "true");
+    if (sourceLanguage) params.set("source_language", sourceLanguage);
+    if (skipTranscription) params.set("skip_transcription", "true");
     return request<CandidateClip[]>(`/projects/${projectId}/clips/suggest?${params.toString()}`, {
       method: "POST",
     });
@@ -281,7 +460,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getClipThumbnailUrl: (projectId: string, clipId: string) =>
-    `${API_BASE}/projects/${projectId}/clips/${clipId}/thumbnail`,
+    mediaUrl(`/projects/${projectId}/clips/${clipId}/thumbnail`),
   getClipMetadata: (projectId: string, clipId: string) =>
     request<SocialMetadata>(`/projects/${projectId}/clips/${clipId}/metadata`, {
       method: "POST",
@@ -294,7 +473,7 @@ export const api = {
     return request<CropPreviewResponse>(`/projects/${projectId}/clips/${clipId}/crop-preview?${params.toString()}`);
   },
   getCropDebugVideoUrl: (projectId: string, clipId: string, platform = "tiktok") =>
-    `${API_BASE}/projects/${projectId}/clips/${clipId}/crop-debug-video?platform=${encodeURIComponent(platform)}`,
+    mediaUrl(`/projects/${projectId}/clips/${clipId}/crop-debug-video?platform=${encodeURIComponent(platform)}`),
   saveCropOverride: (projectId: string, clipId: string, override: CropOverride) =>
     request<{ clip_id: string; override: CropOverride }>(`/projects/${projectId}/clips/${clipId}/crop-override`, {
       method: "PUT",
@@ -342,6 +521,7 @@ export const api = {
       speech_cleanup?: boolean;
       tighten_silence?: boolean;
       target_language?: string;
+      source_language?: import("@/types").SourceSpeechLanguage;
       bilingual?: boolean;
       split_two_speakers?: boolean;
       framing_mode?: string;
@@ -354,6 +534,7 @@ export const api = {
       resolution_profile?: ExportResolutionProfile;
       fps_mode?: ExportFpsMode;
       video_codec?: ExportVideoCodec;
+      skip_transcription?: boolean;
     } = {}
   ) => {
     const params = new URLSearchParams({
@@ -371,6 +552,7 @@ export const api = {
     if (extra.speech_cleanup) params.set("speech_cleanup", "true");
     if (extra.tighten_silence) params.set("tighten_silence", "true");
     if (extra.target_language) params.set("target_language", extra.target_language);
+    if (extra.source_language) params.set("source_language", extra.source_language);
     if (extra.bilingual) params.set("bilingual", "true");
     if (extra.split_two_speakers) params.set("split_two_speakers", "true");
     if (extra.framing_mode) params.set("framing_mode", extra.framing_mode);
@@ -383,6 +565,7 @@ export const api = {
     if (extra.resolution_profile) params.set("resolution_profile", extra.resolution_profile);
     if (extra.fps_mode) params.set("fps_mode", extra.fps_mode);
     if (extra.video_codec) params.set("video_codec", extra.video_codec);
+    if (extra.skip_transcription || captionStyle === "none") params.set("skip_transcription", "true");
     return request<RenderJob>(`/projects/${projectId}/autopilot?${params.toString()}`, {
       method: "POST",
     });
@@ -404,6 +587,7 @@ export const api = {
       music_track?: string;
       speech_cleanup?: boolean;
       target_language?: string;
+      source_language?: import("@/types").SourceSpeechLanguage;
       bilingual?: boolean;
       split_two_speakers?: boolean;
       framing_mode?: string;
@@ -416,6 +600,7 @@ export const api = {
       resolution_profile?: ExportResolutionProfile;
       fps_mode?: ExportFpsMode;
       video_codec?: ExportVideoCodec;
+      skip_transcription?: boolean;
     }
   ) =>
     request<RenderJob>(`/projects/${projectId}/renders/batch`, {
@@ -449,8 +634,8 @@ export const api = {
   getJobManifest: (jobId: string) => request<{ job_id: string; status: string; stage_message?: string; manifest: Record<string, unknown> }>(`/renders/${jobId}/manifest`),
   cancelJob: (jobId: string) => request<RenderJob>(`/renders/${jobId}/cancel`, { method: "POST" }),
   retryJob: (jobId: string) => request<RenderJob>(`/renders/${jobId}/retry`, { method: "POST" }),
-  getDownloadUrl: (jobId: string, index = 0) => `${API_BASE}/renders/${jobId}/download?index=${index}`,
-  getExportZipUrl: (jobId: string) => `${API_BASE}/renders/${jobId}/export-zip`,
+  getDownloadUrl: (jobId: string, index = 0) => mediaUrl(`/renders/${jobId}/download?index=${index}`),
+  getExportZipUrl: (jobId: string) => mediaUrl(`/renders/${jobId}/export-zip`),
 
   getFxPreview: (
     projectId: string,
@@ -466,7 +651,7 @@ export const api = {
 
   // Proxy Video
   createProxy: (projectId: string) => request<{ project_id: string; proxy_path: string }>(`/projects/${projectId}/proxy`, { method: "POST" }),
-  getProxyUrl: (projectId: string) => `${API_BASE}/projects/${projectId}/proxy`,
+  getProxyUrl: (projectId: string) => mediaUrl(`/projects/${projectId}/proxy`),
 
   // System & Presets
   getProviderStatus: () => request<ProviderStatus>("/providers/status"),
@@ -569,7 +754,7 @@ export const api = {
       }
     ),
   getClipExactPreviewUrl: (projectId: string, clipId: string, mode: "before" | "after" = "after") =>
-    `${API_BASE}/projects/${projectId}/clips/${clipId}/preview-render?mode=${mode}`,
+    mediaUrl(`/projects/${projectId}/clips/${clipId}/preview-render?mode=${mode}`),
 
   // Creator Studio No. 2 — AI Narration, Voice Models & Trending Reels
   getStudio2Engines: () => request<import("@/types").Studio2EngineSpec[]>("/studio2/engines"),
@@ -580,12 +765,18 @@ export const api = {
     speed = 1.06,
     signal?: AbortSignal,
     ttsProvider: import("@/types").TTSEngineChoice = "auto",
-    onMeta?: (meta: { provider?: string; model?: string; timingKind?: string }) => void
+    onMeta?: (meta: { provider?: string; model?: string; timingKind?: string }) => void,
+    language: import("@/types").SupportedLanguage = "en"
   ): Promise<string> => {
-    const params = new URLSearchParams({ speed: speed.toString(), tts_provider: ttsProvider });
+    const params = new URLSearchParams({
+      speed: speed.toString(),
+      tts_provider: ttsProvider,
+      language,
+    });
     if (text) params.set("text", text);
-    const res = await fetch(`${API_BASE}/studio2/voices/${voiceId}/preview?${params.toString()}`, {
+    const res = await fetch(apiUrl(`/studio2/voices/${voiceId}/preview?${params.toString()}`), {
       method: "POST",
+      headers: { ...getAuthHeaders() },
       signal,
     });
     if (!res.ok) {
@@ -615,9 +806,11 @@ export const api = {
     projectId: string,
     payload: {
       style: import("@/types").NarrationStyle;
+      language?: import("@/types").SupportedLanguage;
       voice_id: import("@/types").NarratorVoiceId;
       target_duration_sec: number;
       voice_speed?: number;
+      skip_transcription?: boolean;
     }
   ) =>
     request<import("@/types").NarrationPlan>(`/projects/${projectId}/studio2/generate-script`, {
@@ -663,7 +856,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getFaceTrainerFrameImageUrl: (projectId: string, frameId: string) =>
-    `${API_BASE}/face-trainer/projects/${projectId}/frames/${frameId}/image`,
+    mediaUrl(`/face-trainer/projects/${projectId}/frames/${frameId}/image`),
   saveFaceTrainerAnnotations: (
     projectId: string,
     frameId: string,
@@ -696,5 +889,652 @@ export const api = {
   resetFaceTrainerModel: () =>
     request<{ status: string; adapter_active: boolean }>("/face-trainer/reset", {
       method: "POST",
+    }),
+
+  // Studio 3: Manhwa Story Studio
+  getStudio3Config: () =>
+    request<import("@/types").Studio3Capabilities>("/studio3/config"),
+  listStudio3Jobs: () =>
+    request<import("@/types").Studio3Job[]>("/studio3/jobs"),
+  createStudio3Job: (payload: {
+    name?: string;
+    source_url?: string | null;
+    start_fetch?: boolean;
+    previous_job_id?: string | null;
+    settings?: Partial<import("@/types").Studio3Settings>;
+    source_attribution?: Partial<import("@/types").Studio3SourceAttribution>;
+  }) =>
+    request<import("@/types").Studio3Job>("/studio3/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getStudio3Job: (jobId: string) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}`),
+  fetchStudio3Chapter: (
+    jobId: string,
+    source_url: string,
+    scraper_profile?: "auto" | "aggressive_scroll" | "conservative"
+  ) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/fetch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_url, ...(scraper_profile ? { scraper_profile } : {}) }),
+    }),
+  uploadStudio3Files: async (jobId: string, files: File[], replace = true) => {
+    const form = new FormData();
+    files.forEach((f) => form.append("files", f, (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name));
+    form.append("replace", replace ? "true" : "false");
+    const res = await fetch(apiUrl(`/studio3/jobs/${jobId}/upload`), {
+      method: "POST",
+      headers: { ...getAuthHeaders() },
+      body: form,
+    });
+    if (!res.ok) {
+      let detail = `Upload failed (${res.status})`;
+      try {
+        const j = (await res.json()) as { detail?: string };
+        if (j.detail) detail = j.detail;
+      } catch {
+        // keep status text
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as import("@/types").Studio3Job;
+  },
+  patchStudio3Panels: (
+    jobId: string,
+    payload: {
+      ordered_ids?: string[];
+      updates?: { id: string; kept?: boolean; is_hero?: boolean }[];
+      source_attribution?: import("@/types").Studio3SourceAttribution;
+      settings?: import("@/types").Studio3Settings;
+    }
+  ) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/panels`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  cancelStudio3Job: (jobId: string) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/cancel`, {
+      method: "POST",
+    }),
+  deleteStudio3Job: (jobId: string) =>
+    request<void>(`/studio3/jobs/${jobId}`, {
+      method: "DELETE",
+    }),
+  getStudio3PanelImageUrl: (
+    jobId: string,
+    panelId: string,
+    variant: "original" | "cleaned" = "original",
+    width = 0,
+    versionTag = ""
+  ) => {
+    const qs = new URLSearchParams({ variant });
+    if (width > 0) qs.set("w", String(width));
+    if (versionTag) qs.set("v", versionTag);
+    return mediaUrl(`/studio3/jobs/${jobId}/panels/${panelId}/image?${qs.toString()}`);
+  },
+  processStudio3Panels: (jobId: string) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/process-panels`, {
+      method: "POST",
+    }),
+  cropStudio3Panel: (
+    jobId: string,
+    panelId: string,
+    payload: { x: number; y: number; width: number; height: number }
+  ) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/panels/${panelId}/crop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  splitStudio3Panel: (jobId: string, panelId: string, split_ratio: number) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/panels/${panelId}/split`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ split_ratio }),
+    }),
+  mergeStudio3Panels: (jobId: string, panel_ids: string[]) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/panels/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ panel_ids }),
+    }),
+  autoFrameStudio3Panels: (
+    jobId: string,
+    payload: { aspect_ratio?: import("@/types").Studio3AspectRatio; stack_short_panels?: boolean } = {}
+  ) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/panels/auto-frame`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteStudio3Panel: (jobId: string, panelId: string) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/panels/${panelId}`, {
+      method: "DELETE",
+    }),
+  restoreStudio3Panel: (jobId: string, panelId: string) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/panels/${panelId}/restore`, {
+      method: "POST",
+    }),
+  purgeStudio3Trash: (jobId: string, panelId?: string) => {
+    const qs = panelId ? `?panel_id=${encodeURIComponent(panelId)}` : "";
+    return request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/trash${qs}`, {
+      method: "DELETE",
+    });
+  },
+  analyzeStudio3Chapter: (jobId: string, forceReslice = false) =>
+    request<import("@/types").Studio3Job>(
+      `/studio3/jobs/${jobId}/analyze?force_reslice=${forceReslice ? "true" : "false"}`,
+      { method: "POST" }
+    ),
+  getStudio3Story: (jobId: string) =>
+    request<import("@/types").Studio3StoryResponse>(`/studio3/jobs/${jobId}/story`),
+  saveStudio3Story: (
+    jobId: string,
+    payload: {
+      analysis?: import("@/types").Studio3AnalysisDocument | null;
+      story?: import("@/types").Studio3StorySummary | null;
+    }
+  ) =>
+    request<import("@/types").Studio3StoryResponse>(`/studio3/jobs/${jobId}/story`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getStudio3Voices: (language: import("@/types").Studio3Language = "en") =>
+    request<{
+      language: import("@/types").Studio3Language;
+      voices: import("@/types").Studio3VoiceSpec[];
+      engines: import("@/types").Studio2EngineSpec[];
+    }>(`/studio3/voices?language=${encodeURIComponent(language)}`),
+
+  previewStudio3Voice: async (
+    voiceId: string,
+    payload: {
+      text?: string;
+      language?: import("@/types").Studio3Language;
+      speed?: number;
+      pitch_semitones?: number;
+      emotion?: string;
+      tts_provider?: string;
+    }
+  ): Promise<Blob> => {
+    const res = await fetch(apiUrl(`/studio3/voices/${encodeURIComponent(voiceId)}/preview`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const msg = await res.text().catch(() => "Voice preview failed");
+      throw new Error(msg || `HTTP ${res.status}`);
+    }
+    return res.blob();
+  },
+
+  getStudio3Script: (jobId: string) =>
+    request<{ script: import("@/types").Studio3NarrationScript | null }>(`/studio3/jobs/${jobId}/script`),
+
+  saveStudio3Script: (jobId: string, script: import("@/types").Studio3NarrationScript) =>
+    request<{ script: import("@/types").Studio3NarrationScript }>(`/studio3/jobs/${jobId}/script`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(script),
+    }),
+
+  generateStudio3Script: (
+    jobId: string,
+    payload: {
+      preset?: import("@/types").Studio3PresetId;
+      target_duration_sec?: number;
+      language?: import("@/types").Studio3Language;
+      custom_instruction?: string;
+      loop_ending?: boolean;
+      part_index?: number;
+      total_parts?: number;
+    }
+  ) =>
+    request<{
+      script: import("@/types").Studio3NarrationScript;
+      job: import("@/types").Studio3Job | null;
+    }>(`/studio3/jobs/${jobId}/script/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  regenerateStudio3Line: (jobId: string, lineId: string, instruction = "") =>
+    request<{ script: import("@/types").Studio3NarrationScript }>(
+      `/studio3/jobs/${jobId}/script/lines/${encodeURIComponent(lineId)}/regenerate`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction }),
+      }
+    ),
+
+  synthesizeStudio3Voice: (
+    jobId: string,
+    payload: {
+      voice_id?: string;
+      voice_engine?: string;
+      voice_speed?: number;
+      voice_pitch_semitones?: number;
+      voice_mode?: "single_narrator" | "multi_character";
+      character_voices?: Record<string, string>;
+      pronunciation_dict?: Record<string, string>;
+      line_ids?: string[] | null;
+      skip_word_align?: boolean;
+    }
+  ) =>
+    request<{
+      status: string;
+      script: import("@/types").Studio3NarrationScript | null;
+      job: import("@/types").Studio3Job | null;
+    }>(`/studio3/jobs/${jobId}/voice/synthesize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getStudio3AudioUrl: (jobId: string, filenameOrPath: string, version = "") => {
+    const clean = filenameOrPath.split(/[\\/]/).pop() || filenameOrPath;
+    const qs = version ? `?v=${encodeURIComponent(version)}` : "";
+    return mediaUrl(`/studio3/jobs/${jobId}/audio/${encodeURIComponent(clean)}${qs}`);
+  },
+
+  getStudio3PresetPacks: () =>
+    request<{
+      packs: import("@/types").Studio3PresetPack[];
+      music_tracks: { id: string; name: string; mood: string; bpm: number; duration_seconds: number; description: string }[];
+      color_looks: string[];
+      sfx_names: string[];
+    }>("/studio3/preset-packs"),
+
+  saveStudio3PresetPack: (pack: import("@/types").Studio3PresetPack) =>
+    request<{ pack: import("@/types").Studio3PresetPack }>("/studio3/preset-packs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(pack),
+    }),
+
+  getStudio3Timeline: (jobId: string) =>
+    request<{
+      timeline: import("@/types").Studio3TimelineEdit | null;
+      retention_warnings: import("@/types").Studio3RetentionWarning[];
+    }>(`/studio3/jobs/${jobId}/timeline`),
+
+  saveStudio3Timeline: (jobId: string, timeline: import("@/types").Studio3TimelineEdit) =>
+    request<{
+      timeline: import("@/types").Studio3TimelineEdit;
+      retention_warnings: import("@/types").Studio3RetentionWarning[];
+    }>(`/studio3/jobs/${jobId}/timeline`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(timeline),
+    }),
+
+  buildStudio3Timeline: (
+    jobId: string,
+    payload: {
+      preset_pack_id?: string;
+      aspect_ratio?: import("@/types").Studio3AspectRatio;
+      fps?: number;
+      color_look?: string;
+      music_track?: string;
+      sfx_enabled?: boolean;
+      beat_sync?: boolean;
+      parallax_25d?: boolean;
+      end_card_text?: string;
+      caption_config?: import("@/types").Studio3CaptionRenderConfig;
+    }
+  ) =>
+    request<{
+      timeline: import("@/types").Studio3TimelineEdit;
+      retention_warnings: import("@/types").Studio3RetentionWarning[];
+      job: import("@/types").Studio3Job | null;
+    }>(`/studio3/jobs/${jobId}/timeline/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  uploadStudio3CustomMusic: async (jobId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch(apiUrl(`/studio3/jobs/${jobId}/music/upload`), {
+      method: "POST",
+      headers: { ...getAuthHeaders() },
+      body: form,
+    });
+    if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+    return (await res.json()) as { path: string; license_source: string };
+  },
+
+  renderStudio3Video: (
+    jobId: string,
+    payload: {
+      preview_mode?: boolean;
+      preset_pack_id?: string;
+      aspect_ratio?: import("@/types").Studio3AspectRatio;
+      fps?: number;
+      color_look?: string;
+      parallax_25d?: boolean;
+      end_card_text?: string;
+      attribution_confirmed?: boolean;
+      hook_variant_indices?: number[];
+      generate_cover?: boolean;
+      generate_post_pack?: boolean;
+      burn_captions?: boolean;
+    }
+  ) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getStudio3OutputUrl: (jobId: string, filenameOrPath: string, version = "") => {
+    const clean = filenameOrPath.split(/[\\/]/).pop() || filenameOrPath;
+    const qs = version ? `?v=${encodeURIComponent(version)}` : "";
+    return mediaUrl(`/studio3/jobs/${jobId}/output/${encodeURIComponent(clean)}${qs}`);
+  },
+
+  generateStudio3Cover: (
+    jobId: string,
+    payload: { panel_id?: string | null; title_text?: string; subtitle_text?: string }
+  ) =>
+    request<{ cover_path: string; filename: string }>(`/studio3/jobs/${jobId}/cover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  generateStudio3PostPack: (jobId: string) =>
+    request<{ post_pack: import("@/types").Studio3PostPack; post_txt_path: string }>(
+      `/studio3/jobs/${jobId}/post-pack`,
+      { method: "POST" }
+    ),
+
+  getStudio3SeriesContinuity: (jobId: string) =>
+    request<{
+      series_slug: string;
+      suggested_part_number: number;
+      total_episodes: number;
+      previously_on_line: string;
+      consistent_voice_id: string;
+      consistent_preset_pack: string;
+    }>(`/studio3/jobs/${jobId}/series-continuity`),
+
+  getStudio3ChapterSplits: (jobId: string) =>
+    request<{
+      parts: {
+        part_index: number;
+        total_parts?: number;
+        panel_count?: number;
+        panel_ids: string[];
+        cliffhanger_panel: string;
+      }[];
+    }>(`/studio3/jobs/${jobId}/chapter-splits`),
+
+  duplicateStudio3Job: (jobId: string) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/duplicate`, {
+      method: "POST",
+    }),
+
+  getStudio3BatchQueue: () =>
+    request<{ items: import("@/types").Studio3BatchQueueItem[] }>("/studio3/batch"),
+
+  enqueueStudio3Batch: (payload: {
+    urls: string[];
+    preset?: import("@/types").Studio3PresetId;
+    preset_pack_id?: string;
+    language?: import("@/types").Studio3Language;
+    target_duration_sec?: number;
+    auto_render?: boolean;
+  }) =>
+    request<{ items: import("@/types").Studio3BatchQueueItem[] }>("/studio3/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getStudio3PerformanceLog: () =>
+    request<{
+      entries: import("@/types").Studio3PerformanceEntry[];
+      by_preset: { preset: string; videos: number; avg_views: number; avg_retention_pct: number }[];
+      by_pack: { preset_pack_id: string; videos: number; avg_views: number; avg_retention_pct: number }[];
+    }>("/studio3/performance"),
+
+  addStudio3PerformanceEntry: (payload: {
+    job_id: string;
+    title: string;
+    preset: import("@/types").Studio3PresetId;
+    preset_pack_id: string;
+    hook_text: string;
+    views: number;
+    avg_watch_sec: number;
+    retention_pct: number;
+    likes: number;
+    notes?: string;
+  }) =>
+    request<{
+      entries: import("@/types").Studio3PerformanceEntry[];
+      by_preset: { preset: string; videos: number; avg_views: number; avg_retention_pct: number }[];
+      by_pack: { preset_pack_id: string; videos: number; avg_views: number; avg_retention_pct: number }[];
+    }>("/studio3/performance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  // Manual Panel Picker + Synced Narration Reel Endpoints
+  getStudio3PickerPanels: (jobId: string) =>
+    request<import("@/types").PickerPanelsResponse>(`/studio3/jobs/${jobId}/panels`),
+
+  triggerStudio3BackgroundOcr: (jobId: string, force = false, includeSfx = false) =>
+    request<{ started: boolean; panel_count: number }>(
+      `/studio3/jobs/${jobId}/ocr/run?force=${force ? "true" : "false"}&include_sfx=${includeSfx ? "true" : "false"}`,
+      { method: "POST" }
+    ),
+
+  patchStudio3PickerPanel: (
+    jobId: string,
+    panelId: string,
+    payload: { ocr_text?: string; ignored?: boolean }
+  ) =>
+    request<{ panel: import("@/types").Studio3PanelRecord }>(
+      `/studio3/jobs/${jobId}/panels/${panelId}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  saveStudio3PickerSelection: (
+    jobId: string,
+    payload: Partial<{
+      tone: import("@/types").Studio3PresetId;
+      language: import("@/types").Studio3Language;
+      words_per_panel: number;
+      allow_spoilers: boolean;
+      include_sfx_ocr: boolean;
+      voice_id: string;
+      voice_engine: string;
+      voice_speed: number;
+      voice_pitch_semitones: number;
+      burn_captions: boolean;
+      caption_style: import("@/types").Studio3CaptionStyleMode;
+      caption_font_name: string;
+      caption_font_size: number | null;
+      caption_position: "bottom_safe" | "middle" | "top_safe";
+      music_track: string;
+      color_look: string;
+      enable_sfx: boolean;
+      speed_lines: boolean;
+      hook_text: string;
+      auto_scroll_next: boolean;
+      items: import("@/types").PickerSelectionItem[];
+    }>
+  ) =>
+    request<{
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/selection`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  patchStudio3PickerSelectionItem: (
+    jobId: string,
+    panelId: string,
+    payload: Partial<{
+      fit_mode: import("@/types").PickerFitMode;
+      effect: import("@/types").PickerEffectMode;
+      transition_in: import("@/types").Studio3TransitionEffect;
+      min_duration_s: number;
+      is_silent: boolean;
+      narration_text: string;
+    }>
+  ) =>
+    request<{
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/selection/${panelId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  generateStudio3PickerNarration: (
+    jobId: string,
+    payload: {
+      tone?: import("@/types").Studio3PresetId;
+      language?: import("@/types").Studio3Language;
+      words_per_panel?: number;
+      allow_spoilers?: boolean;
+      include_sfx_ocr?: boolean;
+      target_panel_id?: string | null;
+    }
+  ) =>
+    request<{
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/selection/narration`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  synthesizeStudio3PickerTts: (
+    jobId: string,
+    payload: {
+      voice_id?: string;
+      voice_engine?: string;
+      voice_speed?: number;
+      voice_pitch_semitones?: number;
+      skip_word_align?: boolean;
+    }
+  ) =>
+    request<{
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/selection/tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  previewStudio3PickerReel: (
+    jobId: string,
+    payload: {
+      burn_captions?: boolean;
+      caption_style?: import("@/types").Studio3CaptionStyleMode;
+      caption_font_name?: string;
+      caption_font_size?: number | null;
+      caption_position?: "bottom_safe" | "middle" | "top_safe";
+      music_track?: string;
+      color_look?: string;
+      enable_sfx?: boolean;
+      speed_lines?: boolean;
+      hook_text?: string;
+    }
+  ) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/selection/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, preview_mode: true }),
+    }),
+
+  renderStudio3PickerReel: (
+    jobId: string,
+    payload: {
+      burn_captions?: boolean;
+      caption_style?: import("@/types").Studio3CaptionStyleMode;
+      caption_font_name?: string;
+      caption_font_size?: number | null;
+      caption_position?: "bottom_safe" | "middle" | "top_safe";
+      music_track?: string;
+      color_look?: string;
+      enable_sfx?: boolean;
+      speed_lines?: boolean;
+      hook_text?: string;
+    }
+  ) =>
+    request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/selection/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, preview_mode: false }),
+    }),
+
+  getStudio3StripManifest: (jobId: string) =>
+    request<import("@/types").StripManifest>(`/studio3/jobs/${jobId}/strip`),
+
+  rebuildStudio3Strip: (jobId: string) =>
+    request<import("@/types").StripManifest>(`/studio3/jobs/${jobId}/strip/build`, {
+      method: "POST",
+    }),
+
+  getStudio3StripTileUrl: (jobId: string, filename: string, version = "") => {
+    const clean = filename.split(/[\\/]/).pop() || filename;
+    const qs = version ? `?v=${encodeURIComponent(version)}` : "";
+    return mediaUrl(`/studio3/jobs/${jobId}/strip/tiles/${encodeURIComponent(clean)}${qs}`);
+  },
+
+  captureStudio3StripViewport: (jobId: string, yStart: number, yEnd: number) =>
+    request<{
+      captured_panel: import("@/types").Studio3PanelRecord;
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/strip/capture`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ y_start: Math.round(yStart), y_end: Math.round(yEnd) }),
+    }),
+
+  snapStudio3StripViewport: (jobId: string, yStart: number, yEnd: number, searchRadius = 140) =>
+    request<{
+      y_start: number;
+      y_end: number;
+      snapped_top: boolean;
+      snapped_bottom: boolean;
+    }>(`/studio3/jobs/${jobId}/strip/snap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        y_start: Math.round(yStart),
+        y_end: Math.round(yEnd),
+        search_radius: Math.round(searchRadius),
+      }),
     }),
 };

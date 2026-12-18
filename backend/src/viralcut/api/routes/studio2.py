@@ -34,6 +34,7 @@ from viralcut.narration.schemas import (
     NarratedRenderConfig,
     NarratorVoiceId,
     NarratorVoiceSpec,
+    SupportedLanguage,
     TTSEngineChoice,
 )
 from viralcut.narration.scriptwriter import generate_narration_plan
@@ -53,9 +54,11 @@ router = APIRouter(tags=["studio2"])
 
 class Studio2GenerateRequest(BaseModel):
     style: NarrationStyle = "viral_storyteller"
+    language: SupportedLanguage = "en"
     voice_id: NarratorVoiceId = "male_deep"
     target_duration_sec: float = Field(default=45.0, ge=15.0, le=180.0)
     voice_speed: float = Field(default=1.06, ge=0.75, le=1.50)
+    skip_transcription: bool = False
 
 
 class Studio2PlanResponse(BaseModel):
@@ -139,28 +142,40 @@ def get_studio2_voices() -> list[NarratorVoiceSpec]:
 def preview_studio2_voice(
     voice_id: NarratorVoiceId,
     text: str | None = Query(default=None, max_length=280),
+    language: SupportedLanguage = Query(default="en"),
     speed: float = Query(default=1.06, ge=0.75, le=1.50),
     tts_provider: TTSEngineChoice = Query(default="auto"),
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
-    """Synthesize and return a cached WAV sample for one of the narrator voices."""
+    """Synthesize and return a cached WAV sample for one of the narrator voices (EN / HI)."""
     spec = NARRATOR_VOICES.get(voice_id)
     if not spec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown narrator voice")
-    sample = (text or "").strip() or spec.sample_text
+    default_sample = (spec.sample_text_hi or spec.sample_text) if language == "hi" else spec.sample_text
+    sample = (text or "").strip() or default_sample
     cache_dir = settings.resolved_cache_dir()
     preview_dir = cache_dir / "tts_previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
     key = short_hash(
-        hash_dict({"voice": voice_id, "text": sample, "speed": round(speed, 2), "eng": tts_provider, "ver": "tts-v4"}),
+        hash_dict(
+            {
+                "voice": voice_id,
+                "lang": language,
+                "text": sample,
+                "speed": round(speed, 2),
+                "eng": tts_provider,
+                "ver": "tts-v4",
+            }
+        ),
         length=10,
     )
-    wav_path = preview_dir / f"preview_v4_{tts_provider}_{voice_id}_{key}.wav"
+    wav_path = preview_dir / f"preview_v4_{language}_{tts_provider}_{voice_id}_{key}.wav"
 
     syn = synthesize_speech_with_timings(
         sample,
         wav_path,
         voice_id=voice_id,
+        language=language,
         speed=speed,
         cache_dir=cache_dir,
         settings=settings,
@@ -234,24 +249,35 @@ def generate_studio2_script(
 
     cache = StageCache(settings.resolved_cache_dir())
     database_url = settings.resolved_database_url()
+    saved_spoken = (project.settings_json or {}).get("spoken_language")
+    effective_settings = (
+        settings.model_copy(update={"default_language": saved_spoken})
+        if isinstance(saved_spoken, str) and saved_spoken in {"auto", "en", "hi"}
+        else settings
+    )
     ctx = PipelineContext(
         project_id=project_id,
         source_path=source,
         source_hash=project.source_hash or "",
         cache=cache,
         database_url=database_url,
-        settings=settings,
+        settings=effective_settings,
     )
 
     try:
         with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
             ingest_res = IngestStage().run(ctx)
-            trans_stage = TranscriptionStage()
-            trans_res = trans_stage.run(ctx)
-            if isinstance(trans_res, TranscriptResult):
-                transcript = trans_res.transcript
+            if payload.skip_transcription:
+                from viralcut.core.schemas import Transcript
+
+                transcript = Transcript(language=payload.language, segments=[])
             else:
-                raise RuntimeError("Transcription failed to produce transcript.")
+                trans_stage = TranscriptionStage()
+                trans_res = trans_stage.run(ctx)
+                if isinstance(trans_res, TranscriptResult):
+                    transcript = trans_res.transcript
+                else:
+                    raise RuntimeError("Transcription failed to produce transcript.")
 
             media_dur = float(ingest_res.media.duration or project.duration or 30.0)
             plan = generate_narration_plan(
@@ -261,10 +287,11 @@ def generate_studio2_script(
                 transcript=transcript,
                 media_duration=media_dur,
                 style=payload.style,
+                language=payload.language,
                 voice_id=payload.voice_id,
                 target_duration_sec=payload.target_duration_sec,
                 voice_speed=payload.voice_speed,
-                settings=settings,
+                settings=effective_settings,
             )
 
         next_settings = dict(project.settings_json or {})
@@ -462,7 +489,13 @@ def start_studio2_render(
 
     config_data = payload.model_dump(exclude={"plan"})
     config = NarratedRenderConfig.model_validate(config_data)
-    synced_plan = plan.model_copy(update={"project_id": project_id, "voice_id": config.voice_id})
+    synced_plan = plan.model_copy(
+        update={
+            "project_id": project_id,
+            "voice_id": config.voice_id,
+            "language": config.language,
+        }
+    )
 
     # Save latest plan cleanly alongside job creation
     next_settings = dict(project.settings_json or {})

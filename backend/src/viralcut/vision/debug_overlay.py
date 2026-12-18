@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from viralcut.core.ffmpeg import run_ffmpeg
+from viralcut.core.ffmpeg import detect_hw_encoder, get_hw_encoder_args, run_ffmpeg
 from viralcut.vision.face_tracker import (
     FaceObservation,
     FramingInspection,
@@ -149,10 +149,12 @@ def render_debug_overlay_video(
     cap.release()
     writer.release()
 
+    hw_enc = detect_hw_encoder("h264")
+    enc_args = get_hw_encoder_args(hw_enc, 23, "veryfast", video_codec="h264")
     run_ffmpeg([
         "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(tmp_avi),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "23",
+        *enc_args,
         str(out),
     ])
     tmp_avi.unlink(missing_ok=True)

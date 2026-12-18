@@ -15,16 +15,26 @@ export const ScrollControls: React.FC<{ sections?: ScrollSectionLink[] }> = ({
   const [nearBottom, setNearBottom] = useState(false);
 
   useEffect(() => {
-    const onScroll = () => {
+    let rafId = 0;
+    const measure = () => {
+      rafId = 0;
       const y = window.scrollY || document.documentElement.scrollTop || 0;
       const docH = document.documentElement.scrollHeight || 0;
       const winH = window.innerHeight || 0;
       setScrollY(y);
       setNearBottom(docH > winH + 160 && y + winH >= docH - 140);
     };
-    onScroll();
+    const onScroll = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(measure);
+      }
+    };
+    measure();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const scrollToTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
@@ -39,7 +49,7 @@ export const ScrollControls: React.FC<{ sections?: ScrollSectionLink[] }> = ({
 
   return (
     <div
-      className="fixed bottom-5 right-5 z-40 flex items-center gap-1 px-2 py-1.5 rounded-full bg-cf-panel/92 backdrop-blur-xl border border-cf-border/90 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.65)] text-[11px] font-medium"
+      className="fixed bottom-5 right-5 z-40 flex items-center gap-1 px-2 py-1.5 rounded-full bg-cf-panel/95 border border-cf-border/90 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.65)] text-[11px] font-medium"
       role="navigation"
       aria-label="Quick page scroll controls"
     >

@@ -124,5 +124,8 @@ desktop.ini
 *.swp
 *~
 
-# Reference repositories (local clones)
+# Reference repositories (local clones) and standalone sub-repos / ffmpeg dumps
 reference_repos/
+SendToPhone/
+-encoders
+-hwaccels

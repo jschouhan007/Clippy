@@ -1,0 +1,17 @@
+{
+  "id": "horror_thriller",
+  "name": "Horror / Thriller",
+  "description": "Tense dolly zoom, handheld tremor, glitch cuts, desaturated red tint & eerie rain vignette.",
+  "is_custom": false,
+  "caption_style": "impact_shake",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#EF4444",
+  "motion_palette": ["handheld", "dolly_zoom", "shake", "zoom_in"],
+  "transition_palette": ["glitch", "dip_black", "flash", "shake_cut"],
+  "vfx_overlays": ["flicker", "rain", "film_grain", "vignette"],
+  "color_look": "horror",
+  "music_mood": "cinematic_pad",
+  "music_volume": 0.18,
+  "sfx_enabled": true,
+  "beat_sync": false
+}

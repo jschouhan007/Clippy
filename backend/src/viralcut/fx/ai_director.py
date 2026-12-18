@@ -305,16 +305,6 @@ def ai_direct_clip(
             intensity=0.55 if profile.edit_style != "chaotic" else 0.75,
             reason=f"Rhythmic pacing ({bpm:.0f} BPM, {len(audio_analysis.beats)} beats) -> subtle beat-synced pulse",
         )
-        if profile.id == "music_clip":
-            _try_add(
-                ev_id="ai_wave_viz",
-                effect_id="aud_waveform_bar",
-                start=0.0,
-                end=duration,
-                intensity=0.65,
-                reason="Music clip profile -> clean audio waveform visualizer",
-                params={"color": "#C1FB79"},
-            )
 
     # 5. Progress bar for retention-oriented educational / talking head / product demos
     if profile.use_progress_bar and duration >= 8.0:

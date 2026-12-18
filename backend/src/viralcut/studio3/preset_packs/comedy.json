@@ -1,0 +1,17 @@
+{
+  "id": "comedy",
+  "name": "Comedy",
+  "description": "Snappy pop-in punches, comedic bounce & punchy word pops with playful vibe.",
+  "is_custom": false,
+  "caption_style": "word_pop",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#FFF04D",
+  "motion_palette": ["bounce", "pop_in", "shake", "zoom_out"],
+  "transition_palette": ["cut", "slide", "cut", "whip_pan"],
+  "vfx_overlays": ["glow"],
+  "color_look": "vibrant",
+  "music_mood": "lofi_chill",
+  "music_volume": 0.15,
+  "sfx_enabled": true,
+  "beat_sync": true
+}

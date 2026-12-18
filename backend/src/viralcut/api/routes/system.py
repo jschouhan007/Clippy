@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
@@ -13,7 +14,7 @@ from viralcut.api.deps import get_current_settings
 from viralcut.core.config import Settings
 from viralcut.core.doctor import detect_all, platform_summary
 from viralcut.core.ffmpeg import detect_hw_decoder, detect_hw_encoder
-from viralcut.core.resources import get_cpu_thread_budget
+from viralcut.core.resources import get_cpu_thread_budget, has_cuda_gpu
 from viralcut.editing.presets import (
     StylePreset,
     delete_user_preset,
@@ -52,15 +53,24 @@ def get_diagnostics(settings: Settings = Depends(get_current_settings)) -> dict[
             hw_decoder = detect_hw_decoder()
     except Exception:
         pass
+    cuda_ok = False
+    try:
+        cuda_ok = has_cuda_gpu()
+    except Exception:
+        pass
+    remote_mode = bool(os.environ.get("VIRALCUT_REMOTE_TOKEN", "").strip())
+
     return {
         "version": __version__,
         "platform": summary,
         "tools": [t.as_dict() for t in tools],
         "directories": directories,
         "local_only": settings.local_only,
+        "remote_mode": remote_mode,
+        "cuda_available": cuda_ok,
         "hw_encoder": hw_encoder,
         "hw_decoder": hw_decoder,
-        "gpu_accelerated": hw_encoder != "libx264",
+        "gpu_accelerated": hw_encoder != "libx264" or cuda_ok,
         "cpu_thread_budget": get_cpu_thread_budget(getattr(settings, "cpu_threads", 0) or None),
         "max_concurrent_renders": settings.max_concurrent_renders,
         "low_priority_workers": getattr(settings, "low_priority_workers", True),
@@ -84,15 +94,24 @@ def get_provider_status(settings: Settings = Depends(get_current_settings)) -> d
     except Exception:
         pass
 
+    cuda_ok = False
+    try:
+        cuda_ok = has_cuda_gpu()
+    except Exception:
+        pass
+    remote_mode = bool(os.environ.get("VIRALCUT_REMOTE_TOKEN", "").strip())
+
     status_payload = get_safe_provider_status(settings)
     status_payload.update(
         {
             "whisper_provider": settings.whisper_provider,
             "whisper_model": settings.whisper_model_size,
             "whisper_device": settings.whisper_device,
+            "remote_mode": remote_mode,
+            "cuda_available": cuda_ok,
             "hw_encoder": hw_encoder,
             "hw_decoder": hw_decoder,
-            "gpu_accelerated": hw_encoder != "libx264",
+            "gpu_accelerated": hw_encoder != "libx264" or cuda_ok,
             "cpu_thread_budget": get_cpu_thread_budget(getattr(settings, "cpu_threads", 0) or None),
         }
     )

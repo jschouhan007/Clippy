@@ -1,0 +1,17 @@
+{
+  "id": "clean_recap",
+  "name": "Clean Recap",
+  "description": "Crisp story narration clarity with readable chunk captions, smooth pans & modern ambient bed.",
+  "is_custom": false,
+  "caption_style": "hormozi_pill",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#00E5FF",
+  "motion_palette": ["ken_burns", "pan_vertical", "zoom_in"],
+  "transition_palette": ["cut", "cut", "slide", "cut"],
+  "vfx_overlays": ["none"],
+  "color_look": "cinematic",
+  "music_mood": "ambient_tech",
+  "music_volume": 0.13,
+  "sfx_enabled": true,
+  "beat_sync": false
+}

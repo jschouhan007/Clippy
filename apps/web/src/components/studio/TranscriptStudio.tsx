@@ -38,15 +38,8 @@ const SPEAKER_BADGE_COLORS: Record<string, string> = {
 };
 
 const TRANSLATE_LANGS = [
-  { code: "es", label: "Spanish (Español)" },
-  { code: "fr", label: "French (Français)" },
-  { code: "de", label: "German (Deutsch)" },
-  { code: "pt", label: "Portuguese (Português)" },
   { code: "hi", label: "Hindi (हिन्दी)" },
-  { code: "ja", label: "Japanese (日本語)" },
-  { code: "ko", label: "Korean (한국어)" },
-  { code: "zh", label: "Chinese (中文)" },
-  { code: "ar", label: "Arabic (العربية)" },
+  { code: "en", label: "English (English)" },
 ];
 
 export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
@@ -74,8 +67,8 @@ export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
   const [diarizing, setDiarizing] = useState(false);
   const [diarizeInfo, setDiarizeInfo] = useState<DiarizationResult | null>(null);
 
-  // Multi-language translation preview
-  const [targetLang, setTargetLang] = useState("es");
+  // Strict EN <-> HI translation preview
+  const [targetLang, setTargetLang] = useState("hi");
   const [bilingual, setBilingual] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [translatedSrt, setTranslatedSrt] = useState<{
@@ -527,7 +520,7 @@ export const TranscriptStudio: React.FC<TranscriptStudioProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-cf-text">
             <Globe className="w-4 h-4 text-cf-accent" />
-            Multi-Language Subtitles Preview (Argos / Local LLM)
+            English ↔ Hindi Subtitle Preview (Argos / LLM)
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <select

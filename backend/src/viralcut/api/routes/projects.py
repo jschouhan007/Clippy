@@ -881,6 +881,35 @@ def get_project_proxy(
     )
 
 
+@router.get("/{project_id}/source")
+def get_project_source_file(
+    project_id: str,
+    user: db_ops.User = Depends(require_subscribed_user),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    """Download the project's original/trimmed source video file cleanly."""
+    project = require_owned_project(db, project_id, user)
+    if not project.source_path or not Path(project.source_path).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Source video file not found.",
+        )
+    src_p = Path(project.source_path)
+    mime_map = {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
+        ".mkv": "video/x-matroska",
+        ".avi": "video/x-msvideo",
+    }
+    return FileResponse(
+        str(src_p),
+        media_type=mime_map.get(src_p.suffix.lower(), "video/mp4"),
+        filename=src_p.name,
+    )
+
+
 @router.post("/batch-url", response_model=list[ProjectResponse], status_code=status.HTTP_201_CREATED)
 def batch_create_projects_from_urls(
     payload: BatchUrlsRequest,

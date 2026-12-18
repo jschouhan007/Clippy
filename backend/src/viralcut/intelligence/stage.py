@@ -37,7 +37,13 @@ from viralcut.transcription.stage import TranscriptionStage, TranscriptResult
 from viralcut.workers.queue import StageQueue
 from viralcut.workers.stage import PipelineContext, PipelineStage
 
-__all__ = ["CandidateResult", "CandidateStage", "RankResult", "RankStage"]
+__all__ = [
+    "CandidateResult",
+    "CandidateStage",
+    "RankResult",
+    "RankStage",
+    "build_audio_energy_candidates",
+]
 
 _logger = get_logger("intelligence.stage")
 
@@ -72,6 +78,92 @@ class RankResult(BaseModel):
     @property
     def count(self) -> int:
         return len(self.candidates)
+
+
+def build_audio_energy_candidates(
+    audio_path: Any,
+    media_duration: float,
+    *,
+    count: int = 5,
+    target_duration: float | None = None,
+    strict_under_1min: bool = False,
+) -> list[CandidateClip]:
+    """Generate non-STT highlight candidates directly from duration & WAV RMS energy peaks."""
+    import wave
+    import numpy as np
+    from pathlib import Path
+
+    dur = max(3.0, float(media_duration or 30.0))
+    win_len = float(target_duration or 38.0)
+    if strict_under_1min:
+        win_len = min(win_len, 55.0)
+    win_len = max(8.0, min(dur, win_len))
+    max_n = max(1, min(int(count), max(1, int(dur // max(8.0, win_len * 0.55)))))
+
+    # Compute per-second RMS curve if WAV exists (<30ms in RAM), else uniform scoring
+    rms_sec: np.ndarray | None = None
+    try:
+        ap = Path(audio_path) if audio_path else None
+        if ap is not None and ap.is_file():
+            with wave.open(str(ap), "rb") as wf:
+                sr = max(1, wf.getframerate())
+                ch = max(1, wf.getnchannels())
+                raw = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32)
+            if raw.size > 0:
+                if ch > 1:
+                    raw = raw.reshape(-1, ch).mean(axis=1)
+                n_sec = max(1, int(raw.size // sr))
+                trimmed = raw[: n_sec * sr].reshape(n_sec, sr)
+                rms_sec = np.sqrt(np.mean(trimmed * trimmed, axis=1))
+    except Exception:
+        rms_sec = None
+
+    # Slide across the timeline and greedily pick non-overlapping highest-energy windows
+    step = max(2.0, win_len * 0.35)
+    windows: list[tuple[float, float, float]] = []
+    pos = 0.0
+    while pos + min(win_len, dur) <= dur + 0.25:
+        s = round(max(0.0, pos), 3)
+        e = round(min(dur, s + win_len), 3)
+        if e - s >= min(8.0, dur * 0.5):
+            if rms_sec is not None and rms_sec.size > 0:
+                i0 = max(0, min(int(s), rms_sec.size - 1))
+                i1 = max(i0 + 1, min(int(e) + 1, rms_sec.size))
+                energy = float(np.mean(rms_sec[i0:i1]))
+            else:
+                energy = 1.0 - abs((s + e) * 0.5 - dur * 0.4) / max(1.0, dur)
+            windows.append((energy, s, e))
+        if e >= dur:
+            break
+        pos += step
+    if not windows:
+        windows.append((1.0, 0.0, round(min(dur, win_len), 3)))
+
+    windows.sort(key=lambda w: w[0], reverse=True)
+    max_e = max((w[0] for w in windows), default=1.0) or 1.0
+    chosen: list[tuple[float, float, float]] = []
+    for energy, s, e in windows:
+        overlap = any(max(0.0, min(e, cs_e) - max(s, cs_s)) > 0.25 * (e - s) for _, cs_s, cs_e in chosen)
+        if not overlap:
+            chosen.append((energy, s, e))
+        if len(chosen) >= max_n:
+            break
+    chosen.sort(key=lambda w: w[1])
+
+    out: list[CandidateClip] = []
+    for idx, (energy, s, e) in enumerate(chosen, start=1):
+        norm_score = round(min(1.0, max(0.35, energy / max_e)), 3)
+        out.append(
+            CandidateClip(
+                id=f"cand-fast-{idx:02d}",
+                start=s,
+                end=e,
+                text="Visual / Audio energy highlight (captions off — Whisper STT skipped)",
+                scores={"total": norm_score, "audio_energy": norm_score},
+                rationale="Selected via fast non-STT energy/scene windowing (Captions OFF).",
+            )
+        )
+    return out
 
 
 def _persist_candidates(

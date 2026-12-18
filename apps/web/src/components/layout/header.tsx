@@ -20,8 +20,19 @@ import {
   Mic,
   ScanFace,
   ShieldCheck,
+  BookOpen,
+  Cloud,
+  KeyRound,
+  RotateCcw,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import {
+  api,
+  clearRemoteBackendConfig,
+  getRemoteBackendConfig,
+  RemoteBackendConfig,
+  setRemoteBackendConfig,
+  testRemoteBackend,
+} from "@/lib/api";
 import { ProviderStatus } from "@/types";
 import { useStudio } from "@/components/providers/StudioProvider";
 
@@ -36,9 +47,37 @@ export const Header: React.FC = () => {
     installed_pairs: string[];
     llm_available: boolean;
   } | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [remoteConfig, setRemoteConfigState] = useState<RemoteBackendConfig | null>(null);
+  const [colabUrl, setColabUrl] = useState("");
+  const [colabToken, setColabToken] = useState("");
+  const [colabBusy, setColabBusy] = useState(false);
+  const [colabMessage, setColabMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const refreshSystemStatus = () => {
+    setRemoteConfigState(getRemoteBackendConfig());
+    api
+      .getProviderStatus()
+      .then((s) => {
+        setStatus(s);
+        setDiagError(null);
+      })
+      .catch(() => {
+        setStatus(null);
+      });
+  };
 
   useEffect(() => {
-    api.getProviderStatus().then(setStatus).catch(() => {});
+    const saved = getRemoteBackendConfig();
+    setRemoteConfigState(saved);
+    if (saved) {
+      setColabUrl(saved.url);
+      setColabToken(saved.token);
+    }
+    refreshSystemStatus();
+    const onChanged = () => refreshSystemStatus();
+    window.addEventListener("clipcat:backend-changed", onChanged);
+    return () => window.removeEventListener("clipcat:backend-changed", onChanged);
   }, []);
 
   useEffect(() => {
@@ -54,14 +93,70 @@ export const Header: React.FC = () => {
 
   const openDiagnostics = async () => {
     setShowDiag(true);
-    if (!diag) {
-      const [d, t] = await Promise.all([
-        api.getDiagnostics().catch(() => null),
-        api.getTranslationStatus().catch(() => null),
-      ]);
-      if (d) setDiag(d);
-      if (t) setTransCap(t);
+    setDiagError(null);
+    const [d, t] = await Promise.all([
+      api.getDiagnostics().catch((err: unknown) => {
+        setDiagError(err instanceof Error ? err.message : "Backend unreachable");
+        return null;
+      }),
+      api.getTranslationStatus().catch(() => null),
+    ]);
+    if (d) setDiag(d);
+    else setDiag(null);
+    if (t) setTransCap(t);
+  };
+
+  const handleTestColab = async () => {
+    setColabBusy(true);
+    setColabMessage(null);
+    try {
+      const info = await testRemoteBackend({ url: colabUrl, token: colabToken });
+      setColabMessage({
+        kind: "ok",
+        text: `Connected! Encoder: ${info.hw_encoder || "CPU"} · CUDA ONNX: ${
+          info.cuda_available ? "YES" : "NO"
+        } · Whisper: ${info.whisper_device || "cpu"}`,
+      });
+    } catch (err) {
+      setColabMessage({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Failed to connect to Colab backend.",
+      });
+    } finally {
+      setColabBusy(false);
     }
+  };
+
+  const handleConnectColab = async () => {
+    setColabBusy(true);
+    setColabMessage(null);
+    try {
+      const info = await testRemoteBackend({ url: colabUrl, token: colabToken });
+      const saved = setRemoteBackendConfig({ url: colabUrl, token: colabToken });
+      setRemoteConfigState(saved);
+      setStatus(info);
+      setColabMessage({
+        kind: "ok",
+        text: `Colab T4 active (${info.hw_encoder || "GPU"}). Reloading studio...`,
+      });
+      window.setTimeout(() => window.location.reload(), 400);
+    } catch (err) {
+      setColabMessage({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Failed to connect to Colab backend.",
+      });
+    } finally {
+      setColabBusy(false);
+    }
+  };
+
+  const handleDisconnectColab = () => {
+    clearRemoteBackendConfig();
+    setRemoteConfigState(null);
+    setColabUrl("");
+    setColabToken("");
+    setColabMessage({ kind: "ok", text: "Switched back to 100% Local backend. Reloading..." });
+    window.setTimeout(() => window.location.reload(), 350);
   };
 
   const navLink = (
@@ -78,6 +173,8 @@ export const Header: React.FC = () => {
             !pathname?.startsWith("/projects/new"))
         : href === "/studio-2"
         ? pathname === "/studio-2" || Boolean(pathname?.includes("/studio-2"))
+        : href === "/studio-3"
+        ? pathname === "/studio-3" || Boolean(pathname?.startsWith("/studio-3/"))
         : pathname?.startsWith(href);
     return (
       <Link
@@ -95,6 +192,7 @@ export const Header: React.FC = () => {
   };
 
   const isHybrid = status?.active_tier === "hybrid" && !status.local_only;
+  const isRemoteColab = Boolean(remoteConfig || status?.remote_mode);
 
   return (
     <>
@@ -111,11 +209,11 @@ export const Header: React.FC = () => {
                     ClipCat
                   </span>
                   <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-cf-moss border border-cf-accent/35 text-cf-accent">
-                    {isHybrid ? "HYBRID AI" : "OFFLINE"}
+                    {isRemoteColab ? "COLAB T4" : isHybrid ? "HYBRID AI" : "OFFLINE"}
                   </span>
                 </div>
                 <span className="text-[10px] font-mono text-cf-dim hidden sm:block">
-                  Local-First Shorts Studio
+                  {isRemoteColab ? "Cloud T4 GPU + Local UI" : "Local-First Shorts Studio"}
                 </span>
               </div>
             </Link>
@@ -123,6 +221,7 @@ export const Header: React.FC = () => {
             <nav className="flex items-center gap-1 p-1 rounded-full bg-cf-panel/80 border border-cf-border/80">
               {navLink("/", "Studio 1", Video)}
               {navLink("/studio-2", "Studio 2", Mic)}
+              {navLink("/studio-3", "Studio 3", BookOpen)}
               {navLink("/face-trainer", "Face Trainer", ScanFace)}
               {navLink("/presets", "Presets", Palette)}
               {navLink("/analytics", "Analytics", BarChart3)}
@@ -133,16 +232,28 @@ export const Header: React.FC = () => {
             <button
               type="button"
               onClick={openDiagnostics}
-              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono bg-cf-panel/90 border border-cf-border/90 text-cf-muted hover:text-cf-text hover:border-cf-accent/40 transition-all cursor-pointer"
-              title="Inspect local and cloud AI provider status"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono border transition-all cursor-pointer ${
+                isRemoteColab
+                  ? "bg-cf-moss/90 border-cf-accent/50 text-cf-accent hover:border-cf-accent"
+                  : "bg-cf-panel/90 border-cf-border/90 text-cf-muted hover:text-cf-text hover:border-cf-accent/40"
+              }`}
+              title="Configure Colab T4 GPU backend or inspect local hardware & AI providers"
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  isHybrid ? "bg-cf-accent shadow-[0_0_8px_rgb(var(--cf-accent))]" : "bg-emerald-400"
+                  isRemoteColab || isHybrid
+                    ? "bg-cf-accent shadow-[0_0_8px_rgb(var(--cf-accent))]"
+                    : "bg-emerald-400"
                 }`}
               />
-              <HardDrive className="w-3 h-3 text-cf-accent" />
-              <span>{isHybrid ? "Hybrid Cloud+Local" : "100% Local"}</span>
+              {isRemoteColab ? (
+                <Cloud className="w-3 h-3 text-cf-accent" />
+              ) : (
+                <HardDrive className="w-3 h-3 text-cf-accent" />
+              )}
+              <span className="hidden sm:inline">
+                {isRemoteColab ? "Colab T4 GPU" : isHybrid ? "Hybrid Cloud+Local" : "100% Local"}
+              </span>
             </button>
 
             {status && (
@@ -230,6 +341,99 @@ export const Header: React.FC = () => {
               </button>
             </div>
             <div className="p-5 space-y-4 text-xs overflow-y-auto">
+              <div className="p-3.5 rounded-xl bg-cf-deep border border-cf-border space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Cloud className="w-4 h-4 text-cf-accent shrink-0" />
+                    <div>
+                      <div className="font-semibold text-cf-text">
+                        Google Colab T4 Remote Accelerator
+                      </div>
+                      <div className="text-[11px] text-cf-dim">
+                        Offload Whisper, YuNet, RapidOCR &amp; NVENC rendering to free Colab T4 GPU
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border shrink-0 ${
+                      remoteConfig
+                        ? "bg-cf-moss border-cf-accent/50 text-cf-accent"
+                        : "bg-cf-panel border-cf-border text-cf-muted"
+                    }`}
+                  >
+                    {remoteConfig ? "Remote Active" : "Local PC"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-mono uppercase text-cf-muted">
+                      Colab Tunnel URL (from ClipCat_Colab_T4.ipynb)
+                    </span>
+                    <input
+                      type="url"
+                      value={colabUrl}
+                      onChange={(e) => setColabUrl(e.target.value)}
+                      placeholder="https://xxxx-xxxx.trycloudflare.com"
+                      className="w-full px-3 py-2 rounded-lg bg-cf-panel border border-cf-border text-cf-text font-mono text-[11px] focus:outline-none focus:border-cf-accent"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-mono uppercase text-cf-muted inline-flex items-center gap-1">
+                      <KeyRound className="w-3 h-3" /> Access Token
+                    </span>
+                    <input
+                      type="password"
+                      value={colabToken}
+                      onChange={(e) => setColabToken(e.target.value)}
+                      placeholder="Paste session token printed in Colab"
+                      className="w-full px-3 py-2 rounded-lg bg-cf-panel border border-cf-border text-cf-text font-mono text-[11px] focus:outline-none focus:border-cf-accent"
+                    />
+                  </label>
+                </div>
+
+                {colabMessage && (
+                  <div
+                    className={`px-3 py-2 rounded-lg font-mono text-[11px] border ${
+                      colabMessage.kind === "ok"
+                        ? "bg-cf-moss/60 border-cf-accent/40 text-cf-accent"
+                        : "bg-cf-warn/10 border-cf-warn/40 text-cf-warn"
+                    }`}
+                  >
+                    {colabMessage.text}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={colabBusy || !colabUrl.trim() || !colabToken.trim()}
+                    onClick={handleTestColab}
+                    className="px-3 py-1.5 rounded-lg bg-cf-panel hover:bg-cf-raised disabled:opacity-50 text-cf-text border border-cf-border font-medium cursor-pointer"
+                  >
+                    {colabBusy ? "Checking..." : "Test Connection"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={colabBusy || !colabUrl.trim() || !colabToken.trim()}
+                    onClick={handleConnectColab}
+                    className="px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 disabled:opacity-50 text-cf-accent-ink font-semibold cursor-pointer"
+                  >
+                    Connect Colab T4
+                  </button>
+                  {remoteConfig && (
+                    <button
+                      type="button"
+                      disabled={colabBusy}
+                      onClick={handleDisconnectColab}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-cf-panel hover:bg-cf-raised text-cf-muted hover:text-cf-text border border-cf-border font-medium cursor-pointer ml-auto"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Use 100% Local
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {diag ? (
                 <>
                   <div className="grid grid-cols-2 gap-2.5 font-mono">
@@ -318,6 +522,11 @@ export const Header: React.FC = () => {
                     </div>
                   )}
                 </>
+              ) : diagError ? (
+                <div className="py-5 px-4 rounded-xl bg-cf-deep border border-cf-warn/40 text-cf-warn font-mono text-[11px]">
+                  Backend unreachable ({diagError}). Start your local backend or connect a Colab T4
+                  tunnel above.
+                </div>
               ) : (
                 <div className="py-8 text-center text-cf-muted font-mono">Loading diagnostics...</div>
               )}

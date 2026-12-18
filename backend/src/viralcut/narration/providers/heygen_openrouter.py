@@ -69,6 +69,7 @@ class HeyGenOpenRouterTTSProvider:
         speed: float,
         settings: Settings,
         cancel_check: CancelCheckFn | None = None,
+        language: str = "en",
     ) -> ProviderAudioResult:
         import httpx
 

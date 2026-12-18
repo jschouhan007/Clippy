@@ -26,7 +26,11 @@ from viralcut.core.resources import low_priority_worker_context
 from viralcut.core.schemas import CandidateClip
 from viralcut.ingest.stage import IngestStage
 from viralcut.intelligence.metadata import SocialMetadata, generate_social_metadata
-from viralcut.intelligence.stage import CandidateStage, RankStage
+from viralcut.intelligence.stage import (
+    CandidateStage,
+    RankStage,
+    build_audio_energy_candidates,
+)
 from viralcut.projects import db as db_ops
 from viralcut.transcription.stage import TranscriptionStage
 from viralcut.vision.character_scanner import filter_candidates_by_characters
@@ -75,6 +79,41 @@ def get_project_clips(
     return [_format_candidate(c) for c in candidates]
 
 
+def _validate_target_language(raw: str) -> str:
+    from viralcut.editing.translator import SUPPORTED_LANGUAGES, normalize_language_code
+
+    norm = normalize_language_code(raw, allow_auto=False, default="")
+    if norm not in SUPPORTED_LANGUAGES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported language '{raw}'. Only English ('en') and Hindi ('hi') are supported.",
+        )
+    return norm
+
+
+def _resolve_project_source_lang(
+    project: db_ops.Project,
+    settings: Settings,
+    requested_source_language: str | None = None,
+) -> str:
+    from viralcut.editing.translator import ALLOWED_SOURCE_LANGUAGES, normalize_language_code
+
+    if requested_source_language is not None and requested_source_language.strip():
+        norm = normalize_language_code(requested_source_language, allow_auto=True, default="")
+        if norm not in ALLOWED_SOURCE_LANGUAGES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unsupported audio language '{requested_source_language}'. Use 'auto', 'en', or 'hi'.",
+            )
+        return norm
+    saved = (project.settings_json or {}).get("spoken_language")
+    if isinstance(saved, str) and saved.strip():
+        norm_saved = normalize_language_code(saved, allow_auto=True, default="auto")
+        if norm_saved in ALLOWED_SOURCE_LANGUAGES:
+            return norm_saved
+    return normalize_language_code(settings.default_language, allow_auto=True, default="auto")
+
+
 @router.post("/{project_id}/clips/suggest", response_model=list[CandidateClipResponse])
 def suggest_clips(
     project_id: str,
@@ -82,7 +121,9 @@ def suggest_clips(
     target_duration: float | None = Query(default=None, ge=10.0, le=180.0),
     strict_under_1min: bool = Query(default=False),
     clickbait_hooks: bool = Query(default=False),
+    source_language: str | None = Query(default=None),
     filter_by_characters: bool | None = Query(default=None),
+    skip_transcription: bool = Query(default=False),
     user: db_ops.User = Depends(require_subscribed_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
@@ -102,6 +143,13 @@ def suggest_clips(
             detail=f"Source video '{source_path}' does not exist on disk.",
         )
 
+    resolved_src_lang = _resolve_project_source_lang(project, settings, source_language)
+    if source_language is not None and source_language.strip():
+        next_settings = dict(project.settings_json or {})
+        next_settings["spoken_language"] = resolved_src_lang
+        project.settings_json = next_settings
+        db.commit()
+
     source_hash = project.source_hash or ""
     database_url = settings.resolved_database_url()
     cache = StageCache(settings.resolved_cache_dir())
@@ -110,6 +158,7 @@ def suggest_clips(
         "clip_count": count,
         "strict_under_1min": strict_under_1min,
         "clickbait_hooks": clickbait_hooks,
+        "default_language": resolved_src_lang,
     }
     if target_duration:
         settings_update["target_clip_duration"] = (
@@ -129,19 +178,29 @@ def suggest_clips(
         with low_priority_worker_context(low_priority=bool(getattr(settings, "low_priority_workers", True))):
             # 0. Ingest (ensure audio is extracted and media info cached/available)
             ingest_stage = IngestStage()
-            ingest_stage.run(ctx)
+            ingest_res = ingest_stage.run(ctx)
 
-            # 1. Transcribe
-            transcribe_stage = TranscriptionStage()
-            transcribe_stage.run(ctx)
+            if skip_transcription:
+                candidates_to_save = build_audio_energy_candidates(
+                    ingest_res.audio_path,
+                    float(ingest_res.media.duration or project.duration or 30.0),
+                    count=count,
+                    target_duration=settings_update.get("target_clip_duration") or target_duration,
+                    strict_under_1min=strict_under_1min,
+                )
+            else:
+                # 1. Transcribe
+                transcribe_stage = TranscriptionStage()
+                transcribe_stage.run(ctx)
 
-            # 2. Candidate generation
-            candidate_stage = CandidateStage()
-            candidate_stage.run(ctx)
+                # 2. Candidate generation
+                candidate_stage = CandidateStage()
+                candidate_stage.run(ctx)
 
-            # 3. Ranking & selection
-            rank_stage = RankStage()
-            rank_result = rank_stage.run(ctx)
+                # 3. Ranking & selection
+                rank_stage = RankStage()
+                rank_result = rank_stage.run(ctx)
+                candidates_to_save = rank_result.candidates
 
             char_focus = (project.settings_json or {}).get("character_focus")
             should_filter = (
@@ -149,7 +208,6 @@ def suggest_clips(
                 if filter_by_characters is not None
                 else bool(isinstance(char_focus, dict) and char_focus.get("filter_clips_by_selected"))
             )
-            candidates_to_save = rank_result.candidates
             if should_filter and isinstance(char_focus, dict):
                 candidates_to_save = filter_candidates_by_characters(candidates_to_save, char_focus)
 
@@ -297,6 +355,7 @@ def get_project_transcript(
     source_hash = project.source_hash or ""
     database_url = settings.resolved_database_url()
     cache = StageCache(settings.resolved_cache_dir())
+    resolved_src_lang = _resolve_project_source_lang(project, settings)
 
     ctx = PipelineContext(
         project_id=project_id,
@@ -304,7 +363,7 @@ def get_project_transcript(
         source_hash=source_hash,
         cache=cache,
         database_url=database_url,
-        settings=settings,
+        settings=settings.model_copy(update={"default_language": resolved_src_lang}),
     )
 
     transcribe_stage = TranscriptionStage()
@@ -392,13 +451,14 @@ def update_project_transcript(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
     cache = StageCache(settings.resolved_cache_dir())
+    resolved_src_lang = _resolve_project_source_lang(project, settings)
     ctx = PipelineContext(
         project_id=project_id,
         source_path=Path(project.source_path),
         source_hash=project.source_hash or "",
         cache=cache,
         database_url=settings.resolved_database_url(),
-        settings=settings,
+        settings=settings.model_copy(update={"default_language": resolved_src_lang}),
     )
     transcribe_stage = TranscriptionStage()
     key = transcribe_stage.cache_key(ctx)
@@ -531,13 +591,14 @@ def run_project_diarization(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
 
     cache = StageCache(settings.resolved_cache_dir())
+    resolved_src_lang = _resolve_project_source_lang(project, settings)
     ctx = PipelineContext(
         project_id=project_id,
         source_path=Path(project.source_path),
         source_hash=project.source_hash or "",
         cache=cache,
         database_url=settings.resolved_database_url(),
-        settings=settings,
+        settings=settings.model_copy(update={"default_language": resolved_src_lang}),
     )
     transcribe_stage = TranscriptionStage()
     cached = cache.get(transcribe_stage.cache_key(ctx))
@@ -801,7 +862,7 @@ def save_clip_crop_override(
 
 
 class TranslateClipRequest(BaseModel):
-    target_language: str = "es"
+    target_language: str = "hi"
     bilingual: bool = False
 
 
@@ -814,13 +875,14 @@ def translate_clip_subtitles(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_current_settings),
 ) -> dict[str, Any]:
-    """Translate subtitles for a clip using free local Argos Translate or LLM fallback."""
+    """Translate subtitles for a clip strictly between English (``en``) and Hindi (``hi``)."""
     from viralcut.editing.captions import build_caption_track, render_srt
     from viralcut.editing.translator import translate_caption_track
     from viralcut.intelligence.segmenter import flatten_words
     from viralcut.transcription.stage import TranscriptResult
 
     project = require_owned_project(db, project_id, user)
+    target_lang = _validate_target_language(payload.target_language)
     if not project.source_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
     target_clip = next((c for c in db_ops.get_candidates(db, project_id) if c.id == clip_id), None)
@@ -828,13 +890,14 @@ def translate_clip_subtitles(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clip not found.")
 
     cache = StageCache(settings.resolved_cache_dir())
+    resolved_src_lang = _resolve_project_source_lang(project, settings)
     ctx = PipelineContext(
         project_id=project_id,
         source_path=Path(project.source_path),
         source_hash=project.source_hash or "",
         cache=cache,
         database_url=settings.resolved_database_url(),
-        settings=settings,
+        settings=settings.model_copy(update={"default_language": resolved_src_lang}),
     )
     cached = cache.get(TranscriptionStage().cache_key(ctx))
     if not isinstance(cached, dict) or not cached.get("transcript"):
@@ -846,7 +909,7 @@ def translate_clip_subtitles(
     source_lang = t_res.transcript.language or "en"
     translated_track, engine = translate_caption_track(
         track,
-        payload.target_language,
+        target_lang,
         source_lang=source_lang,
         bilingual=payload.bilingual,
         settings=settings,
@@ -854,7 +917,7 @@ def translate_clip_subtitles(
     return {
         "clip_id": clip_id,
         "source_language": source_lang,
-        "target_language": payload.target_language,
+        "target_language": target_lang,
         "bilingual": payload.bilingual,
         "engine": engine,
         "lines": [

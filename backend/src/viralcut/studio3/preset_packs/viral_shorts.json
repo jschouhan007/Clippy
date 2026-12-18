@@ -1,0 +1,17 @@
+{
+  "id": "viral_shorts",
+  "name": "Viral Shorts (Default)",
+  "description": "High-retention mix of whip pans, zoom punches, flash cuts, vivid contrast & hyped beat sync.",
+  "is_custom": false,
+  "caption_style": "mrbeast",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#C1FB79",
+  "motion_palette": ["punch_zoom", "pulse_zoom", "pan_vertical", "ken_burns"],
+  "transition_palette": ["whip_pan", "zoom_punch", "flash", "sword_slash", "cut"],
+  "vfx_overlays": ["speed_lines", "vignette"],
+  "color_look": "vibrant",
+  "music_mood": "hype_beat",
+  "music_volume": 0.16,
+  "sfx_enabled": true,
+  "beat_sync": true
+}

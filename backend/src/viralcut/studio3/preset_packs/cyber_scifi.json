@@ -1,0 +1,17 @@
+{
+  "id": "cyber_scifi",
+  "name": "Cyber / Sci-Fi",
+  "description": "Neon cyberpunk grade, RGB split slices, pixel dissolves, CRT scanlines & crash zooms.",
+  "is_custom": false,
+  "caption_style": "neon_cyber",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#22D3EE",
+  "motion_palette": ["parallax_25d", "crash_zoom", "whip_pan_motion", "diagonal"],
+  "transition_palette": ["glitch", "pixel_dissolve", "rgb_split", "wind_left"],
+  "vfx_overlays": ["scanlines", "chroma_aberration", "glitch_rgb"],
+  "color_look": "cyberpunk",
+  "music_mood": "ambient_tech",
+  "music_volume": 0.17,
+  "sfx_enabled": true,
+  "beat_sync": true
+}

@@ -10,12 +10,12 @@ Combines:
 
 from __future__ import annotations
 
-import math
 import os
 import shutil
 import tempfile
 import wave
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from viralcut.core.config import Settings
 from viralcut.core.ffmpeg import (
     FFmpegCancelledError,
     detect_hw_encoder,
+    get_clean_mp4_metadata_args,
     get_hw_decoder_args,
     get_hw_encoder_args,
     is_render_job_cancelled,
@@ -36,7 +37,6 @@ from viralcut.core.resources import get_ffmpeg_thread_cap, low_priority_worker_c
 from viralcut.core.schemas import MediaInfo, TranscriptWord
 from viralcut.editing.captions import (
     CAPTION_PRESETS,
-    CaptionConfig,
     build_caption_track,
     caption_config_for_platform,
     escape_ffmpeg_filter_path,
@@ -48,15 +48,14 @@ from viralcut.editing.quality_profiles import (
     resolve_quality_tier,
     resolve_target_fps,
 )
-from viralcut.editing.render import resolve_platform_dimensions
 from viralcut.fx.music_gen import get_music_track_path, get_sfx_dir
 from viralcut.fx.overlays import build_progress_bar_filter
 from viralcut.fx.transitions import build_xfade_concat_chains, resolve_xfade_name
 from viralcut.narration.schemas import (
-    NarrationBeat,
-    NarrationPlan,
     NarratedRenderConfig,
     NarratedRenderResult,
+    NarrationBeat,
+    NarrationPlan,
 )
 from viralcut.narration.tts import synthesize_speech_with_timings
 
@@ -65,10 +64,10 @@ __all__ = ["render_narrated_clip"]
 _logger = get_logger("narration.renderer")
 
 _PACK_TRANSITIONS: dict[str, tuple[str, ...]] = {
-    "viral_max": ("whip_pan", "zoom_punch", "flash_tx", "slide_left", "glitch_tx"),
-    "story_cinematic": ("cross_dissolve", "zoom_in", "dip_black", "push_left"),
-    "chaotic_memes": ("glitch_tx", "zoom_punch", "flash_tx", "spin", "whip_pan", "pixel_tx"),
-    "clean_recap": ("cut", "cross_dissolve", "slide_left"),
+    "viral_max": ("whip_pan", "zoom_punch", "flash_tx", "slide_left", "glitch_tx", "sword_slash", "rgb_split_tx", "zoom_through"),
+    "story_cinematic": ("cross_dissolve", "zoom_in", "dip_black", "push_left", "blur_dissolve", "page_turn", "film_burn"),
+    "chaotic_memes": ("glitch_tx", "zoom_punch", "flash_tx", "spin", "whip_pan", "pixel_dissolve", "shake_cut", "blinds"),
+    "clean_recap": ("cut", "cross_dissolve", "slide_left", "cover_reveal", "morph_cross"),
 }
 
 _PACK_VFX: dict[str, tuple[str, ...]] = {
@@ -230,7 +229,7 @@ def _plan_visual_shots(
                 best_pos = trial
         return max(0.0, min(max_start, best_pos))
 
-    for b_idx, (bs, be, beat) in enumerate(beat_spans):
+    for b_idx, (bs, _be, beat) in enumerate(beat_spans):
         # Include inter-beat pause on beat boundary so total shot durations == total_audio_dur
         if b_idx < len(beat_spans) - 1:
             next_bs = beat_spans[b_idx + 1][0]
@@ -424,25 +423,42 @@ def render_narrated_clip(
         if progress_callback:
             progress_callback(0.10, f"Synthesizing 48kHz narrator voice ({config.voice_id})...")
 
-        # 1. Synthesize each beat with calibrated word-level timestamps
-        synthesized_segments: list[tuple[Path, list[TranscriptWord], NarrationBeat]] = []
-        used_providers: list[str] = []
-        used_models: list[str] = []
-        used_timing_kinds: list[str] = []
-        for idx, beat in enumerate(plan.beats):
+        # 1. Synthesize each beat in parallel (TTS API / local synthesis) with calibrated word timestamps
+        narration_lang = getattr(plan, "language", None) or getattr(config, "language", "en") or "en"
+        total_beats = len(plan.beats)
+        tts_workers = min(3, max(1, total_beats))
+
+        def _synth_beat(idx_beat: tuple[int, NarrationBeat]) -> tuple[int, Any, NarrationBeat]:
+            b_idx, b_obj = idx_beat
             if is_render_job_cancelled():
                 raise FFmpegCancelledError("Render cancelled by user during voice synthesis.")
-            beat_wav = work_dir / f"beat_{idx:02d}.wav"
+            beat_wav = work_dir / f"beat_{b_idx:02d}.wav"
             syn = synthesize_speech_with_timings(
-                beat.narration_text,
+                b_obj.narration_text,
                 beat_wav,
                 voice_id=config.voice_id,
+                language=narration_lang,  # type: ignore[arg-type]
                 speed=config.voice_speed,
                 cache_dir=cache_dir,
                 settings=settings,
                 preferred_provider=getattr(config, "tts_provider", "auto"),
                 cancel_check=is_render_job_cancelled,
             )
+            return b_idx, syn, b_obj
+
+        if tts_workers <= 1:
+            beat_results = [_synth_beat((idx, beat)) for idx, beat in enumerate(plan.beats)]
+        else:
+            with ThreadPoolExecutor(max_workers=tts_workers) as tts_pool:
+                futs = [tts_pool.submit(_synth_beat, (idx, beat)) for idx, beat in enumerate(plan.beats)]
+                raw_results = [fut.result() for fut in as_completed(futs)]
+            beat_results = sorted(raw_results, key=lambda r: r[0])
+
+        synthesized_segments: list[tuple[Path, list[TranscriptWord], NarrationBeat]] = []
+        used_providers: list[str] = []
+        used_models: list[str] = []
+        used_timing_kinds: list[str] = []
+        for _b_idx, syn, beat in beat_results:
             used_providers.append(syn.provider_id)
             used_models.append(syn.model_id)
             used_timing_kinds.append(syn.timing_kind)
@@ -454,10 +470,14 @@ def render_narrated_clip(
             narration_master_wav,
         )
 
+        captions_enabled = bool(getattr(config, "burn_captions", True)) and (config.caption_style or "").strip().lower() != "none"
         if progress_callback:
-            progress_callback(0.28, "Building jumpy TTS-synced animated captions...")
+            progress_callback(
+                0.28,
+                "Building jumpy TTS-synced animated captions..." if captions_enabled else "Captions OFF — assembling visual cuts...",
+            )
 
-        # 2. Target geometry & jumpy ASS caption configuration synced to TTS voice
+        # 2. Target geometry & optional jumpy ASS caption configuration synced to TTS voice
         width, height, _aspect = resolve_export_dimensions(
             config.platform,
             source_width=media_info.width,
@@ -465,38 +485,48 @@ def render_narrated_clip(
             resolution_profile=config.resolution_profile,
             rotation=int(getattr(media_info, "rotation", 0) or 0),
         )
-        base_cap = CAPTION_PRESETS.get(config.caption_style, CAPTION_PRESETS["tiktok_pop"])
-        jumpy_cap = replace(
-            base_cap,
-            karaoke=True,
-            uppercase=True,
-            emojis=True,
-            max_chars_per_line=min(base_cap.max_chars_per_line, 15),
-            max_lines=1,
-            word_pop_scale=max(118, int(getattr(base_cap, "word_pop_scale", 100) or 100)),
-        )
-        cap_cfg = caption_config_for_platform(
-            jumpy_cap,
-            width,
-            height,
-            font_size_override=config.caption_font_size,
-        )
-        track = build_caption_track(global_words, 0.0, total_dur, config=cap_cfg)
+        ass_path: Path | None = None
+        srt_path: Path | None = None
+        if captions_enabled:
+            base_cap = CAPTION_PRESETS.get(config.caption_style, CAPTION_PRESETS["tiktok_pop"])
+            from viralcut.editing.translator import contains_devanagari
 
-        ass_path = captions_dir / f"{output_path.stem}.ass"
-        srt_path = captions_dir / f"{output_path.stem}.srt"
-        hook_title = (plan.hook_headline or "").strip() if config.burn_hook_headline else None
-        ass_text = render_ass(
-            track,
-            config=cap_cfg,
-            hook_title=hook_title or None,
-            hook_duration=min(3.8, total_dur * 0.45),
-            hook_style="slam",
-            animation=config.caption_animation,
-            animation_intensity=0.85,
-        )
-        ass_path.write_text(ass_text, encoding="utf-8")
-        srt_path.write_text(render_srt(track), encoding="utf-8")
+            has_hindi = narration_lang == "hi" or any(
+                contains_devanagari(w.text) for w in global_words
+            )
+            jumpy_cap = replace(
+                base_cap,
+                karaoke=True,
+                uppercase=not has_hindi,
+                emojis=True,
+                max_chars_per_line=min(base_cap.max_chars_per_line, 18 if has_hindi else 15),
+                max_lines=1,
+                spacing=0.0 if has_hindi else base_cap.spacing,
+                word_pop_scale=max(118, int(getattr(base_cap, "word_pop_scale", 100) or 100)),
+            )
+            cap_cfg = caption_config_for_platform(
+                jumpy_cap,
+                width,
+                height,
+                font_name_override="Nirmala UI" if has_hindi else None,
+                font_size_override=config.caption_font_size,
+            )
+            track = build_caption_track(global_words, 0.0, total_dur, config=cap_cfg)
+
+            ass_path = captions_dir / f"{output_path.stem}.ass"
+            srt_path = captions_dir / f"{output_path.stem}.srt"
+            hook_title = (plan.hook_headline or "").strip() if config.burn_hook_headline else None
+            ass_text = render_ass(
+                track,
+                config=cap_cfg,
+                hook_title=hook_title or None,
+                hook_duration=min(3.8, total_dur * 0.45),
+                hook_style="slam",
+                animation=config.caption_animation,
+                animation_intensity=0.85,
+            )
+            ass_path.write_text(ass_text, encoding="utf-8")
+            srt_path.write_text(render_srt(track), encoding="utf-8")
 
         if progress_callback:
             progress_callback(0.42, "Planning rapid visual cuts & dynamic transitions...")
@@ -524,13 +554,13 @@ def render_narrated_clip(
 
         # 4. Assemble multi-input FFmpeg command
         ff_threads = get_ffmpeg_thread_cap(getattr(settings, "ffmpeg_threads", 0) or None if settings else None)
-        # Guard 496MB iGPU VRAM: only open hardware decode contexts when shot count <= 4;
-        # encoding still uses GPU (h264_amf / hevc_amf).
+        # Guard 496MB dedicated / 4.1GB shared iGPU VRAM: enable hardware decode up to 8 shots;
+        # encoding always uses GPU (h264_amf / hevc_amf).
         hwaccel_args = (
             get_hw_decoder_args(
                 enabled=bool(getattr(settings, "ffmpeg_hwaccel", True)) if settings else True
             )
-            if len(shots) <= 4
+            if len(shots) <= 6
             else []
         )
         has_orig_audio = bool(media_info.has_audio and config.original_audio_mode != "mute")
@@ -607,13 +637,17 @@ def render_narrated_clip(
         )
         filter_parts.extend(xf_chains)
 
-        # Final video overlays: retention progress bar + jumpy TTS captions
+        # Final video overlays: retention progress bar + optional jumpy TTS captions
         v_post: list[str] = []
         if config.progress_bar:
             v_post.append(build_progress_bar_filter(total_dur, color="0xC1FB79", height_px=10, position="bottom"))
-        esc_ass = escape_ffmpeg_filter_path(ass_path)
-        v_post.append(f"ass={esc_ass}")
-        filter_parts.append(f"[{v_joined}]" + ",".join(v_post) + "[vout]")
+        if ass_path is not None:
+            esc_ass = escape_ffmpeg_filter_path(ass_path)
+            v_post.append(f"ass={esc_ass}")
+        if v_post:
+            filter_parts.append(f"[{v_joined}]" + ",".join(v_post) + "[vout]")
+        else:
+            filter_parts.append(f"[{v_joined}]null[vout]")
 
         # Audio mix: Primary Narration + optional Ducked Original + optional Transition SFX + optional Music
         mix_labels: list[str] = []
@@ -683,6 +717,7 @@ def render_narrated_clip(
             *enc_args,
             "-c:a", "aac", "-b:a", tier.audio_bitrate,
             "-t", f"{total_dur:.4f}",
+            *get_clean_mp4_metadata_args(with_audio=True, bitexact=True),
             "-movflags", "+faststart",
             str(tmp_mp4),
         ]
@@ -710,6 +745,7 @@ def render_narrated_clip(
             run_ffmpeg(
                 [
                     "-hide_banner", "-loglevel", "error", "-y",
+                    "-threads", str(ff_threads),
                     "-ss", f"{min(1.5, total_dur * 0.25):.3f}",
                     "-i", str(output_path),
                     "-frames:v", "1",
@@ -723,8 +759,8 @@ def render_narrated_clip(
         return NarratedRenderResult(
             output_path=str(output_path),
             narration_audio_path=str(narration_master_wav),
-            caption_ass=str(ass_path),
-            caption_srt=str(srt_path),
+            caption_ass=str(ass_path) if ass_path else "",
+            caption_srt=str(srt_path) if srt_path else "",
             thumbnail_path=str(thumb_path) if thumb_path and thumb_path.is_file() else None,
             duration=round(total_dur, 3),
             beat_count=len(plan.beats),

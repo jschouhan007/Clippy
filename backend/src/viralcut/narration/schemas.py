@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+SupportedLanguage = Literal["en", "hi"]
 NarratorVoiceId = Literal[
     "male_deep",
     "male_hype",
@@ -36,6 +37,7 @@ class NarratorVoiceSpec(BaseModel):
     gender: Literal["male", "female"]
     tagline: str
     sample_text: str
+    sample_text_hi: str = ""
     available: bool = True
     fish_voice_id: str | None = None
     heygen_voice_id: str | None = None
@@ -79,6 +81,7 @@ class NarrationPlan(BaseModel):
     title: str
     hook_headline: str = ""
     style: NarrationStyle = "viral_storyteller"
+    language: SupportedLanguage = "en"
     voice_id: NarratorVoiceId = "male_deep"
     target_duration_sec: float = Field(default=45.0, ge=12.0, le=180.0)
     beats: list[NarrationBeat] = Field(default_factory=list)
@@ -92,9 +95,11 @@ class NarratedRenderConfig(BaseModel):
 
     voice_id: NarratorVoiceId = "male_deep"
     tts_provider: TTSEngineChoice = "auto"
+    language: SupportedLanguage = "en"
     voice_speed: float = Field(default=1.06, ge=0.75, le=1.50)
     original_audio_mode: OriginalAudioMode = "duck_low"
     platform: str = "tiktok"
+    burn_captions: bool = True
     caption_style: str = "tiktok_pop"
     caption_animation: CaptionAnimStyle = "bounce"
     caption_font_size: int | None = Field(default=None, ge=28, le=96)

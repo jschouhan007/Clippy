@@ -32,8 +32,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from viralcut.core.ffmpeg import run_ffmpeg
+from viralcut.core.ffmpeg import get_hw_decoder_args, run_ffmpeg
 from viralcut.core.logging import get_logger
+from viralcut.core.resources import get_ffmpeg_thread_cap
 from viralcut.core.schemas import (
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
@@ -106,8 +107,11 @@ def measure_mean_volume(path: Path, *, run: RunFn | None = None) -> float | None
     args = [
         "-hide_banner",
         "-nostats",
+        "-threads",
+        str(get_ffmpeg_thread_cap()),
         "-i",
         str(path),
+        "-vn",
         "-af",
         "volumedetect",
         "-f",
@@ -139,6 +143,9 @@ def measure_black_fraction(
     args = [
         "-hide_banner",
         "-nostats",
+        "-threads",
+        str(get_ffmpeg_thread_cap()),
+        *get_hw_decoder_args(enabled=True),
         "-i",
         str(path),
         "-vf",
@@ -186,9 +193,13 @@ def measure_ssim_psnr(
         "[d2][r2]psnr[vp]"
     )
     dur = max(0.3, min(4.0, float(duration)))
+    tcap = str(get_ffmpeg_thread_cap())
     args = [
         "-hide_banner",
         "-nostats",
+        "-threads",
+        tcap,
+        *get_hw_decoder_args(enabled=True),
         "-ss",
         f"{max(0.0, in_point):.3f}",
         "-t",

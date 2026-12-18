@@ -637,3 +637,34 @@ def test_render_cancel_terminates_active_job_and_preserves_cancelled_status(
 
     clear_render_job_cancellation(jid)
     assert cancel_render_job_processes(jid) == 0
+
+
+def test_hindi_narration_script_and_voices_support_devanagari(tmp_path: Path) -> None:
+    voices = list_narrator_voices()
+    assert all(bool(v.sample_text_hi) for v in voices)
+
+    hi_plan = generate_narration_plan(
+        project_id="proj-hi",
+        source_hash="hash-hi",
+        project_name="Hindi Test",
+        transcript=_sample_transcript(),
+        media_duration=24.0,
+        language="hi",
+        voice_id="female_story",
+        target_duration_sec=30.0,
+        settings=Settings(local_only=True, llm_provider="none"),
+    )
+    assert hi_plan.language == "hi"
+    assert len(hi_plan.beats) >= 4
+    assert any("\u0900" <= ch <= "\u097f" for ch in hi_plan.beats[0].narration_text)
+
+    out_wav = tmp_path / "hi_sample.wav"
+    syn = synthesize_speech_with_timings(
+        "सब कुछ बदल गया जब उन्होंने सच बताया।",
+        out_wav,
+        voice_id="male_deep",
+        language="hi",
+        cache_dir=tmp_path / "cache",
+    )
+    assert syn.wav_path.is_file()
+    assert len(syn.words) >= 5

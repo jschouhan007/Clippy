@@ -33,3 +33,14 @@ Copy `.env.example` to `.env` (already gitignored) and configure keys backend-si
   pnpm --dir apps/web exec tsc --noEmit
   pnpm --dir apps/web run build
   ```
+
+## Studio 3: Manual Panel Picker (9:16 Reels)
+1. **Load a chapter**: Paste a chapter URL or upload images/ZIP/PDF on `/studio-3`. RapidOCR runs automatically in the background across all downloaded panels (hash-cached in `cache/studio3_ocr_cache/`).
+2. **Pick inside the 9:16 frame**: Scroll vertically inside the fixed 9:16 viewport (`↑`/`↓` to step, `Enter`/`Space` to select/unselect, `Esc` to undo, `Auto-scroll` toggle ON by default).
+3. **Customize the timeline strip**: Drag thumbnails to reorder (even out of order), click any thumbnail to edit OCR text, fit mode (`contain_blur` default, `fit_width`, `cover`, `pan_down`), camera effect (`none`, `zoom_in`, `zoom_out`, `pop`, `fade`, `shake`), transition, or min duration.
+4. **Synced Narration & TTS**: Click **Generate Narration** (reads ALL non-ignored panels for context, writes narration ONLY for your selected panels in order), then **Generate Voice & Sync Durations** (per-panel WAV duration drives exact panel display length — zero drift).
+5. **Preview, Render & Mobile Handoff**: Test instantly in-browser with **Play Sync**, render a fast `540×960` preview or final `1080×1920` MP4 (clean stripped metadata, AMD `h264_amf` when available), and send to phone via **Send to Phone**.
+6. **Troubleshooting**:
+   - Missing FFmpeg: ClipCat bundles `static-ffmpeg`; if custom binaries fail, verify `ffmpeg` in header diagnostics.
+   - Blocked chapter URL: Never bypasses anti-bot/CAPTCHA gates; upload the saved chapter folder/ZIP/PDF or try another URL.
+   - Enable AMD DirectML GPU for RapidOCR/Kokoro: Stop running servers and run `enable_igpu_directml.bat`.

@@ -1,0 +1,17 @@
+{
+  "id": "emotional",
+  "name": "Emotional",
+  "description": "Slow, empathetic Ken Burns drift, soft particles, gentle fades & heartbeat tension.",
+  "is_custom": false,
+  "caption_style": "karaoke",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#FFD166",
+  "motion_palette": ["ken_burns", "zoom_out", "pan_vertical"],
+  "transition_palette": ["cut", "fade", "cut", "cut"],
+  "vfx_overlays": ["particles", "vignette", "glow"],
+  "color_look": "kodak_film",
+  "music_mood": "lofi_chill",
+  "music_volume": 0.14,
+  "sfx_enabled": true,
+  "beat_sync": false
+}

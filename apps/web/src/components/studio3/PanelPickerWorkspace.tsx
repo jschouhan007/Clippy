@@ -1,0 +1,2334 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Eye,
+  EyeOff,
+  Film,
+  GripVertical,
+  Loader2,
+  Maximize2,
+  Mic,
+  Play,
+  RefreshCw,
+  ScanText,
+  Scissors,
+  Shuffle,
+  Smartphone,
+  Sparkles,
+  Square,
+  Undo2,
+  Volume2,
+  Wand2,
+  X,
+} from "lucide-react";
+import { api } from "@/lib/api";
+import { CAPTION_STYLE_OPTIONS, getCaptionStyleMeta } from "@/lib/styles";
+import {
+  PickerEffectMode,
+  PickerFitMode,
+  PickerSelectionDocument,
+  PickerSelectionItem,
+  StripManifest,
+  Studio3CaptionStyleMode,
+  Studio3Job,
+  Studio3Language,
+  Studio3PanelRecord,
+  Studio3PresetId,
+  Studio3TransitionEffect,
+} from "@/types";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { useStudio } from "@/components/providers/StudioProvider";
+
+interface PanelPickerWorkspaceProps {
+  job: Studio3Job;
+  onJobUpdate: (job: Studio3Job) => void;
+  onOpenSendToPhone: (videoUrl: string) => void;
+}
+
+const FIT_MODES: { id: PickerFitMode; label: string }[] = [
+  { id: "contain_blur", label: "Contain + Blur Fill (Default)" },
+  { id: "fit_width", label: "Fit Width (Dark Bars)" },
+  { id: "cover", label: "Cover (Full Fill)" },
+  { id: "pan_down", label: "Pan Down (Tall Panel)" },
+];
+
+const PICKER_EFFECTS: { id: PickerEffectMode; label: string }[] = [
+  { id: "none", label: "None" },
+  { id: "zoom_in", label: "Zoom In" },
+  { id: "zoom_out", label: "Zoom Out" },
+  { id: "pop", label: "Pop In" },
+  { id: "fade", label: "Fade In" },
+  { id: "shake", label: "Impact Shake" },
+];
+
+const PICKER_TRANSITIONS: { id: Studio3TransitionEffect; label: string }[] = [
+  { id: "cut", label: "Hard Cut" },
+  { id: "fade", label: "Crossfade" },
+  { id: "fade_fast", label: "Fast Fade" },
+  { id: "cross_dissolve", label: "Smooth Dissolve" },
+  { id: "blur_dissolve", label: "Blur Dissolve" },
+  { id: "dip_black", label: "Dip to Black" },
+  { id: "flash", label: "White Flash" },
+  { id: "whip_pan", label: "Whip Pan" },
+  { id: "zoom_in", label: "Zoom In Cut" },
+  { id: "zoom_out", label: "Zoom Out Reveal" },
+  { id: "zoom_punch", label: "Zoom Punch" },
+  { id: "zoom_through", label: "Zoom Through" },
+  { id: "slide", label: "Slide Left" },
+  { id: "slide_right", label: "Slide Right" },
+  { id: "slide_up", label: "Slide Up" },
+  { id: "slide_down", label: "Slide Down" },
+  { id: "push_left", label: "Push Left" },
+  { id: "slash_wipe", label: "Vertical Slash" },
+  { id: "sword_slash", label: "Sword Slash" },
+  { id: "diag_wipe", label: "Diagonal Wipe" },
+  { id: "circle_wipe", label: "Circle Iris Open" },
+  { id: "circle_close", label: "Circle Iris Close" },
+  { id: "spin", label: "Radial Spin" },
+  { id: "glitch", label: "Glitch" },
+  { id: "rgb_split", label: "RGB Split" },
+  { id: "split_open", label: "Split Screen Open" },
+  { id: "curtain", label: "Stage Curtain" },
+  { id: "blinds", label: "Venetian Blinds" },
+  { id: "pixel_dissolve", label: "Pixel Dissolve" },
+  { id: "shatter_tx", label: "Diamond Shatter" },
+  { id: "ink_wipe", label: "Ink Splatter Wipe" },
+  { id: "page_turn", label: "Comic Page Turn" },
+  { id: "film_burn", label: "Film Burn" },
+  { id: "light_leak", label: "Light Leak Wipe" },
+  { id: "shake_cut", label: "Shake Cut" },
+  { id: "squeeze_h", label: "Horizontal Squeeze" },
+  { id: "wind_left", label: "Wind Gust Sweep" },
+];
+
+const PICKER_CAPTION_FONTS = [
+  "Arial Black",
+  "Impact",
+  "Segoe UI Black",
+  "Segoe UI",
+  "Arial",
+  "Trebuchet MS",
+  "Georgia",
+  "Consolas",
+] as const;
+
+const RANDOM_EFFECT_POOL: PickerEffectMode[] = ["zoom_in", "zoom_out", "pop", "fade", "shake"];
+const RANDOM_TRANSITION_POOL: Studio3TransitionEffect[] = PICKER_TRANSITIONS
+  .filter((t) => t.id !== "cut")
+  .map((t) => t.id);
+
+function pickNonRepeating<T>(pool: readonly T[], avoid: T | null | undefined): T {
+  const candidates = pool.filter((x) => x !== avoid);
+  const usable = candidates.length > 0 ? candidates : pool;
+  return usable[Math.floor(Math.random() * usable.length)];
+}
+
+export function PanelPickerWorkspace({
+  job,
+  onJobUpdate,
+  onOpenSendToPhone,
+}: PanelPickerWorkspaceProps) {
+  const { toast } = useStudio();
+
+  const [panels, setPanels] = useState<Studio3PanelRecord[]>(job.panels || []);
+  const [ocrDone, setOcrDone] = useState(0);
+  const [ocrTotal, setOcrTotal] = useState(job.panels.length);
+  const [ocrRunning, setOcrRunning] = useState(false);
+  const [selection, setSelection] = useState<PickerSelectionDocument | null>(null);
+  const [slots, setSlots] = useState<{ start_s: number; duration_s: number }[]>([]);
+  const [estimatedDur, setEstimatedDur] = useState(0);
+
+  const [pickerViewMode, setPickerViewMode] = useState<"strip" | "panels" | "selected">("strip");
+  const [selectedModalIdx, setSelectedModalIdx] = useState<number | null>(null);
+  const [stripManifest, setStripManifest] = useState<StripManifest | null>(null);
+  const [loadingStrip, setLoadingStrip] = useState(false);
+  const [stripWindow, setStripWindow] = useState<{ yStart: number; yEnd: number }>({
+    yStart: 0,
+    yEnd: 1422,
+  });
+  const [trimTopPct, setTrimTopPct] = useState(0);
+  const [trimBottomPct, setTrimBottomPct] = useState(0);
+  const [snappingStrip, setSnappingStrip] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+
+  const [currentIdx, setCurrentIdx] = useState(0);
+  const [hideIgnored, setHideIgnored] = useState(true);
+  const [jumpInput, setJumpInput] = useState("");
+  const [activeItemPanelId, setActiveItemPanelId] = useState<string | null>(null);
+  const [dragItemIdx, setDragItemIdx] = useState<number | null>(null);
+  const [undoHistory, setUndoHistory] = useState<PickerSelectionItem[][]>([]);
+  const [autoRandomizeFx, setAutoRandomizeFx] = useState<boolean>(false);
+
+  const [narrating, setNarrating] = useState(false);
+  const [regenPid, setRegenPid] = useState<string | null>(null);
+  const [voicing, setVoicing] = useState(false);
+  const [renderingMode, setRenderingMode] = useState<"preview" | "final" | null>(null);
+  const [savingOcr, setSavingOcr] = useState(false);
+  const [voices, setVoices] = useState<{ id: string; name: string; gender: string }[]>([]);
+  const [engines, setEngines] = useState<{ id: string; name: string; state: string }[]>([]);
+  const [previewingVoice, setPreviewingVoice] = useState(false);
+  const voicePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // In-browser synced reel preview player
+  const [browserPlaying, setBrowserPlaying] = useState(false);
+  const [playIndex, setPlayIndex] = useState(0);
+  const browserAudioRef = useRef<HTMLAudioElement | null>(null);
+  const browserTimerRef = useRef<number | null>(null);
+
+  const frameScrollRef = useRef<HTMLDivElement | null>(null);
+  const panelElRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const visiblePanels = useMemo(
+    () =>
+      panels.filter(
+        (p) => !p.is_strip_capture && (!hideIgnored || (!p.ignored && !p.is_blank_or_cut))
+      ),
+    [panels, hideIgnored]
+  );
+
+  const loadStrip = useCallback(
+    async (forceRebuild = false) => {
+      setLoadingStrip(true);
+      try {
+        const st = forceRebuild
+          ? await api.rebuildStudio3Strip(job.job_id)
+          : await api.getStudio3StripManifest(job.job_id);
+        setStripManifest(st);
+        const initH = Math.min(st.total_height, Math.round(st.canonical_width * (16 / 9)));
+        setStripWindow({ yStart: 0, yEnd: Math.max(100, initH) });
+      } catch {
+        setStripManifest(null);
+      } finally {
+        setLoadingStrip(false);
+      }
+    },
+    [job.job_id]
+  );
+
+  const loadPickerState = useCallback(async () => {
+    try {
+      const res = await api.getStudio3PickerPanels(job.job_id);
+      setPanels(res.panels || []);
+      setOcrDone(res.ocr_done);
+      setOcrTotal(res.ocr_total);
+      setOcrRunning(res.ocr_running);
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+      if (res.selection.items.length > 0 && !activeItemPanelId) {
+        setActiveItemPanelId(res.selection.items[0].panel_id);
+      }
+    } catch {
+      // Initial fallback from job manifest
+      setPanels(job.panels || []);
+    }
+  }, [job.job_id, job.panels, activeItemPanelId]);
+
+  useEffect(() => {
+    loadPickerState();
+    loadStrip(false);
+  }, [loadPickerState, loadStrip]);
+
+  // Poll OCR progress while background OCR is running
+  useEffect(() => {
+    if (!ocrRunning && ocrDone >= ocrTotal) return;
+    if (!ocrRunning && ocrTotal === 0) return;
+    const iv = window.setInterval(() => {
+      api
+        .getStudio3PickerPanels(job.job_id)
+        .then((res) => {
+          setPanels(res.panels || []);
+          setOcrDone(res.ocr_done);
+          setOcrTotal(res.ocr_total);
+          setOcrRunning(res.ocr_running);
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(iv);
+  }, [job.job_id, ocrRunning, ocrDone, ocrTotal]);
+
+  useEffect(() => {
+    const lang = selection?.language || job.settings.language || "en";
+    api
+      .getStudio3Voices(lang)
+      .then((res) => {
+        setVoices((res.voices || []).map((v) => ({ id: v.id, name: v.name, gender: v.gender })));
+        setEngines((res.engines || []).map((e) => ({ id: e.id, name: e.name, state: e.state })));
+      })
+      .catch(() => {});
+  }, [selection?.language, job.settings.language]);
+
+  // Detect active panel inside the fixed 9:16 scrollable frame via IntersectionObserver
+  useEffect(() => {
+    const rootEl = frameScrollRef.current;
+    if (!rootEl || visiblePanels.length === 0) return;
+
+    const ratios = new Map<string, number>();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const ent of entries) {
+          const pid = ent.target.getAttribute("data-pid");
+          if (pid) ratios.set(pid, ent.intersectionRatio);
+        }
+        let bestPid = "";
+        let bestRatio = -1;
+        ratios.forEach((r, pid) => {
+          if (r > bestRatio) {
+            bestRatio = r;
+            bestPid = pid;
+          }
+        });
+        if (bestPid && bestRatio > 0.05) {
+          const idx = visiblePanels.findIndex((p) => p.id === bestPid);
+          if (idx >= 0) setCurrentIdx(idx);
+        }
+      },
+      { root: rootEl, threshold: [0.05, 0.25, 0.5, 0.75, 0.95] }
+    );
+
+    visiblePanels.forEach((p) => {
+      const node = panelElRefs.current[p.id];
+      if (node) io.observe(node);
+    });
+    return () => io.disconnect();
+  }, [visiblePanels, browserPlaying]);
+
+  const currentPanel = visiblePanels[currentIdx] || null;
+  const selectedIdsSet = useMemo(
+    () => new Set((selection?.items || []).map((it) => it.panel_id)),
+    [selection?.items]
+  );
+
+  const persistSelection = useCallback(
+    async (nextItems: PickerSelectionItem[], patchSettings?: Partial<PickerSelectionDocument>) => {
+      if (!selection) return;
+      const prevItems = selection.items;
+      setUndoHistory((h) => [...h.slice(-14), prevItems]);
+      const optimistic: PickerSelectionDocument = {
+        ...selection,
+        ...(patchSettings || {}),
+        items: nextItems.map((it, i) => ({ ...it, order: i })),
+      };
+      setSelection(optimistic);
+      try {
+        const res = await api.saveStudio3PickerSelection(job.job_id, {
+          ...(patchSettings || {}),
+          items: optimistic.items,
+        });
+        setSelection(res.selection);
+        setSlots(res.slots || []);
+        setEstimatedDur(res.estimated_duration_s || 0);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not autosave selection");
+      }
+    },
+    [job.job_id, selection, toast]
+  );
+
+  const syncStripScrollWindow = useCallback(() => {
+    const el = frameScrollRef.current;
+    if (!el || !stripManifest || el.scrollHeight <= 0 || stripManifest.total_height <= 0) return;
+    const scale = stripManifest.total_height / el.scrollHeight;
+    const y0 = Math.max(0, Math.round(el.scrollTop * scale));
+    const y1 = Math.min(
+      stripManifest.total_height,
+      Math.max(y0 + 120, Math.round((el.scrollTop + el.clientHeight) * scale))
+    );
+    setStripWindow({ yStart: y0, yEnd: y1 });
+  }, [stripManifest]);
+
+  const overlappingSlices = useMemo(() => {
+    if (!stripManifest) return [];
+    return stripManifest.raw_slices.filter(
+      (sl) => sl.y_end > stripWindow.yStart && sl.y_start < stripWindow.yEnd
+    );
+  }, [stripManifest, stripWindow]);
+
+  const scrollToPanelIndex = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(visiblePanels.length - 1, idx));
+      const target = visiblePanels[clamped];
+      if (!target) return;
+      setCurrentIdx(clamped);
+      if (pickerViewMode === "strip" && stripManifest && frameScrollRef.current) {
+        const sl = stripManifest.raw_slices.find((s) => s.panel_id === target.id);
+        if (sl && stripManifest.total_height > 0) {
+          const pxTop = (sl.y_start / stripManifest.total_height) * frameScrollRef.current.scrollHeight;
+          frameScrollRef.current.scrollTo({ top: pxTop, behavior: "smooth" });
+          return;
+        }
+      }
+      panelElRefs.current[target.id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    },
+    [visiblePanels, pickerViewMode, stripManifest]
+  );
+
+  const effStripRange = useMemo(() => {
+    const span = Math.max(80, stripWindow.yEnd - stripWindow.yStart);
+    const y0 = stripWindow.yStart + Math.round((span * trimTopPct) / 100);
+    const y1 = Math.max(y0 + 60, stripWindow.yEnd - Math.round((span * trimBottomPct) / 100));
+    return { yStart: y0, yEnd: y1 };
+  }, [stripWindow, trimTopPct, trimBottomPct]);
+
+  const handleSnapStripToGutter = useCallback(async () => {
+    if (!stripManifest || snappingStrip) return;
+    setSnappingStrip(true);
+    try {
+      const snapped = await api.snapStudio3StripViewport(
+        job.job_id,
+        effStripRange.yStart,
+        effStripRange.yEnd
+      );
+      if (snapped.snapped_top || snapped.snapped_bottom) {
+        const el = frameScrollRef.current;
+        if (el && el.scrollHeight > 0 && stripManifest.total_height > 0) {
+          const pxTop = (snapped.y_start / stripManifest.total_height) * el.scrollHeight;
+          el.scrollTo({ top: pxTop, behavior: "smooth" });
+        }
+        setStripWindow({ yStart: snapped.y_start, yEnd: snapped.y_end });
+        setTrimTopPct(0);
+        setTrimBottomPct(0);
+        toast.success(`Snapped cleanly to gutters (${snapped.y_start}–${snapped.y_end}px)`);
+      } else {
+        toast.info("No uniform horizontal gutter nearby — adjust trim sliders if needed.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not snap strip window");
+    } finally {
+      setSnappingStrip(false);
+    }
+  }, [stripManifest, snappingStrip, job.job_id, effStripRange, toast]);
+
+  const handleToggleSelectCurrent = useCallback(async () => {
+    if (pickerViewMode === "strip") {
+      if (!stripManifest || stripManifest.total_height <= 0 || capturing) return;
+      setCapturing(true);
+      try {
+        const res = await api.captureStudio3StripViewport(
+          job.job_id,
+          effStripRange.yStart,
+          effStripRange.yEnd
+        );
+        setPanels((prev) => [...prev, res.captured_panel]);
+        if (autoRandomizeFx && res.selection.items.length > 0) {
+          const itemsNow = res.selection.items;
+          const prevIt = itemsNow.length >= 2 ? itemsNow[itemsNow.length - 2] : null;
+          const nextEff = pickNonRepeating(RANDOM_EFFECT_POOL, prevIt?.effect);
+          const nextTx = pickNonRepeating(RANDOM_TRANSITION_POOL, prevIt?.transition_in);
+          const patched = await api.patchStudio3PickerSelectionItem(job.job_id, res.captured_panel.id, {
+            effect: nextEff,
+            transition_in: nextTx,
+          });
+          setSelection(patched.selection);
+          setSlots(patched.slots || []);
+          setEstimatedDur(patched.estimated_duration_s || 0);
+        } else {
+          setSelection(res.selection);
+          setSlots(res.slots || []);
+          setEstimatedDur(res.estimated_duration_s || 0);
+        }
+        setActiveItemPanelId(res.captured_panel.id);
+        toast.success(
+          `Captured exact 9:16 slice (${effStripRange.yStart}–${effStripRange.yEnd}px)`
+        );
+        if (selection?.auto_scroll_next && frameScrollRef.current) {
+          frameScrollRef.current.scrollBy({
+            top: Math.round(frameScrollRef.current.clientHeight * 0.82),
+            behavior: "smooth",
+          });
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not capture 9:16 strip frame");
+      } finally {
+        setCapturing(false);
+      }
+      return;
+    }
+
+    if (!currentPanel || !selection) return;
+    const exists = selection.items.some((it) => it.panel_id === currentPanel.id);
+    if (exists) {
+      const next = selection.items.filter((it) => it.panel_id !== currentPanel.id);
+      await persistSelection(next);
+      if (activeItemPanelId === currentPanel.id) {
+        setActiveItemPanelId(next[0]?.panel_id || null);
+      }
+    } else {
+      const isTall = currentPanel.height > currentPanel.width * 1.95;
+      const lastIt = selection.items[selection.items.length - 1];
+      const newItem: PickerSelectionItem = {
+        panel_id: currentPanel.id,
+        order: selection.items.length,
+        fit_mode: isTall ? "pan_down" : "contain_blur",
+        effect: autoRandomizeFx ? pickNonRepeating(RANDOM_EFFECT_POOL, lastIt?.effect) : "none",
+        transition_in: autoRandomizeFx
+          ? pickNonRepeating(RANDOM_TRANSITION_POOL, lastIt?.transition_in)
+          : selection.items.length === 0
+            ? "cut"
+            : "fade",
+        min_duration_s: 1.6,
+        is_silent: false,
+        narration_text: "",
+        audio_path: null,
+        audio_duration_s: 0,
+        word_timings: [],
+      };
+      const next = [...selection.items, newItem];
+      await persistSelection(next);
+      setActiveItemPanelId(currentPanel.id);
+      if (selection.auto_scroll_next && currentIdx < visiblePanels.length - 1) {
+        scrollToPanelIndex(currentIdx + 1);
+      }
+    }
+  }, [
+    pickerViewMode,
+    stripManifest,
+    capturing,
+    job.job_id,
+    effStripRange,
+    selection,
+    autoRandomizeFx,
+    toast,
+    currentPanel,
+    persistSelection,
+    activeItemPanelId,
+    currentIdx,
+    visiblePanels.length,
+    scrollToPanelIndex,
+  ]);
+
+  const handleUndoPick = useCallback(async () => {
+    if (undoHistory.length === 0 || !selection) return;
+    const prev = undoHistory[undoHistory.length - 1];
+    setUndoHistory((h) => h.slice(0, -1));
+    setSelection({ ...selection, items: prev });
+    try {
+      const res = await api.saveStudio3PickerSelection(job.job_id, { items: prev });
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+    } catch {
+      // keep optimistic
+    }
+  }, [undoHistory, selection, job.job_id]);
+
+  // Keyboard shortcuts: Enter/Space select, ArrowUp/ArrowDown snap, Esc undo (and modal prev/next/close)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (selectedModalIdx !== null) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setSelectedModalIdx(null);
+        } else if (e.key === "ArrowLeft" && selectedModalIdx > 0) {
+          e.preventDefault();
+          setSelectedModalIdx((i) => (i !== null && i > 0 ? i - 1 : i));
+        } else if (
+          e.key === "ArrowRight" &&
+          selection &&
+          selectedModalIdx < selection.items.length - 1
+        ) {
+          e.preventDefault();
+          setSelectedModalIdx((i) =>
+            i !== null && selection && i < selection.items.length - 1 ? i + 1 : i
+          );
+        }
+        return;
+      }
+      const tag = (document.activeElement?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (browserPlaying || pickerViewMode === "selected") return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        handleToggleSelectCurrent();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (pickerViewMode === "strip" && frameScrollRef.current) {
+          frameScrollRef.current.scrollBy({ top: 140, behavior: "smooth" });
+        } else {
+          scrollToPanelIndex(currentIdx + 1);
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (pickerViewMode === "strip" && frameScrollRef.current) {
+          frameScrollRef.current.scrollBy({ top: -140, behavior: "smooth" });
+        } else {
+          scrollToPanelIndex(currentIdx - 1);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        handleUndoPick();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    browserPlaying,
+    handleToggleSelectCurrent,
+    scrollToPanelIndex,
+    currentIdx,
+    handleUndoPick,
+    pickerViewMode,
+    selectedModalIdx,
+    selection,
+  ]);
+
+  // In-browser synced reel preview player
+  const stopBrowserPreview = useCallback(() => {
+    if (browserTimerRef.current) {
+      window.clearTimeout(browserTimerRef.current);
+      browserTimerRef.current = null;
+    }
+    if (browserAudioRef.current) {
+      browserAudioRef.current.pause();
+      browserAudioRef.current = null;
+    }
+    setBrowserPlaying(false);
+    setPlayIndex(0);
+  }, []);
+
+  useEffect(() => {
+    if (!browserPlaying || !selection || selection.items.length === 0) return;
+    if (playIndex >= selection.items.length) {
+      stopBrowserPreview();
+      return;
+    }
+    const item = selection.items[playIndex];
+    const durMs = Math.max(800, Math.round((slots[playIndex]?.duration_s || item.min_duration_s || 1.8) * 1000));
+    if (item.audio_path && !item.is_silent) {
+      const a = new Audio(api.getStudio3AudioUrl(job.job_id, item.audio_path));
+      browserAudioRef.current = a;
+      a.play().catch(() => {});
+    }
+    browserTimerRef.current = window.setTimeout(() => {
+      if (browserAudioRef.current) {
+        browserAudioRef.current.pause();
+      }
+      setPlayIndex((p) => p + 1);
+    }, durMs);
+    return () => {
+      if (browserTimerRef.current) window.clearTimeout(browserTimerRef.current);
+      if (browserAudioRef.current) browserAudioRef.current.pause();
+    };
+  }, [browserPlaying, playIndex, selection, slots, job.job_id, stopBrowserPreview]);
+
+  const handleRandomizeFx = async () => {
+    if (!selection || selection.items.length === 0) return;
+    let prevEff: PickerEffectMode | null = null;
+    let prevTx: Studio3TransitionEffect | null = null;
+    const randomized = selection.items.map((it) => {
+      const eff = pickNonRepeating(RANDOM_EFFECT_POOL, prevEff);
+      const tx = pickNonRepeating(RANDOM_TRANSITION_POOL, prevTx);
+      prevEff = eff;
+      prevTx = tx;
+      return {
+        ...it,
+        effect: eff,
+        transition_in: tx,
+      };
+    });
+    await persistSelection(randomized);
+    toast.success(`Randomized unique effects & transitions across ${randomized.length} selected panels!`);
+  };
+
+  const handlePatchItem = async (
+    panelId: string,
+    patch: Partial<Pick<PickerSelectionItem, "fit_mode" | "effect" | "transition_in" | "min_duration_s" | "is_silent" | "narration_text">>
+  ) => {
+    if (!selection) return;
+    setSelection({
+      ...selection,
+      items: selection.items.map((it) => (it.panel_id === panelId ? { ...it, ...patch } : it)),
+    });
+    try {
+      const res = await api.patchStudio3PickerSelectionItem(job.job_id, panelId, patch);
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Update failed");
+    }
+  };
+
+  const handleGenerateNarration = async (targetPanelId: string | null = null) => {
+    if (!selection || selection.items.length === 0) {
+      toast.error("Select one or more panels inside the 9:16 frame first.");
+      return;
+    }
+    if (targetPanelId) setRegenPid(targetPanelId);
+    else setNarrating(true);
+    try {
+      const res = await api.generateStudio3PickerNarration(job.job_id, {
+        tone: selection.tone,
+        language: selection.language,
+        words_per_panel: selection.words_per_panel,
+        allow_spoilers: selection.allow_spoilers,
+        include_sfx_ocr: selection.include_sfx_ocr,
+        target_panel_id: targetPanelId,
+      });
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+      toast.success(targetPanelId ? "Regenerated panel narration" : `Generated narration for ${res.selection.items.length} selected panels`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Narration generation failed");
+    } finally {
+      setNarrating(false);
+      setRegenPid(null);
+    }
+  };
+
+  const handleSynthesizeTts = async () => {
+    if (!selection || selection.items.length === 0) {
+      toast.error("Select panels and generate/write narration first.");
+      return;
+    }
+    setVoicing(true);
+    const skipAlign = selection.caption_style === "none" || selection.burn_captions === false;
+    try {
+      const res = await api.synthesizeStudio3PickerTts(job.job_id, {
+        voice_id: selection.voice_id,
+        voice_engine: selection.voice_engine,
+        voice_speed: selection.voice_speed,
+        voice_pitch_semitones: selection.voice_pitch_semitones,
+        skip_word_align: skipAlign,
+      });
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+      toast.success(
+        skipAlign
+          ? `TTS audio ready (${res.estimated_duration_s.toFixed(1)}s · Whisper alignment skipped!)`
+          : `Synced TTS ready (${res.estimated_duration_s.toFixed(1)}s total)`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Voice synthesis failed");
+    } finally {
+      setVoicing(false);
+    }
+  };
+
+  const handleRenderPicker = async (previewMode: boolean) => {
+    if (!selection || selection.items.length === 0) {
+      toast.error("Select at least one panel first.");
+      return;
+    }
+    const burnCaps = selection.caption_style !== "none" && selection.burn_captions !== false;
+    setRenderingMode(previewMode ? "preview" : "final");
+    try {
+      const updated = previewMode
+        ? await api.previewStudio3PickerReel(job.job_id, {
+            burn_captions: burnCaps,
+            caption_style: selection.caption_style,
+            caption_font_name: selection.caption_font_name,
+            caption_font_size: selection.caption_font_size,
+            caption_position: selection.caption_position,
+            music_track: selection.music_track,
+            color_look: selection.color_look,
+            enable_sfx: selection.enable_sfx,
+            speed_lines: selection.speed_lines,
+            hook_text: selection.hook_text,
+          })
+        : await api.renderStudio3PickerReel(job.job_id, {
+            burn_captions: burnCaps,
+            caption_style: selection.caption_style,
+            caption_font_name: selection.caption_font_name,
+            caption_font_size: selection.caption_font_size,
+            caption_position: selection.caption_position,
+            music_track: selection.music_track,
+            color_look: selection.color_look,
+            enable_sfx: selection.enable_sfx,
+            speed_lines: selection.speed_lines,
+            hook_text: selection.hook_text,
+          });
+      onJobUpdate(updated);
+      toast.success(previewMode ? "Started 540×960 fast preview" : "Started 1080×1920 synced reel export");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not start render");
+    } finally {
+      setRenderingMode(null);
+    }
+  };
+
+  const handleTestVoice = async () => {
+    if (!selection || previewingVoice) return;
+    setPreviewingVoice(true);
+    try {
+      const sample =
+        selection.language === "hi"
+          ? "एक पल में सब कुछ बदलने वाला है, ध्यान से देखिए!"
+          : "This is the exact moment nobody saw coming.";
+      const blob = await api.previewStudio3Voice(selection.voice_id, {
+        text: sample,
+        language: selection.language,
+        speed: selection.voice_speed,
+        pitch_semitones: selection.voice_pitch_semitones,
+        tts_provider: selection.voice_engine,
+      });
+      const url = URL.createObjectURL(blob);
+      if (voicePreviewAudioRef.current) voicePreviewAudioRef.current.pause();
+      const a = new Audio(url);
+      voicePreviewAudioRef.current = a;
+      a.onended = () => URL.revokeObjectURL(url);
+      await a.play();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Voice sample failed");
+    } finally {
+      setPreviewingVoice(false);
+    }
+  };
+
+  const handleSavePanelOcr = async (panelId: string, ocrText: string, ignored?: boolean) => {
+    setSavingOcr(true);
+    try {
+      const res = await api.patchStudio3PickerPanel(job.job_id, panelId, { ocr_text: ocrText, ignored });
+      setPanels((prev) => prev.map((p) => (p.id === panelId ? res.panel : p)));
+      if (ignored !== undefined) {
+        loadStrip(true);
+      }
+      toast.success(ignored !== undefined ? (ignored ? "Panel ignored from context" : "Panel restored") : "OCR text saved");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save panel edit");
+    } finally {
+      setSavingOcr(false);
+    }
+  };
+
+  const selectedCount = selection?.items.length || 0;
+  const activeItem =
+    selection?.items.find((it) => it.panel_id === activeItemPanelId) ||
+    selection?.items[0] ||
+    null;
+  const activePanelObj = activeItem ? panels.find((p) => p.id === activeItem.panel_id) || null : null;
+  const playingItem = browserPlaying && selection?.items[playIndex] ? selection.items[playIndex] : null;
+  const playingPanel = playingItem ? panels.find((p) => p.id === playingItem.panel_id) : null;
+
+  const out = job.render_outputs;
+  const outMp4 = out?.final_mp4 || out?.preview_mp4 || null;
+  const outUrl = outMp4 ? api.getStudio3OutputUrl(job.job_id, outMp4, out?.rendered_at || "") : null;
+
+  return (
+    <div className="space-y-4">
+      {/* Top OCR Status & Quick Picker Toolbar */}
+      <Card className="p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 text-xs font-medium text-cf-text">
+            <ScanText className="w-4 h-4 text-cf-accent" />
+            <span>
+              Background OCR: <strong className="text-cf-accent">{ocrDone}/{ocrTotal}</strong> panels indexed
+            </span>
+            {ocrRunning && <Loader2 className="w-3.5 h-3.5 animate-spin text-cf-accent" />}
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setOcrRunning(true);
+              api
+                .triggerStudio3BackgroundOcr(job.job_id, true, Boolean(selection?.include_sfx_ocr))
+                .then(() => toast.success("Refreshing cached OCR across all panels"))
+                .catch((e) => toast.error(e instanceof Error ? e.message : "OCR failed"));
+            }}
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Re-run OCR
+          </Button>
+          <label className="flex items-center gap-1.5 text-xs text-cf-muted cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hideIgnored}
+              onChange={(e) => setHideIgnored(e.target.checked)}
+              className="accent-[#c1fb79]"
+            />
+            Hide Ignored / Ads
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <span
+            className={`px-3 py-1 rounded-full border font-medium tabular-nums ${
+              estimatedDur > 90
+                ? "border-cf-error/60 bg-cf-error/15 text-cf-error"
+                : estimatedDur > 60
+                  ? "border-amber-400/60 bg-amber-500/15 text-amber-200"
+                  : "border-cf-accent/45 bg-cf-moss/35 text-cf-accent"
+            }`}
+          >
+            Selected: {selectedCount} (≈ {estimatedDur.toFixed(1)}s)
+          </span>
+          {estimatedDur > 60 && (
+            <span className="text-[11px] text-amber-300 flex items-center gap-1">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {estimatedDur > 90 ? ">90s Reels limit" : ">60s Shorts limit"}
+            </span>
+          )}
+        </div>
+      </Card>
+
+      {/* Main Picker Grid: Fixed 9:16 Picker Frame (Left/Center) + Narration/Inspector (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* LEFT: Fixed 9:16 Scrollable Panel Picker */}
+        <Card className="lg:col-span-5 p-4 flex flex-col items-center space-y-3">
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex p-0.5 rounded-lg bg-cf-deep border border-cf-border">
+                <button
+                  type="button"
+                  onClick={() => setPickerViewMode("strip")}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                    pickerViewMode === "strip" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
+                  }`}
+                >
+                  Continuous Strip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerViewMode("panels")}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                    pickerViewMode === "panels" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
+                  }`}
+                >
+                  Split Panels
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerViewMode("selected")}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                    pickerViewMode === "selected" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
+                  }`}
+                >
+                  Selected ({selectedCount})
+                </button>
+              </div>
+              {pickerViewMode === "panels" && (
+                <span className="text-cf-dim">
+                  {visiblePanels.length > 0 ? `${currentIdx + 1}/${visiblePanels.length}` : "0"}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, visiblePanels.length)}
+                value={jumpInput}
+                onChange={(e) => setJumpInput(e.target.value)}
+                placeholder="#"
+                className="cf-input py-1 px-2 text-xs w-14"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const n = Number(jumpInput);
+                  if (n >= 1 && n <= visiblePanels.length) scrollToPanelIndex(n - 1);
+                }}
+              >
+                Go
+              </Button>
+              {selectedCount > 0 && (
+                <Button
+                  size="sm"
+                  variant={browserPlaying ? "secondary" : "primary"}
+                  onClick={() => (browserPlaying ? stopBrowserPreview() : (setPlayIndex(0), setBrowserPlaying(true)))}
+                >
+                  {browserPlaying ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  {browserPlaying ? "Stop" : "Play Sync"}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Live continuous viewport readout + Snap to Gutter + Trim Handles */}
+          {pickerViewMode === "strip" && stripManifest && (
+            <div className="w-full space-y-1.5">
+              <div className="w-full px-2.5 py-1.5 rounded-lg bg-cf-deep border border-cf-border flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-cf-accent font-medium tabular-nums">
+                  Crop: Y {effStripRange.yStart}–{effStripRange.yEnd}px
+                </span>
+                <span className="text-cf-muted truncate flex-1">
+                  {overlappingSlices.length > 0
+                    ? `Spans #${overlappingSlices[0].order + 1}${
+                        overlappingSlices.length > 1
+                          ? `–#${overlappingSlices[overlappingSlices.length - 1].order + 1}`
+                          : ""
+                      }${overlappingSlices.some((s) => s.ocr_text) ? ` · "${overlappingSlices.find((s) => s.ocr_text)?.ocr_text.slice(0, 28)}..."` : ""}`
+                    : "Scroll across any seam"}
+                </span>
+                <button
+                  type="button"
+                  disabled={snappingStrip}
+                  onClick={handleSnapStripToGutter}
+                  title="Snap crop edges cleanly to white/black horizontal gutters"
+                  className="px-2 py-0.5 rounded-md bg-cf-moss/50 border border-cf-accent/40 text-cf-accent hover:bg-cf-accent/20 text-[10px] font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-45"
+                >
+                  <Scissors className="w-2.5 h-2.5" />
+                  {snappingStrip ? "Snapping..." : "Snap Gutter"}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 px-1 text-[10px] text-cf-dim">
+                <label className="flex items-center gap-1.5">
+                  <span className="shrink-0">Top Cut {trimTopPct}%</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={35}
+                    value={trimTopPct}
+                    onChange={(e) => setTrimTopPct(Number(e.target.value))}
+                    className="w-full accent-[#c1fb79]"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <span className="shrink-0">Bottom Cut {trimBottomPct}%</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={35}
+                    value={trimBottomPct}
+                    onChange={(e) => setTrimBottomPct(Number(e.target.value))}
+                    className="w-full accent-[#c1fb79]"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* FIXED 9:16 CONTAINER — never resizes while scrolling */}
+          <div
+            className="relative bg-[#07090b] border-2 border-cf-border rounded-2xl overflow-hidden shadow-[0_12px_36px_-12px_rgba(0,0,0,0.85)]"
+            style={{ aspectRatio: "9 / 16", height: "min(72vh, 580px)" }}
+          >
+            {browserPlaying && playingPanel ? (
+              <div className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden">
+                <style>{`@keyframes cfPanDown { 0% { object-position: 50% 0%; } 100% { object-position: 50% 100%; } }`}</style>
+                <img
+                  key={`${playingPanel.id}_${playIndex}`}
+                  src={api.getStudio3PanelImageUrl(job.job_id, playingPanel.id, "original", 900)}
+                  alt={playingPanel.id}
+                  style={
+                    playingItem?.fit_mode === "pan_down"
+                      ? {
+                          animation: `cfPanDown ${Math.max(1.0, slots[playIndex]?.duration_s || playingItem.min_duration_s || 2.0).toFixed(2)}s linear forwards`,
+                        }
+                      : undefined
+                  }
+                  className={
+                    playingItem?.fit_mode === "cover"
+                      ? "w-full h-full object-cover"
+                      : playingItem?.fit_mode === "pan_down"
+                        ? "w-full h-full object-cover object-top"
+                        : "w-full h-auto max-h-full object-contain"
+                  }
+                />
+                {playingItem?.narration_text && (
+                  <div className="absolute inset-x-4 bottom-12 p-2.5 rounded-xl bg-black/75 border border-white/15 text-center text-xs font-bold text-white shadow-lg">
+                    {playingItem.narration_text}
+                  </div>
+                )}
+                <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/70 text-[11px] font-medium text-cf-accent">
+                  Playing {playIndex + 1}/{selection?.items.length || 0} ({(slots[playIndex]?.duration_s || 1.6).toFixed(1)}s)
+                </div>
+              </div>
+            ) : pickerViewMode === "strip" ? (
+              <div className="relative w-full h-full">
+                <div
+                  ref={frameScrollRef}
+                  onScroll={syncStripScrollWindow}
+                  className="w-full h-full overflow-y-auto [&::-webkit-scrollbar]:hidden p-0 m-0"
+                  style={{ scrollbarWidth: "none" }}
+                >
+                  {loadingStrip && !stripManifest ? (
+                    <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-cf-muted">
+                      <Loader2 className="w-5 h-5 animate-spin text-cf-accent" />
+                      <span>Stitching lossless continuous strip...</span>
+                    </div>
+                  ) : !stripManifest || stripManifest.tiles.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-xs text-cf-dim text-center px-6">
+                      Fetch or upload a chapter first to scroll the seamless continuous strip.
+                    </div>
+                  ) : (
+                    stripManifest.tiles.map((tile) => (
+                      <img
+                        key={tile.filename}
+                        src={api.getStudio3StripTileUrl(job.job_id, tile.filename, stripManifest.built_at)}
+                        alt={tile.filename}
+                        onLoad={syncStripScrollWindow}
+                        loading="eager"
+                        decoding="async"
+                        className="w-full h-auto block m-0 p-0 border-0 select-none"
+                      />
+                    ))
+                  )}
+                </div>
+                {trimTopPct > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-x-0 top-0 bg-black/65 border-b-2 border-dashed border-cf-accent/80"
+                    style={{ height: `${trimTopPct}%` }}
+                  />
+                )}
+                {trimBottomPct > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/65 border-t-2 border-dashed border-cf-accent/80"
+                    style={{ height: `${trimBottomPct}%` }}
+                  />
+                )}
+              </div>
+            ) : pickerViewMode === "selected" ? (
+              <div className="w-full h-full overflow-y-auto [&::-webkit-scrollbar]:hidden space-y-2.5 p-2.5" style={{ scrollbarWidth: "none" }}>
+                {!selection || selection.items.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-cf-dim text-center px-6">
+                    <Eye className="w-6 h-6 text-cf-dim" />
+                    <p>No panels selected yet. Switch to Continuous Strip or Split Panels to select scenes.</p>
+                  </div>
+                ) : (
+                  selection.items.map((it, idx) => {
+                    const isCurSel = activeItem?.panel_id === it.panel_id;
+                    const slotDur = slots[idx]?.duration_s || it.min_duration_s;
+                    return (
+                      <div
+                        key={`selview_${it.panel_id}_${idx}`}
+                        onClick={() => setActiveItemPanelId(it.panel_id)}
+                        className={`rounded-xl border overflow-hidden cursor-pointer transition ${
+                          isCurSel ? "border-cf-accent ring-1 ring-cf-accent/60 bg-cf-moss/20" : "border-cf-border bg-cf-deep/80"
+                        }`}
+                      >
+                        <div className="relative">
+                          <img
+                            src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 720)}
+                            alt={it.panel_id}
+                            loading="lazy"
+                            className="w-full h-auto block"
+                          />
+                          <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded-full bg-[#c1fb79] text-[#08130c] text-[11px] font-bold">
+                              #{idx + 1} · {slotDur.toFixed(1)}s
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-black/75 text-white text-[10px]">
+                              {it.fit_mode}
+                            </span>
+                          </div>
+                          <div className="absolute top-2 right-2 flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="View full size"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedModalIdx(idx);
+                              }}
+                              className="p-1 rounded-full bg-black/75 text-white hover:text-cf-accent"
+                            >
+                              <Maximize2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Remove from selection"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                persistSelection(selection.items.filter((_, k) => k !== idx));
+                              }}
+                              className="p-1 rounded-full bg-black/75 text-white hover:text-cf-error"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        {it.narration_text && (
+                          <div className="px-2.5 py-1.5 text-[11px] text-cf-text bg-black/50 border-t border-cf-border/60 line-clamp-2">
+                            {it.narration_text}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <div
+                ref={frameScrollRef}
+                className="w-full h-full overflow-y-auto [&::-webkit-scrollbar]:hidden space-y-2 p-2"
+                style={{ scrollSnapType: "y proximity", scrollbarWidth: "none" }}
+              >
+                {visiblePanels.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-cf-dim text-center px-6">
+                    Fetch or upload a chapter first to pick panels inside this 9:16 frame.
+                  </div>
+                ) : (
+                  visiblePanels.map((p, idx) => {
+                    const isCur = idx === currentIdx;
+                    const isSel = selectedIdsSet.has(p.id);
+                    return (
+                      <div
+                        key={p.id}
+                        data-pid={p.id}
+                        ref={(el) => {
+                          panelElRefs.current[p.id] = el;
+                        }}
+                        onClick={() => setCurrentIdx(idx)}
+                        style={{ scrollSnapAlign: "center" }}
+                        className={`relative rounded-xl overflow-hidden transition-all cursor-pointer ${
+                          isCur
+                            ? "ring-2 ring-cf-accent shadow-[0_0_20px_-4px_rgba(193,251,121,0.55)]"
+                            : "ring-1 ring-white/10 opacity-90 hover:opacity-100"
+                        }`}
+                      >
+                        <img
+                          src={api.getStudio3PanelImageUrl(job.job_id, p.id, "original", 720, p.sha256?.slice(0, 6) || "")}
+                          alt={`Panel ${idx + 1}`}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-auto block select-none"
+                        />
+                        <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-full bg-black/75 text-[11px] font-medium text-white">
+                            #{idx + 1}
+                          </span>
+                          {isSel && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#c1fb79] text-[#08130c] text-[11px] font-bold flex items-center gap-1">
+                              <Check className="w-3 h-3" /> Selected
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          title="Ignore ad/credit panel"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSavePanelOcr(p.id, p.ocr_text || "", !p.ignored);
+                          }}
+                          className="absolute top-2 right-2 p-1 rounded-full bg-black/70 text-cf-muted hover:text-cf-error"
+                        >
+                          <EyeOff className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Fixed Select Button + Shortcuts Bar under Frame */}
+          <div className="w-full space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={pickerViewMode === "panels" && currentIdx <= 0}
+                onClick={() =>
+                  pickerViewMode === "strip" && frameScrollRef.current
+                    ? frameScrollRef.current.scrollBy({ top: -180, behavior: "smooth" })
+                    : scrollToPanelIndex(currentIdx - 1)
+                }
+                title="Scroll Up (↑)"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </Button>
+              <button
+                type="button"
+                disabled={
+                  pickerViewMode === "strip"
+                    ? !stripManifest || capturing
+                    : pickerViewMode === "selected"
+                      ? selectedCount === 0
+                      : !currentPanel
+                }
+                onClick={() =>
+                  pickerViewMode === "selected"
+                    ? setSelectedModalIdx(0)
+                    : handleToggleSelectCurrent()
+                }
+                className={`flex-1 py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition disabled:opacity-45 ${
+                  pickerViewMode === "panels" && currentPanel && selectedIdsSet.has(currentPanel.id)
+                    ? "bg-cf-moss border border-cf-accent text-cf-accent hover:bg-cf-error/20 hover:border-cf-error hover:text-cf-error"
+                    : "bg-gradient-to-r from-[#c1fb79] to-[#72f5a8] text-[#08130c] shadow-[0_0_20px_-6px_rgba(193,251,121,0.75)] hover:brightness-105"
+                }`}
+              >
+                {capturing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : pickerViewMode === "selected" ? (
+                  <Maximize2 className="w-4 h-4" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                <span>
+                  {pickerViewMode === "strip"
+                    ? capturing
+                      ? "Capturing Lossless View..."
+                      : "Capture This 9:16 View (Enter)"
+                    : pickerViewMode === "selected"
+                      ? `Open Selected Gallery Viewer (${selectedCount})`
+                      : currentPanel && selectedIdsSet.has(currentPanel.id)
+                        ? "Selected ✓ (Click or Enter to Remove)"
+                        : "Select This Panel (Enter / Space)"}
+                </span>
+              </button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={pickerViewMode === "panels" && currentIdx >= visiblePanels.length - 1}
+                onClick={() =>
+                  pickerViewMode === "strip" && frameScrollRef.current
+                    ? frameScrollRef.current.scrollBy({ top: 180, behavior: "smooth" })
+                    : scrollToPanelIndex(currentIdx + 1)
+                }
+                title="Scroll Down (↓)"
+              >
+                <ArrowDown className="w-4 h-4" />
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={undoHistory.length === 0}
+                onClick={handleUndoPick}
+                title="Undo last pick (Esc)"
+              >
+                <Undo2 className="w-4 h-4" />
+              </Button>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-cf-dim px-1">
+              <label className="flex items-center gap-1.5 cursor-pointer text-cf-muted">
+                <input
+                  type="checkbox"
+                  checked={selection?.auto_scroll_next ?? true}
+                  onChange={(e) =>
+                    selection && persistSelection(selection.items, { auto_scroll_next: e.target.checked })
+                  }
+                  className="accent-[#c1fb79]"
+                />
+                Auto-scroll to next panel after pick
+              </label>
+              <span>Keys: ↑/↓ browse · Enter select · Esc undo</span>
+            </div>
+          </div>
+        </Card>
+
+        {/* RIGHT: Narration Settings, Selected Panel Inspector, TTS & Render */}
+        <Card className="lg:col-span-7 p-4 space-y-4">
+          {/* 1. Narration & Voice Settings */}
+          {selection && (
+            <div className="p-3.5 rounded-xl bg-cf-deep/90 border border-cf-border space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-cf-text flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-cf-accent" />
+                  Synced Narration &amp; Voice Pipeline
+                </h3>
+                <span className="text-xs text-cf-dim">
+                  Reads ALL {panels.filter((p) => !p.ignored).length} panels → writes ONLY for {selectedCount} selected
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div>
+                  <label className="text-[11px] text-cf-dim">Tone</label>
+                  <select
+                    value={selection.tone}
+                    onChange={(e) =>
+                      persistSelection(selection.items, { tone: e.target.value as Studio3PresetId })
+                    }
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    <option value="recap_narrator">Recap Narrator</option>
+                    <option value="hype">Dramatic / Hype</option>
+                    <option value="pov">POV Immersion</option>
+                    <option value="villain">Villain</option>
+                    <option value="emotional">Emotional</option>
+                    <option value="comedy">Funny / Comedy</option>
+                    <option value="mystery">Mystery</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">Language</label>
+                  <select
+                    value={selection.language}
+                    onChange={(e) =>
+                      persistSelection(selection.items, { language: e.target.value as Studio3Language })
+                    }
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    <option value="en">English</option>
+                    <option value="hi">Hindi (हिन्दी)</option>
+                    <option value="hinglish">Hinglish</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">Words / Panel</label>
+                  <input
+                    type="number"
+                    min={6}
+                    max={36}
+                    value={selection.words_per_panel}
+                    onChange={(e) =>
+                      persistSelection(selection.items, {
+                        words_per_panel: Math.max(6, Math.min(36, Number(e.target.value) || 16)),
+                      })
+                    }
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">Voice</label>
+                  <select
+                    value={selection.voice_id}
+                    onChange={(e) => persistSelection(selection.items, { voice_id: e.target.value })}
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    {voices.length === 0 ? (
+                      <option value={selection.voice_id}>{selection.voice_id}</option>
+                    ) : (
+                      voices.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} ({v.gender})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1">
+                <div>
+                  <label className="text-[11px] text-cf-dim">AI Voice Model</label>
+                  <select
+                    value={selection.voice_engine || "auto"}
+                    onChange={(e) => persistSelection(selection.items, { voice_engine: e.target.value })}
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    {engines.length === 0 ? (
+                      <option value={selection.voice_engine || "auto"}>{selection.voice_engine || "auto"}</option>
+                    ) : (
+                      engines.map((eng) => (
+                        <option key={eng.id} value={eng.id}>
+                          {eng.name} ({eng.state})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-cf-dim">
+                    <span>Voice Speed</span>
+                    <span className="font-mono text-cf-accent">{(selection.voice_speed || 1.04).toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.45}
+                    step={0.05}
+                    value={selection.voice_speed || 1.04}
+                    onChange={(e) =>
+                      setSelection({ ...selection, voice_speed: Number(e.target.value) })
+                    }
+                    onPointerUp={(e) =>
+                      persistSelection(selection.items, {
+                        voice_speed: Number((e.target as HTMLInputElement).value),
+                      })
+                    }
+                    className="w-full accent-[#c1fb79] mt-2"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={previewingVoice}
+                    onClick={handleTestVoice}
+                    className="w-full"
+                  >
+                    {previewingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5 text-cf-accent" />}
+                    Test Voice Sample
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 text-xs text-cf-muted">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selection.allow_spoilers}
+                    onChange={(e) =>
+                      persistSelection(selection.items, { allow_spoilers: e.target.checked })
+                    }
+                    className="accent-[#c1fb79]"
+                  />
+                  Allow Spoilers Beyond Selected Panels
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selection.include_sfx_ocr}
+                    onChange={(e) =>
+                      persistSelection(selection.items, { include_sfx_ocr: e.target.checked })
+                    }
+                    className="accent-[#c1fb79]"
+                  />
+                  Include SFX in OCR
+                </label>
+              </div>
+
+              <div className="cf-step-footer grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Button
+                  size="sm"
+                  disabled={narrating || selectedCount === 0}
+                  onClick={() => handleGenerateNarration(null)}
+                >
+                  {narrating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+                  {narrating ? "Writing Synced Narration..." : `Generate Narration (${selectedCount} panels)`}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={voicing || selectedCount === 0}
+                  onClick={handleSynthesizeTts}
+                >
+                  {voicing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
+                  {voicing ? "Synthesizing Voice..." : "Generate Voice & Sync Durations"}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* 2. Per-Panel Inspector (click any thumbnail or step Back/Next inside Inspector) */}
+          {activeItem && activePanelObj && selection ? (() => {
+            const selItems = selection.items;
+            const activeSelIdx = Math.max(
+              0,
+              selItems.findIndex((it) => it.panel_id === activeItem.panel_id)
+            );
+            const hasPrevSel = activeSelIdx > 0;
+            const hasNextSel = activeSelIdx < selItems.length - 1;
+            const stepInspectorPanel = (delta: number) => {
+              const target = selItems[activeSelIdx + delta];
+              if (target) setActiveItemPanelId(target.panel_id);
+            };
+            return (
+            <div className="p-3.5 rounded-xl bg-cf-deep/90 border border-cf-border space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <img
+                    src={api.getStudio3PanelImageUrl(job.job_id, activeItem.panel_id, "original", 120, activePanelObj.sha256?.slice(0, 6) || "")}
+                    alt={activeItem.panel_id}
+                    className="w-8 h-11 object-cover rounded border border-cf-border shrink-0 bg-black"
+                  />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-cf-text truncate">
+                      Selected Panel Inspector · #{activeSelIdx + 1}/{selItems.length} ({activeItem.panel_id})
+                    </div>
+                    <div className="text-[11px] text-cf-accent tabular-nums">
+                      {activeItem.audio_duration_s > 0
+                        ? `Voice: ${activeItem.audio_duration_s.toFixed(2)}s → Slot: ${(Math.max(activeItem.min_duration_s, activeItem.audio_duration_s + 0.25)).toFixed(2)}s`
+                        : `Min Slot: ${activeItem.min_duration_s.toFixed(1)}s`}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!hasPrevSel}
+                    onClick={() => stepInspectorPanel(-1)}
+                    title="Previous Selected Panel"
+                    className="h-7 px-2"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Prev
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!hasNextSel}
+                    onClick={() => stepInspectorPanel(1)}
+                    title="Next Selected Panel"
+                    className="h-7 px-2"
+                  >
+                    Next
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] font-medium text-cf-text bg-cf-surface/80 border border-cf-border rounded-lg px-2.5 py-1.5 hover:border-cf-accent/60">
+                  <input
+                    type="checkbox"
+                    checked={autoRandomizeFx}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setAutoRandomizeFx(on);
+                      if (on) {
+                        handleRandomizeFx();
+                      }
+                    }}
+                    className="accent-[#c1fb79]"
+                  />
+                  <span>Randomize Effects &amp; Transitions (No Consecutive Repeats)</span>
+                </label>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={selItems.length === 0}
+                  onClick={handleRandomizeFx}
+                  title="Re-roll non-repeating effects and transitions for all selected panels"
+                  className="h-7 px-2.5 text-[11px]"
+                >
+                  <Shuffle className="w-3 h-3 text-cf-accent" />
+                  Shuffle All ({selItems.length})
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div>
+                  <label className="text-[11px] text-cf-dim">Fit Mode</label>
+                  <select
+                    value={activeItem.fit_mode}
+                    onChange={(e) =>
+                      handlePatchItem(activeItem.panel_id, { fit_mode: e.target.value as PickerFitMode })
+                    }
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    {FIT_MODES.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">Effect</label>
+                  <select
+                    value={activeItem.effect}
+                    onChange={(e) =>
+                      handlePatchItem(activeItem.panel_id, { effect: e.target.value as PickerEffectMode })
+                    }
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    {PICKER_EFFECTS.map((ef) => (
+                      <option key={ef.id} value={ef.id}>
+                        {ef.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">Transition In</label>
+                  <select
+                    value={activeItem.transition_in}
+                    onChange={(e) =>
+                      handlePatchItem(activeItem.panel_id, {
+                        transition_in: e.target.value as Studio3TransitionEffect,
+                      })
+                    }
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    {PICKER_TRANSITIONS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">Min Duration (s)</label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={15}
+                    step={0.1}
+                    value={activeItem.min_duration_s}
+                    onChange={(e) =>
+                      handlePatchItem(activeItem.panel_id, {
+                        min_duration_s: Math.max(0.5, Number(e.target.value) || 1.6),
+                      })
+                    }
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] text-cf-dim">
+                    Panel OCR Text (Editable — narration uses edited text)
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={savingOcr}
+                    onClick={() => handleSavePanelOcr(activePanelObj.id, activePanelObj.ocr_text || "")}
+                  >
+                    Save OCR
+                  </Button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={activePanelObj.ocr_text || ""}
+                  onChange={(e) =>
+                    setPanels((prev) =>
+                      prev.map((p) => (p.id === activePanelObj.id ? { ...p, ocr_text: e.target.value } : p))
+                    )
+                  }
+                  placeholder="OCR text extracted from this panel..."
+                  className="cf-input text-xs py-1.5"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-2 text-[11px] text-cf-dim">
+                    <span>Panel Narration (Synced strictly to this panel)</span>
+                    <label className="inline-flex items-center gap-1 text-cf-muted cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={activeItem.is_silent}
+                        onChange={(e) =>
+                          handlePatchItem(activeItem.panel_id, { is_silent: e.target.checked })
+                        }
+                        className="accent-[#c1fb79]"
+                      />
+                      Silent panel
+                    </label>
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={regenPid === activeItem.panel_id || activeItem.is_silent}
+                    onClick={() => handleGenerateNarration(activeItem.panel_id)}
+                  >
+                    {regenPid === activeItem.panel_id ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    Regenerate this one
+                  </Button>
+                </div>
+                <textarea
+                  rows={2}
+                  disabled={activeItem.is_silent}
+                  value={activeItem.narration_text}
+                  onChange={(e) =>
+                    setSelection((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            items: prev.items.map((it) =>
+                              it.panel_id === activeItem.panel_id
+                                ? { ...it, narration_text: e.target.value }
+                                : it
+                            ),
+                          }
+                        : prev
+                    )
+                  }
+                  onBlur={(e) => handlePatchItem(activeItem.panel_id, { narration_text: e.target.value })}
+                  placeholder={activeItem.is_silent ? "Silent visual beat" : "Generated narration line..."}
+                  className="cf-input text-xs py-1.5"
+                />
+              </div>
+            </div>
+            );
+          })() : (
+            <div className="p-6 rounded-xl border border-dashed border-cf-border text-center text-xs text-cf-muted">
+              Scroll inside the 9:16 frame on the left and press <strong>Enter</strong> or <strong>Select This Panel</strong> to build your reel timeline.
+            </div>
+          )}
+
+          {/* 3. Studio 1 Full Captions (Styles, Fonts, Sizes & Live Preview), Music, Hook & Render Actions */}
+          {selection && (
+            <div className="p-3.5 rounded-xl bg-cf-deep/90 border border-cf-border space-y-3.5 text-xs">
+              <div className="p-3 rounded-xl bg-cf-surface/45 border border-cf-border/80 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[11px] text-cf-dim">Caption Style (Studio 1 Presets)</label>
+                    <select
+                      value={selection.burn_captions === false ? "none" : selection.caption_style}
+                      onChange={(e) => {
+                        const nextStyle = e.target.value as Studio3CaptionStyleMode;
+                        const styleMeta = getCaptionStyleMeta(nextStyle);
+                        const defaultFont =
+                          nextStyle === "beast_slam"
+                            ? "Impact"
+                            : nextStyle === "serif_editorial"
+                              ? "Georgia"
+                              : nextStyle === "retro_arcade"
+                                ? "Consolas"
+                                : nextStyle === "glass_box"
+                                  ? "Segoe UI"
+                                  : nextStyle === "neon_cyber"
+                                    ? "Trebuchet MS"
+                                    : nextStyle === "creator_mint" || nextStyle === "neon_lime"
+                                      ? "Segoe UI Black"
+                                      : "Arial Black";
+                        persistSelection(selection.items, {
+                          caption_style: nextStyle,
+                          burn_captions: nextStyle !== "none",
+                          ...(nextStyle !== "none"
+                            ? {
+                                caption_font_name: defaultFont,
+                                caption_font_size: styleMeta?.defaultFontSize ?? selection.caption_font_size ?? null,
+                              }
+                            : {}),
+                        });
+                      }}
+                      className="cf-input py-1.5 text-xs mt-0.5"
+                    >
+                      {(["Trending Pop", "Box & Neon", "Classic", "Minimal"] as const).map((grp) => (
+                        <optgroup key={grp} label={grp}>
+                          {CAPTION_STYLE_OPTIONS.filter((s) => s.group === grp).map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                      <optgroup label="Studio 3 Extras">
+                        <option value="karaoke">Karaoke Highlight</option>
+                        <option value="word_pop">Word-by-Word Pop</option>
+                        <option value="chunk_2_4">2-4 Word Chunks</option>
+                        <option value="impact_shake">Shake on Impact</option>
+                        <option value="typewriter">Typewriter Reveal</option>
+                      </optgroup>
+                      <option value="none">No Captions (Fast · Skip Word-Align STT)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-cf-dim">Font Family</label>
+                    <select
+                      disabled={selection.burn_captions === false || selection.caption_style === "none"}
+                      value={selection.caption_font_name || "Arial Black"}
+                      onChange={(e) =>
+                        persistSelection(selection.items, {
+                          caption_font_name: e.target.value,
+                        })
+                      }
+                      className="cf-input py-1.5 text-xs mt-0.5 disabled:opacity-45"
+                    >
+                      {PICKER_CAPTION_FONTS.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-cf-dim">Safe Zone Position</label>
+                    <select
+                      disabled={selection.burn_captions === false || selection.caption_style === "none"}
+                      value={selection.caption_position || "bottom_safe"}
+                      onChange={(e) =>
+                        persistSelection(selection.items, {
+                          caption_position: e.target.value as "bottom_safe" | "middle" | "top_safe",
+                        })
+                      }
+                      className="cf-input py-1.5 text-xs mt-0.5 disabled:opacity-45"
+                    >
+                      <option value="bottom_safe">Bottom Safe (Shorts UI)</option>
+                      <option value="middle">Center Screen</option>
+                      <option value="top_safe">Top Safe Margin</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(() => {
+                  const capsOff = selection.burn_captions === false || selection.caption_style === "none";
+                  if (capsOff) {
+                    return (
+                      <div className="p-2.5 rounded-lg bg-cf-deep border border-cf-border text-[11px] text-cf-accent font-mono">
+                        Captions OFF — Whisper word-alignment STT and subtitle burning are skipped for fastest rendering.
+                      </div>
+                    );
+                  }
+                  const meta = getCaptionStyleMeta(selection.caption_style) || {
+                    id: selection.caption_style,
+                    label: "Karaoke Highlight",
+                    group: "Classic" as const,
+                    sample: "WATCH WHAT HAPPENS NEXT",
+                    defaultFontSize: 56,
+                    primaryHex: "#FFFFFF",
+                    accentHex: "#C1FB79",
+                    uppercase: selection.caption_style === "impact_shake",
+                  };
+                  const effFont = selection.caption_font_name || "Arial Black";
+                  const effSize = selection.caption_font_size ?? meta.defaultFontSize;
+                  const previewPx = Math.max(11, Math.min(28, Math.round(effSize * 0.32)));
+                  const words = meta.sample.split(" ");
+                  const hiIdx = Math.min(1, Math.max(0, words.length - 1));
+                  const quickSizes: { label: string; value: number | null }[] = [
+                    { label: "Auto", value: null },
+                    { label: "S 38", value: 38 },
+                    { label: "M 48", value: 48 },
+                    { label: "L 58", value: 58 },
+                    { label: "XL 70", value: 70 },
+                  ];
+                  return (
+                    <div className="p-2.5 rounded-lg bg-cf-deep/90 border border-cf-border space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-cf-dim">
+                        <span>Live Caption Preview · {effFont}</span>
+                        <span className="text-cf-accent tabular-nums">
+                          {selection.caption_font_size ? `Custom · ${effSize}px` : `Auto · ${effSize}px`}
+                        </span>
+                      </div>
+
+                      <div className="min-h-[56px] px-3 py-2.5 rounded-md bg-gradient-to-b from-neutral-900 to-black border border-cf-border/60 flex items-center justify-center overflow-hidden">
+                        <div
+                          className={`px-2.5 py-1 rounded text-center font-extrabold tracking-tight leading-tight transition-all duration-150 ${
+                            meta.italic ? "italic" : ""
+                          } ${meta.mono ? "font-mono" : ""} ${
+                            meta.serif ? "font-serif font-semibold" : ""
+                          }`}
+                          style={{
+                            fontFamily: effFont,
+                            fontSize: `${previewPx}px`,
+                            backgroundColor: meta.boxBg || "transparent",
+                            color: meta.primaryHex,
+                            textShadow: meta.glowHex
+                              ? `0 0 8px ${meta.glowHex}, 0 1px 2px #000`
+                              : "0 1px 2px rgba(0,0,0,0.95)",
+                          }}
+                        >
+                          {words.map((w, i) => (
+                            <span
+                              key={i}
+                              className="inline-block mx-0.5"
+                              style={{ color: i === hiIdx ? meta.accentHex : meta.primaryHex }}
+                            >
+                              {meta.uppercase ? w.toUpperCase() : w}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {quickSizes.map((sz) => {
+                          const isSelected = (selection.caption_font_size ?? null) === sz.value;
+                          return (
+                            <button
+                              key={sz.label}
+                              type="button"
+                              onClick={() =>
+                                persistSelection(selection.items, {
+                                  caption_font_size: sz.value,
+                                })
+                              }
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono border transition cursor-pointer ${
+                                isSelected
+                                  ? "bg-cf-accent text-[#08130c] border-cf-accent font-bold"
+                                  : "bg-cf-surface border-cf-border text-cf-muted hover:text-cf-text"
+                              }`}
+                            >
+                              {sz.label}
+                            </button>
+                          );
+                        })}
+                        <div className="flex-1 min-w-[120px] flex items-center gap-2 pl-1">
+                          <input
+                            type="range"
+                            min={28}
+                            max={96}
+                            step={2}
+                            value={effSize}
+                            onChange={(e) => {
+                              const nextSz = Number(e.target.value);
+                              setSelection({ ...selection, caption_font_size: nextSz });
+                            }}
+                            onMouseUp={(e) =>
+                              persistSelection(selection.items, {
+                                caption_font_size: Number((e.target as HTMLInputElement).value),
+                              })
+                            }
+                            onTouchEnd={(e) =>
+                              persistSelection(selection.items, {
+                                caption_font_size: Number((e.target as HTMLInputElement).value),
+                              })
+                            }
+                            className="w-full accent-[#c1fb79]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] text-cf-dim">Background Music</label>
+                  <select
+                    value={selection.music_track}
+                    onChange={(e) => persistSelection(selection.items, { music_track: e.target.value })}
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    <option value="hype_beat">Hype Beat (Ducked)</option>
+                    <option value="cinematic_pad">Cinematic Tension</option>
+                    <option value="lofi_chill">Lofi Chill</option>
+                    <option value="none">No Music</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-cf-dim">Intro Hook Text (Optional)</label>
+                  <input
+                    type="text"
+                    value={selection.hook_text}
+                    onChange={(e) =>
+                      setSelection({ ...selection, hook_text: e.target.value })
+                    }
+                    onBlur={(e) => persistSelection(selection.items, { hook_text: e.target.value })}
+                    placeholder="e.g. Watch what happens..."
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center pt-1">
+                <div>
+                  <label className="text-[11px] text-cf-dim">Color Look</label>
+                  <select
+                    value={selection.color_look || "none"}
+                    onChange={(e) => persistSelection(selection.items, { color_look: e.target.value })}
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  >
+                    <option value="none">Original Colors</option>
+                    <option value="cinematic">Cinematic Punch</option>
+                    <option value="high_contrast">Manga High Contrast</option>
+                    <option value="noir_bw">Noir Ink B&amp;W</option>
+                    <option value="cool_cyber">Cool Cyber Manhwa</option>
+                    <option value="cyberpunk">Cyberpunk Neon</option>
+                    <option value="teal_orange">Teal &amp; Orange</option>
+                    <option value="vibrant">Vibrant Action</option>
+                    <option value="neon_punch">Neon Solo Punch</option>
+                    <option value="moody_dark">Moody Dark Thriller</option>
+                    <option value="horror">Dark Horror Desaturated</option>
+                    <option value="bleach_bypass">Bleach Bypass</option>
+                    <option value="fade_matte">Faded Film Matte</option>
+                    <option value="warm_gold">Golden Hour Warmth</option>
+                    <option value="cold_blue">Cold Moonlight Blue</option>
+                    <option value="sepia">Vintage Sepia</option>
+                    <option value="pastel">Soft Pastel Romance</option>
+                    <option value="vhs">Retro 90s VHS</option>
+                    <option value="polaroid">Polaroid Instant</option>
+                    <option value="sketch">Ink Sketch Edges</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-1.5 cursor-pointer text-cf-muted pt-3">
+                  <input
+                    type="checkbox"
+                    checked={selection.enable_sfx ?? true}
+                    onChange={(e) => persistSelection(selection.items, { enable_sfx: e.target.checked })}
+                    className="accent-[#c1fb79]"
+                  />
+                  Auto SFX Pops (Boom / Whoosh)
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer text-cf-muted pt-3">
+                  <input
+                    type="checkbox"
+                    checked={selection.speed_lines ?? false}
+                    onChange={(e) => persistSelection(selection.items, { speed_lines: e.target.checked })}
+                    className="accent-[#c1fb79]"
+                  />
+                  Anime Speed Lines Overlay
+                </label>
+              </div>
+
+              {job.status === "rendering" && (
+                <div className="p-2 rounded-lg bg-black/50 border border-cf-accent/30 space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between text-cf-accent">
+                    <span>{job.stage_message || "Rendering synced MP4..."}</span>
+                    <span className="tabular-nums">{Math.round((job.progress || 0) * 100)}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-[#c1fb79] to-[#72f5a8] transition-all duration-300"
+                      style={{ width: `${Math.max(4, Math.min(100, Math.round((job.progress || 0) * 100)))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={renderingMode !== null || selectedCount === 0}
+                  onClick={() => handleRenderPicker(true)}
+                >
+                  {renderingMode === "preview" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5" />
+                  )}
+                  Render 540×960 Fast Preview
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={renderingMode !== null || selectedCount === 0}
+                  onClick={() => handleRenderPicker(false)}
+                >
+                  {renderingMode === "final" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Film className="w-3.5 h-3.5" />
+                  )}
+                  Render Final 1080×1920 MP4
+                </Button>
+              </div>
+
+              {outUrl && (
+                <div className="pt-2 border-t border-cf-border space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-cf-accent font-medium flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" />
+                      {out?.final_mp4 ? "Final 1080×1920 MP4 Ready" : "Preview Ready"}
+                    </span>
+                    <span className="text-cf-dim tabular-nums">
+                      {out?.width}×{out?.height} · {out?.duration}s · {out?.encoder}
+                    </span>
+                  </div>
+                  <video
+                    controls
+                    playsInline
+                    src={outUrl}
+                    className="w-full max-h-[260px] rounded-xl bg-black border border-cf-border"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <a
+                      href={outUrl}
+                      download={`${job.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}_reel.mp4`}
+                      className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-cf-deep border border-cf-border text-xs font-medium text-cf-text hover:border-cf-accent/50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download MP4
+                    </a>
+                    <Button size="sm" onClick={() => onOpenSendToPhone(outUrl)}>
+                      <Smartphone className="w-3.5 h-3.5" />
+                      Send to Phone
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {/* Bottom Selected Timeline Strip (Drag-to-reorder, View Large, Remove, Duration sync) */}
+      <Card className="p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-cf-text">
+            Selected Timeline Strip ({selectedCount} cuts · {estimatedDur.toFixed(1)}s synced)
+          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-cf-dim hidden sm:inline">Drag thumbnails to reorder</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={selectedCount === 0}
+              onClick={() => setSelectedModalIdx(0)}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              View Selected ({selectedCount})
+            </Button>
+          </div>
+        </div>
+        {!selection || selection.items.length === 0 ? (
+          <div className="py-5 text-center text-xs text-cf-dim border border-dashed border-cf-border rounded-xl">
+            No panels picked yet. Scroll the 9:16 frame above and press Enter or &ldquo;Select This Panel&rdquo;.
+          </div>
+        ) : (
+          <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+            {selection.items.map((it, idx) => {
+              const isSel = activeItem?.panel_id === it.panel_id;
+              const slotDur = slots[idx]?.duration_s || it.min_duration_s;
+              return (
+                <div
+                  key={`${it.panel_id}_${idx}`}
+                  draggable
+                  onDragStart={() => setDragItemIdx(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (dragItemIdx === null || dragItemIdx === idx) return;
+                    const arr = [...selection.items];
+                    const [moved] = arr.splice(dragItemIdx, 1);
+                    arr.splice(idx, 0, moved);
+                    setDragItemIdx(null);
+                    persistSelection(arr);
+                  }}
+                  onClick={() => setActiveItemPanelId(it.panel_id)}
+                  className={`relative w-24 shrink-0 rounded-xl border p-1.5 cursor-pointer transition ${
+                    isSel
+                      ? "border-cf-accent bg-cf-moss/40"
+                      : "border-cf-border bg-cf-deep hover:border-cf-accent/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[10px] text-cf-dim mb-1">
+                    <span className="inline-flex items-center gap-0.5 font-medium text-cf-text">
+                      <GripVertical className="w-3 h-3" />#{idx + 1}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedModalIdx(idx);
+                        }}
+                        className="text-cf-dim hover:text-cf-accent"
+                        title="View selected panel full size"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const next = selection.items.filter((_, k) => k !== idx);
+                          persistSelection(next);
+                        }}
+                        className="text-cf-dim hover:text-cf-error"
+                        title="Remove from selection"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <img
+                    src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 180)}
+                    alt={it.panel_id}
+                    className="w-full h-24 object-cover rounded-lg bg-black border border-cf-border"
+                  />
+                  <div className="mt-1 flex items-center justify-between text-[10px] text-cf-muted tabular-nums">
+                    <span className="truncate">{it.panel_id}</span>
+                    <span>{slotDur.toFixed(1)}s</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      {/* Full-Size Selected Panels Lightbox Viewer */}
+      {selectedModalIdx !== null && selection && selection.items[selectedModalIdx] && (() => {
+        const curItem = selection.items[selectedModalIdx];
+        const curPan = panels.find((p) => p.id === curItem.panel_id) || null;
+        const curSlot = slots[selectedModalIdx]?.duration_s || curItem.min_duration_s;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col p-4 sm:p-6"
+            onClick={() => setSelectedModalIdx(null)}
+          >
+            <div
+              className="max-w-5xl w-full mx-auto flex-1 min-h-0 flex flex-col gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 text-xs text-white">
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-full bg-[#c1fb79] text-[#08130c] font-bold">
+                    Selected #{selectedModalIdx + 1} / {selection.items.length}
+                  </span>
+                  <span className="font-medium text-cf-text">{curItem.panel_id}</span>
+                  {curPan && (
+                    <span className="text-cf-dim">
+                      {curPan.width}×{curPan.height} · {curItem.fit_mode} · {curItem.effect} · {curSlot.toFixed(1)}s
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setActiveItemPanelId(curItem.panel_id);
+                      setSelectedModalIdx(null);
+                    }}
+                  >
+                    Edit in Inspector
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const next = selection.items.filter((_, k) => k !== selectedModalIdx);
+                      persistSelection(next);
+                      if (next.length === 0) setSelectedModalIdx(null);
+                      else if (selectedModalIdx >= next.length) setSelectedModalIdx(next.length - 1);
+                    }}
+                  >
+                    <X className="w-3.5 h-3.5 text-cf-error" />
+                    Remove
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedModalIdx(null)}
+                    className="p-2 rounded-xl bg-cf-panel border border-cf-border text-cf-text hover:border-cf-accent"
+                    title="Close (Esc)"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative flex-1 min-h-0 bg-[#080a0d] border border-cf-border rounded-2xl flex items-center justify-center p-3 overflow-hidden">
+                <img
+                  src={api.getStudio3PanelImageUrl(job.job_id, curItem.panel_id, "original", 1400)}
+                  alt={curItem.panel_id}
+                  className="max-h-full max-w-full object-contain rounded-lg"
+                />
+                {selection.items.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={selectedModalIdx <= 0}
+                      onClick={() => setSelectedModalIdx((i) => (i !== null && i > 0 ? i - 1 : i))}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/75 border border-white/20 text-white hover:border-cf-accent disabled:opacity-25"
+                      title="Previous (←)"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedModalIdx >= selection.items.length - 1}
+                      onClick={() =>
+                        setSelectedModalIdx((i) =>
+                          i !== null && i < selection.items.length - 1 ? i + 1 : i
+                        )
+                      }
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/75 border border-white/20 text-white hover:border-cf-accent disabled:opacity-25"
+                      title="Next (→)"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {(curItem.narration_text || curPan?.ocr_text) && (
+                <div className="p-3 rounded-xl bg-cf-panel border border-cf-border text-xs space-y-1">
+                  {curItem.narration_text && (
+                    <div>
+                      <span className="text-cf-accent font-semibold">Narration: </span>
+                      <span className="text-cf-text">{curItem.narration_text}</span>
+                    </div>
+                  )}
+                  {curPan?.ocr_text && (
+                    <div className="text-cf-muted">
+                      <span className="font-semibold text-cf-dim">OCR: </span>
+                      {curPan.ocr_text}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}

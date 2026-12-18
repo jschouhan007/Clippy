@@ -33,6 +33,7 @@ import {
   Mic,
   Eye,
   ChevronDown,
+  Smartphone,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useProgressEta } from "@/lib/eta";
@@ -58,6 +59,7 @@ import {
   RenderJob,
   SceneBoundary,
   SocialMetadata,
+  SourceSpeechLanguage,
   StylePreset,
   TimelineCharacterRule,
 } from "@/types";
@@ -75,6 +77,7 @@ import { BrandingAudioPanel } from "@/components/studio/BrandingAudioPanel";
 import { EffectsMotionStudio } from "@/components/studio/EffectsMotionStudio";
 import { ExportBundlePanel } from "@/components/studio/ExportBundlePanel";
 import { PresetModal } from "@/components/studio/PresetModal";
+import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
 
 const PLATFORMS = [
   { id: "tiktok", label: "TikTok · 9:16", dims: "1080×1920" },
@@ -86,17 +89,16 @@ const PLATFORMS = [
   { id: "youtube", label: "YouTube Wide · 16:9", dims: "1920×1080" },
 ];
 
+const SOURCE_LANGUAGES: { code: SourceSpeechLanguage; label: string }[] = [
+  { code: "auto", label: "Auto Detect (English / Hindi)" },
+  { code: "en", label: "English Speech (en)" },
+  { code: "hi", label: "Hindi Speech · हिन्दी (hi)" },
+];
+
 const LANGUAGES = [
-  { code: "", label: "Original Language" },
-  { code: "es", label: "Spanish (Español)" },
-  { code: "fr", label: "French (Français)" },
-  { code: "de", label: "German (Deutsch)" },
-  { code: "pt", label: "Portuguese (Português)" },
-  { code: "hi", label: "Hindi (हिन्दी)" },
-  { code: "ja", label: "Japanese (日本語)" },
-  { code: "ko", label: "Korean (한국어)" },
-  { code: "zh", label: "Chinese (中文)" },
-  { code: "ar", label: "Arabic (العربية)" },
+  { code: "", label: "Match Spoken Language (EN / HI)" },
+  { code: "en", label: "English (en)" },
+  { code: "hi", label: "Hindi · हिन्दी (hi)" },
 ];
 
 function fmtTime(sec: number) {
@@ -164,6 +166,7 @@ function ProjectStudioContent() {
   const [splitTwoSpeakers, setSplitTwoSpeakers] = useState(false);
   const [framingMode, setFramingMode] = useState("auto");
   const [musicTrack, setMusicTrack] = useState("");
+  const [sourceLanguage, setSourceLanguage] = useState<SourceSpeechLanguage>("auto");
   const [targetLanguage, setTargetLanguage] = useState("");
   const [bilingual, setBilingual] = useState(false);
   const [hookOverrides, setHookOverrides] = useState<Record<string, string>>({});
@@ -182,6 +185,7 @@ function ProjectStudioContent() {
   // Operations
   const [suggesting, setSuggesting] = useState(false);
   const [startingRender, setStartingRender] = useState(false);
+  const [phoneTarget, setPhoneTarget] = useState<SendToPhoneTarget | null>(null);
   const [fxPreview, setFxPreview] = useState<FxPreview | null>(null);
   const [showFxDetails, setShowFxDetails] = useState(false);
   const [liveGradePreview, setLiveGradePreview] = useState(true);
@@ -548,18 +552,23 @@ function ProjectStudioContent() {
   const handleSuggestClips = async () => {
     setSuggesting(true);
     try {
+      const noCaptions = captionStyle === "none";
       const suggested = await api.suggestClips(
         projectId,
         clipCount,
         targetDuration,
         strictUnder1Min,
-        clickbaitHooks
+        clickbaitHooks,
+        sourceLanguage,
+        noCaptions
       );
       setClips(suggested);
       toast.success(
-        clickbaitHooks
-          ? `Found ${suggested.length} clips prioritized by high-retention spoken dialogues!`
-          : `Found ${suggested.length} top viral highlights!`
+        noCaptions
+          ? `Found ${suggested.length} clips (fast audio-energy mode — Whisper STT skipped)!`
+          : clickbaitHooks
+            ? `Found ${suggested.length} clips prioritized by high-retention spoken dialogues!`
+            : `Found ${suggested.length} top viral highlights!`
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to analyze clips");
@@ -592,6 +601,7 @@ function ProjectStudioContent() {
         speech_cleanup: speechCleanup,
         tighten_silence: tightenSilence,
         target_language: targetLanguage || undefined,
+        source_language: sourceLanguage,
         bilingual,
         split_two_speakers: splitTwoSpeakers || framingMode === "interview_split",
         framing_mode: framingMode,
@@ -604,6 +614,7 @@ function ProjectStudioContent() {
         resolution_profile: resolutionProfile,
         fps_mode: fpsMode,
         video_codec: videoCodec,
+        skip_transcription: captionStyle === "none",
       });
       setLatestJob(job);
       toast.info("Autopilot pipeline launched!");
@@ -637,6 +648,7 @@ function ProjectStudioContent() {
         music_track: musicTrack || undefined,
         speech_cleanup: speechCleanup,
         target_language: targetLanguage || undefined,
+        source_language: sourceLanguage,
         bilingual,
         split_two_speakers: splitTwoSpeakers || framingMode === "interview_split",
         framing_mode: framingMode,
@@ -649,6 +661,7 @@ function ProjectStudioContent() {
         resolution_profile: resolutionProfile,
         fps_mode: fpsMode,
         video_codec: videoCodec,
+        skip_transcription: captionStyle === "none",
       });
       setLatestJob(job);
       toast.info(`Rendering ${ids.length} clip(s) for ${platform}...`);
@@ -1225,6 +1238,26 @@ function ProjectStudioContent() {
                             </a>
                             <button
                               type="button"
+                              onClick={() => {
+                                const matchedClip = clips.find((c) => c.id === meta?.clip_id) || clips[idx];
+                                setPhoneTarget({
+                                  jobId: latestJob.id,
+                                  clipIndex: idx,
+                                  title: meta?.label || matchedClip?.hook_caption || meta?.clip_id || `Clip #${idx + 1}`,
+                                  defaultCaption:
+                                    meta?.hook_text ||
+                                    matchedClip?.hook_caption ||
+                                    matchedClip?.text?.slice(0, 220) ||
+                                    "",
+                                });
+                              }}
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-cf-panel border border-cf-border text-xs font-semibold text-cf-accent hover:border-cf-accent/55 transition-colors"
+                              title="Send byte-identical MP4 directly to your Android PWA"
+                            >
+                              <Smartphone className="w-3.5 h-3.5" /> Phone
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleQuickLogAnalytics(meta?.clip_id || `clip_${idx}`)}
                               className="p-1.5 rounded-lg bg-cf-panel border border-cf-border text-cf-muted hover:text-cf-accent hover:border-cf-accent/40 transition-colors"
                               title="Log as performing winner in Analytics"
@@ -1254,16 +1287,6 @@ function ProjectStudioContent() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {selectedClipIds.length > 0 && (
-                    <Button
-                      size="sm"
-                      onClick={() => handleBatchRender(selectedClipIds)}
-                      disabled={startingRender || isJobActive}
-                    >
-                      <Film className="w-3.5 h-3.5" />
-                      Render Selected ({selectedClipIds.length})
-                    </Button>
-                  )}
                   <Button
                     size="sm"
                     variant="secondary"
@@ -1275,7 +1298,7 @@ function ProjectStudioContent() {
                     ) : (
                       <Sparkles className="w-3.5 h-3.5 text-cf-accent" />
                     )}
-                    Suggest Viral Clips
+                    {clips.length > 0 ? "Re-Suggest Viral Clips" : "Suggest Viral Clips"}
                   </Button>
                 </div>
               </div>
@@ -1487,6 +1510,19 @@ function ProjectStudioContent() {
                       </Card>
                     );
                   })}
+
+                  <Card className="p-4 cf-step-footer mt-0">
+                    <div className="text-xs text-cf-muted">
+                      Step 2: Configure Captions, Color Grade, Language &amp; Audio in the Studio Controls panel before rendering.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => document.getElementById("s1-export")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                      className="cf-cta-next"
+                    >
+                      Next: Configure Captions &amp; Effects →
+                    </button>
+                  </Card>
                 </div>
               )}
             </div>
@@ -1757,8 +1793,13 @@ function ProjectStudioContent() {
                           </optgroup>
                         )
                       )}
-                      <option value="none">No Captions</option>
+                      <option value="none">No Captions (Fast · Skip STT)</option>
                     </select>
+                    {captionStyle === "none" && (
+                      <p className="text-[10px] text-cf-accent mt-1 font-mono">
+                        Fast mode: Whisper speech-to-text &amp; caption burn skipped.
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="cf-label flex items-center justify-between">
@@ -2076,8 +2117,26 @@ function ProjectStudioContent() {
               <div className="grid grid-cols-1 gap-3">
                 <div>
                   <label className="cf-label flex items-center gap-1.5">
+                    <Mic className="w-3.5 h-3.5 text-cf-accent" />
+                    Spoken Video Audio Language (STT)
+                  </label>
+                  <select
+                    value={sourceLanguage}
+                    onChange={(e) => setSourceLanguage(e.target.value as SourceSpeechLanguage)}
+                    className="cf-select text-xs"
+                  >
+                    {SOURCE_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="cf-label flex items-center gap-1.5">
                     <Globe className="w-3.5 h-3.5 text-cf-accent" />
-                    Subtitle Translation (Local Argos / LLM)
+                    Output Caption Language (EN ↔ HI)
                   </label>
                   <select
                     value={targetLanguage}
@@ -2578,6 +2637,9 @@ function ProjectStudioContent() {
             : []
         }
       />
+      {phoneTarget && (
+        <SendToPhoneModal target={phoneTarget} onClose={() => setPhoneTarget(null)} />
+      )}
     </div>
   );
 }

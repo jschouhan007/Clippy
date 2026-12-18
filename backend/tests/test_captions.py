@@ -208,3 +208,12 @@ def test_caption_presets() -> None:
     assert "karaoke_green" in CAPTION_PRESETS
     assert CAPTION_PRESETS["karaoke_yellow"].karaoke is True
     assert CAPTION_PRESETS["karaoke_yellow"].highlight_colour == "&H0000FFFF"
+
+
+def test_render_ass_devanagari_forces_nirmala_and_zero_spacing() -> None:
+    words = _words([("नमस्ते", 0.0, 0.5), ("दुनिया", 0.5, 1.0)])
+    track = build_caption_track(words, 0.0, 4.0, config=CAPTION_PRESETS["beast_slam"])
+    ass = render_ass(track, config=CAPTION_PRESETS["beast_slam"])
+    assert "Style: Default,Nirmala UI," in ass
+    assert ",100,100,0,0," in ass
+    assert "नमस्ते" in ass

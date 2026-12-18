@@ -28,6 +28,7 @@ from viralcut.core.exceptions import RenderError
 from viralcut.core.ffmpeg import (
     detect_hw_decoder,
     detect_hw_encoder,
+    get_clean_mp4_metadata_args,
     get_hw_decoder_args,
     get_hw_encoder_args,
     run_ffmpeg,
@@ -86,7 +87,7 @@ VISUAL_EFFECTS: dict[str, str] = {
     "cinematic_vignette": COLOR_LOOKS["cinematic_vignette"],
     "vignette": COLOR_LOOKS["vignette"],
     "sharpen": COLOR_LOOKS["sharpen"],
-    "cool_blue": COLOR_LOOKS["cool_blue"],
+    "cool_blue": COLOR_LOOKS[resolve_color_look_name("cool_blue")],
     "noir": COLOR_LOOKS["noir"],
     "noir_bw": COLOR_LOOKS["noir_bw"],
     "vintage": COLOR_LOOKS["vintage"],
@@ -197,18 +198,30 @@ def _escape_drawtext(text: str) -> str:
     )
 
 
-def _resolve_system_fontfile() -> Path | None:
+def _resolve_system_fontfile(*, devanagari: bool = False) -> Path | None:
     """Return a system TTF font if available so FFmpeg drawtext avoids fontconfig lookup."""
-    for candidate in (
-        Path("C:/Windows/Fonts/arialbd.ttf"),
-        Path("C:/Windows/Fonts/segoeuib.ttf"),
-        Path("C:/Windows/Fonts/calibrib.ttf"),
-        Path("C:/Windows/Fonts/impact.ttf"),
-        Path("C:/Windows/Fonts/verdanab.ttf"),
-        Path("C:/Windows/Fonts/arial.ttf"),
-        Path("C:/Windows/Fonts/segoeui.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-    ):
+    candidates: tuple[Path, ...]
+    if devanagari:
+        candidates = (
+            Path("C:/Windows/Fonts/NirmalaB.ttf"),
+            Path("C:/Windows/Fonts/Nirmala.ttf"),
+            Path("C:/Windows/Fonts/mangalb.ttf"),
+            Path("C:/Windows/Fonts/mangal.ttf"),
+            Path("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf"),
+            Path("C:/Windows/Fonts/arialbd.ttf"),
+        )
+    else:
+        candidates = (
+            Path("C:/Windows/Fonts/arialbd.ttf"),
+            Path("C:/Windows/Fonts/segoeuib.ttf"),
+            Path("C:/Windows/Fonts/calibrib.ttf"),
+            Path("C:/Windows/Fonts/impact.ttf"),
+            Path("C:/Windows/Fonts/verdanab.ttf"),
+            Path("C:/Windows/Fonts/arial.ttf"),
+            Path("C:/Windows/Fonts/segoeui.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        )
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
@@ -246,7 +259,8 @@ def build_hook_overlay_filter(
     y_expr = pos_map.get(config.position, pos_map["top"])
 
     font_opt = ""
-    fontfile = _resolve_system_fontfile()
+    has_deva = any("\u0900" <= ch <= "\u097f" for ch in wrapped)
+    fontfile = _resolve_system_fontfile(devanagari=has_deva)
     if fontfile is not None:
         font_opt = f":fontfile={escape_ffmpeg_filter_path(fontfile)}"
 
@@ -867,6 +881,7 @@ def _build_command(
             "copy",
             "-avoid_negative_ts",
             "make_zero",
+            *get_clean_mp4_metadata_args(with_audio=True, bitexact=False),
             "-movflags",
             "+faststart",
             "-f",
@@ -902,33 +917,8 @@ def _build_command(
             if (use_gpu_enc and hw_dec_args)
             else get_ffmpeg_thread_cap(config.ffmpeg_threads)
         )
-
-        # Offload heavy target scaling onto D3D11 GPU when no CPU post-filters follow scaling
         hw_scale_init: list[str] = []
         drop_pix_fmt = False
-        can_d3d11_scale = (
-            use_gpu_enc
-            and encoder == "h264_amf"
-            and use_gpu_dec
-            and detect_hw_decoder() == "d3d11va"
-            and caption is None
-            and request.hook_overlay is None
-            and not config.punch_in
-            and request.punch_in_config is None
-            and (request.visual_effect in (None, "none"))
-            and (config.visual_effect in (None, "none"))
-            and request.crop_strategy in (CropStrategy.CENTER, CropStrategy.SMART_FACE)
-        )
-        scale_marker = f",scale={config.width}:{config.height}:"
-        if can_d3d11_scale and scale_marker in video_filter and video_filter.endswith(",setsar=1"):
-            prefix_filter = video_filter[: video_filter.index(scale_marker)]
-            if "force_original_aspect_ratio" not in video_filter[video_filter.index(scale_marker) :]:
-                video_filter = (
-                    f"{prefix_filter},setsar=1,hwupload,"
-                    f"scale_d3d11=width={config.width}:height={config.height}:format=nv12"
-                )
-                hw_scale_init = ["-init_hw_device", "d3d11va=hw", "-filter_hw_device", "hw"]
-                drop_pix_fmt = True
 
         encode_args = _encode_args(config, with_audio=request.has_audio)
         if drop_pix_fmt:
@@ -1034,6 +1024,7 @@ def _encode_args(
                 args += ["-af", "asetpts=PTS-STARTPTS,aformat=channel_layouts=stereo,aresample=48000,dcshift=0.0001,highpass=f=5,loudnorm=I=-14:LRA=11:TP=-1.5"]
     else:
         args.append("-an")
+    args += get_clean_mp4_metadata_args(with_audio=with_audio, bitexact=True)
     args += ["-movflags", "+faststart", "-shortest"]
     return args
 
@@ -1209,38 +1200,46 @@ def render_clip(
     try:
         with low_priority_worker_context(low_priority=True):
             runner(command[1:], timeout=resolved.timeout)
-    except Exception as exc:  # surface a clean domain error or retry on CPU fallback
+    except Exception as exc:  # surface a clean domain error or retry cleanly
         if part_path.exists():
             part_path.unlink(missing_ok=True)
-        # If GPU decode/encode failed on an unusual stream, fall back cleanly to capped CPU render
+        # Retry step 1: disable hardware decode (-hwaccel cuda/d3d11va) while STILL keeping GPU encoder (NVENC/AMF)
+        fallback_configs: list[tuple[str, RenderConfig]] = []
+        if resolved.hwaccel and not resolved.prefer_cpu_quality:
+            fallback_configs.append(("CPU decode + GPU encode", replace(resolved, hwaccel=False)))
         if resolved.hwaccel or not resolved.prefer_cpu_quality:
+            fallback_configs.append(("CPU-capped libx264/libx265", replace(resolved, hwaccel=False, prefer_cpu_quality=True)))
+
+        rendered_ok = False
+        last_exc: Exception = exc
+        if fallback_configs:
+            first_stderr = getattr(exc, "stderr", None) or ""
             _logger.warning(
-                "GPU-assisted render failed for clip %s (%s); retrying with CPU-capped fallback",
+                "GPU-assisted render failed for clip %s (%s%s); attempting fallback...",
                 request.clip_id,
                 exc,
+                f" | stderr={first_stderr.strip()[:260]}" if first_stderr else "",
             )
-            cpu_cfg = replace(resolved, hwaccel=False, prefer_cpu_quality=True)
-            cpu_cmd = _build_command(
-                request, cpu_cfg, output_path=part_path, ffmpeg_path=ffmpeg_path
-            )
+        for label, fb_cfg in fallback_configs:
+            fb_cmd = _build_command(request, fb_cfg, output_path=part_path, ffmpeg_path=ffmpeg_path)
             try:
                 with low_priority_worker_context(low_priority=True):
-                    runner(cpu_cmd[1:], timeout=cpu_cfg.timeout)
-                command = cpu_cmd
-            except Exception as cpu_exc:
+                    runner(fb_cmd[1:], timeout=fb_cfg.timeout)
+                command = fb_cmd
+                rendered_ok = True
+                break
+            except Exception as fb_exc:
+                last_exc = fb_exc
                 if part_path.exists():
                     part_path.unlink(missing_ok=True)
-                stderr = getattr(cpu_exc, "stderr", None)
-                message = f"Failed to render clip {request.clip_id!r}: {cpu_exc}"
-                if stderr:
-                    message = f"{message}\nffmpeg stderr tail:\n{stderr}"
-                raise RenderError(message) from cpu_exc
-        else:
-            stderr = getattr(exc, "stderr", None)
-            message = f"Failed to render clip {request.clip_id!r}: {exc}"
+                _logger.warning("Fallback '%s' failed for clip %s: %s", label, request.clip_id, fb_exc)
+
+        if not rendered_ok:
+            stderr = getattr(last_exc, "stderr", None)
+            message = f"Failed to render clip {request.clip_id!r}: {last_exc}"
             if stderr:
                 message = f"{message}\nffmpeg stderr tail:\n{stderr}"
-            raise RenderError(message) from exc
+            raise RenderError(message) from last_exc
 
     if not part_path.is_file() or part_path.stat().st_size == 0:
         part_path.unlink(missing_ok=True)
@@ -1299,6 +1298,8 @@ def extract_thumbnail(
         "-loglevel",
         "error",
         "-y",
+        "-threads",
+        str(get_ffmpeg_thread_cap(config.ffmpeg_threads)),
         "-ss",
         f"{offset:.3f}",
         "-i",

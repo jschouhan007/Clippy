@@ -11,7 +11,10 @@ const config: Config = {
     extend: {
       fontFamily: {
         sans: [
-          "Inter",
+          '"Segoe UI Variable Text"',
+          '"Segoe UI Variable"',
+          '"Plus Jakarta Sans"',
+          '"Nunito Sans"',
           '"Segoe UI"',
           "ui-sans-serif",
           "system-ui",
@@ -19,15 +22,22 @@ const config: Config = {
           "BlinkMacSystemFont",
           "sans-serif",
         ],
+        display: [
+          '"Segoe UI Variable Display"',
+          '"Segoe UI Variable Text"',
+          '"Plus Jakarta Sans"',
+          '"Segoe UI"',
+          "ui-sans-serif",
+          "system-ui",
+          "sans-serif",
+        ],
         mono: [
-          '"JetBrains Mono"',
-          '"Cascadia Code"',
-          "ui-monospace",
-          "SFMono-Regular",
-          "Menlo",
-          "Monaco",
-          "Consolas",
-          "monospace",
+          '"Segoe UI Variable Small"',
+          '"Segoe UI Variable Text"',
+          '"Segoe UI"',
+          "ui-sans-serif",
+          "system-ui",
+          "sans-serif",
         ],
       },
       colors: {

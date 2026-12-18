@@ -1,0 +1,17 @@
+{
+  "id": "action_hype",
+  "name": "Action Hype",
+  "description": "High-energy anime fight & aura reveals with punch zooms, speed lines, flash accents & hype beat.",
+  "is_custom": false,
+  "caption_style": "tiktok_pop",
+  "caption_position": "bottom_safe",
+  "highlight_color": "#C1FB79",
+  "motion_palette": ["punch_zoom", "zoom_in", "shake", "ken_burns", "pan_vertical"],
+  "transition_palette": ["cut", "cut", "whip_pan", "cut", "flash", "zoom_through"],
+  "vfx_overlays": ["speed_lines", "impact_frame", "vignette"],
+  "color_look": "high_contrast",
+  "music_mood": "hype_beat",
+  "music_volume": 0.17,
+  "sfx_enabled": true,
+  "beat_sync": true
+}

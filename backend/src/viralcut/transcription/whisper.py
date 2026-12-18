@@ -25,14 +25,20 @@ import shutil
 import ssl
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
 from viralcut.core.config import Settings
 from viralcut.core.exceptions import TranscriptionError
 from viralcut.core.logging import get_logger
-from viralcut.core.resources import configure_compute_env, get_cpu_thread_budget, low_priority_worker_context
+from viralcut.core.languages import contains_devanagari, normalize_language_code
+from viralcut.core.resources import (
+    configure_compute_env,
+    configure_linux_cuda_libs,
+    get_cpu_thread_budget,
+    low_priority_worker_context,
+)
 from viralcut.core.schemas import Transcript, TranscriptSegment, TranscriptWord
 from viralcut.ingest.downloader import activate_os_trust_store
 
@@ -121,7 +127,8 @@ class WhisperConfig:
             settings.whisper_device, settings.whisper_compute_type
         )
         language = settings.default_language
-        normalised_language = None if not language or language.lower() == "auto" else language
+        norm_lang = normalize_language_code(language, allow_auto=True, default="auto")
+        normalised_language = None if norm_lang == "auto" else norm_lang
         return cls(
             model=settings.whisper_model_size,
             device=device,
@@ -138,6 +145,7 @@ class WhisperConfig:
 
 def _cuda_available() -> bool:
     """Return whether ctranslate2 reports at least one CUDA device."""
+    configure_linux_cuda_libs()
     try:
         import ctranslate2
     except Exception:  # pragma: no cover - optional at runtime
@@ -367,6 +375,7 @@ def load_whisper_model(config: WhisperConfig) -> Any:
     Raises :class:`TranscriptionError` with an actionable message if the
     dependency is missing, the model is unavailable offline, or loading fails.
     """
+    configure_linux_cuda_libs()
     try:
         from faster_whisper import WhisperModel
     except Exception as exc:  # pragma: no cover - exercised via mocking
@@ -642,6 +651,68 @@ def _default_model_factory(config: WhisperConfig) -> Any:  # pragma: no cover - 
     return load_whisper_model(config)
 
 
+def _decode_pcm16_wav_fallback(target: Path) -> Any | None:
+    """Decode a 16 kHz 16-bit PCM WAV via stdlib ``wave`` + ``numpy`` (bypasses PyAV)."""
+    if target.suffix.lower() != ".wav":
+        return None
+    try:
+        import wave
+        import numpy as np
+
+        with wave.open(str(target), "rb") as wf:
+            if wf.getsampwidth() != 2 or wf.getframerate() != 16000:
+                return None
+            channels = wf.getnchannels()
+            raw = wf.readframes(wf.getnframes())
+        samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        if channels > 1:
+            samples = samples.reshape(-1, channels).mean(axis=1)
+        return np.ascontiguousarray(samples, dtype=np.float32)
+    except Exception:
+        return None
+
+
+def _run_transcribe_with_pyav_fallback(
+    model: Any,
+    target: Path,
+    audio_input: Any,
+    tx_kwargs: dict[str, Any],
+) -> tuple[list[Any], Any, Any]:
+    """Run ``model.transcribe``, falling back to stdlib WAV decode if PyAV lacks ``metadata_errors``."""
+    try:
+        segments, info = model.transcribe(audio_input, **tx_kwargs)
+        return list(segments), info, audio_input
+    except TypeError as exc:
+        if "metadata_errors" not in str(exc):
+            raise
+        wav_arr = _decode_pcm16_wav_fallback(target)
+        if wav_arr is None:
+            raise
+        _logger.warning(
+            "PyAV av.open() lacks metadata_errors support; decoded '%s' via stdlib wave fallback.",
+            target.name,
+        )
+        segments, info = model.transcribe(wav_arr, **tx_kwargs)
+        return list(segments), info, wav_arr
+
+
+def _is_cuda_library_error(exc: BaseException) -> bool:
+    """Detect missing/unloaded CUDA shared libraries (e.g. libcublas.so.12, libcudnn)."""
+    text = f"{exc}".lower()
+    return any(
+        marker in text
+        for marker in (
+            "libcublas",
+            "libcudnn",
+            "libcudart",
+            "cublas",
+            "cudnn",
+            "cuda driver",
+            "no cuda-capable",
+        )
+    )
+
+
 def transcribe_audio(
     audio_path: str | Path,
     config: WhisperConfig,
@@ -653,37 +724,94 @@ def transcribe_audio(
 
     ``model_factory`` is injectable so tests can supply a stub model and avoid a
     slow/networked download. The model is run with VAD filtering and word
-    timestamps enabled.
+    timestamps enabled. Restricts output to English (``en``) and Hindi (``hi``)
+    and steers Hindi audio cleanly into Devanagari script.
     """
     target = Path(audio_path)
     if not target.is_file():
         raise TranscriptionError(f"Audio file not found: {target}")
 
     factory = model_factory or _default_model_factory
+    req_lang = normalize_language_code(config.language, allow_auto=True, default="auto")
+    effective_lang = None if req_lang == "auto" else req_lang
 
-    model = None
+    def _run_once(run_config: WhisperConfig) -> tuple[list[Any], Any]:
+        model = None
+        try:
+            with low_priority_worker_context(low_priority=True):
+                model = factory(run_config)
+                tx_kwargs: dict[str, Any] = {
+                    "language": effective_lang,
+                    "vad_filter": run_config.vad_filter,
+                    "word_timestamps": run_config.word_timestamps,
+                    "beam_size": run_config.beam_size,
+                    "condition_on_previous_text": run_config.condition_on_previous_text,
+                }
+                if effective_lang == "hi":
+                    tx_kwargs["initial_prompt"] = (
+                        "यह वीडियो हिन्दी संवाद में है। कृपया शुद्ध देवनागरी लिपि में स्पष्ट शब्द लिखें।"
+                    )
+                audio_arg: Any = str(target)
+                segment_list, info, audio_arg = _run_transcribe_with_pyav_fallback(
+                    model, target, audio_arg, tx_kwargs
+                )
+
+                raw_lang = str(getattr(info, "language", None) or "").strip().lower()
+                sample_text = " ".join(str(getattr(s, "text", "") or "") for s in segment_list[:6])
+                has_arabic = any("\u0600" <= ch <= "\u06ff" for ch in sample_text)
+                if effective_lang is None and (raw_lang in {"ur", "urd", "urdu"} or has_arabic):
+                    _logger.info(
+                        "Detected Urdu/Arabic script in auto mode (lang=%s); re-transcribing as Hindi Devanagari",
+                        raw_lang or "unknown",
+                    )
+                    tx_kwargs["language"] = "hi"
+                    tx_kwargs["initial_prompt"] = (
+                        "यह वीडियो हिन्दी संवाद में है। कृपया शुद्ध देवनागरी लिपि में स्पष्ट शब्द लिखें।"
+                    )
+                    segment_list, info, audio_arg = _run_transcribe_with_pyav_fallback(
+                        model, target, audio_arg, tx_kwargs
+                    )
+                    raw_lang = "hi"
+                return segment_list, info
+        finally:
+            del model
+            gc.collect()
+
     try:
-        with low_priority_worker_context(low_priority=True):
-            model = factory(config)
-            segments, info = model.transcribe(
-                str(target),
-                language=config.language,
-                vad_filter=config.vad_filter,
-                word_timestamps=config.word_timestamps,
-                beam_size=config.beam_size,
-                condition_on_previous_text=config.condition_on_previous_text,
+        segment_list, info = _run_once(config)
+    except Exception as exc:
+        if config.device == "cuda" and _is_cuda_library_error(exc):
+            _logger.warning(
+                "Whisper CUDA runtime failed (%s); falling back automatically to CPU int8 for '%s'",
+                exc,
+                target.name,
             )
-            segment_list = list(segments)
-    except TranscriptionError:
-        raise
-    except Exception as exc:  # pragma: no cover - inference failures
-        raise TranscriptionError(f"Transcription failed for '{target}': {exc}") from exc
-    finally:
-        # Release model weights eagerly so Vision/FFmpeg stages have headroom on 8 GB RAM.
-        del model
-        gc.collect()
+            cpu_config = replace(
+                config,
+                device="cpu",
+                compute_type="int8",
+                beam_size=min(config.beam_size, 2),
+            )
+            try:
+                segment_list, info = _run_once(cpu_config)
+            except TranscriptionError:
+                raise
+            except Exception as cpu_exc:
+                raise TranscriptionError(f"Transcription failed for '{target}': {cpu_exc}") from cpu_exc
+        elif isinstance(exc, TranscriptionError):
+            raise
+        else:  # pragma: no cover - inference failures
+            raise TranscriptionError(f"Transcription failed for '{target}': {exc}") from exc
 
-    detected_language = getattr(info, "language", None) or config.language or "unknown"
+    sample_after = " ".join(str(getattr(s, "text", "") or "") for s in segment_list[:6])
+    raw_detected = str(getattr(info, "language", None) or effective_lang or "").strip().lower()
+    detected_language = normalize_language_code(
+        raw_detected,
+        allow_auto=False,
+        default="hi" if contains_devanagari(sample_after) else "en",
+    )
+    if detected_language not in {"en", "hi"}:
+        detected_language = "hi" if contains_devanagari(sample_after) else "en"
     model_version = f"faster-whisper:{config.model}"
     return build_transcript(
         segment_list,

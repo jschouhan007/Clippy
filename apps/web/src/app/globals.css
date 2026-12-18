@@ -43,7 +43,6 @@ html.dark {
 }
 
 html {
-  scroll-behavior: smooth;
   overscroll-behavior-y: contain;
 }
 
@@ -53,16 +52,39 @@ body {
   background-image:
     radial-gradient(ellipse 80% 45% at 50% -12%, rgb(var(--cf-accent) / 0.08), transparent),
     radial-gradient(ellipse 60% 35% at 85% 0%, rgb(16 185 129 / 0.05), transparent);
-  background-attachment: fixed;
-  font-family: "Inter", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background-repeat: no-repeat;
+  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Plus Jakarta Sans", "Nunito Sans", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.5;
+  letter-spacing: -0.006em;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+h1,
+h2,
+h3,
+h4 {
+  font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Plus Jakarta Sans", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -0.018em;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.font-mono:not(code):not(pre):not(kbd):not(samp) {
+  font-family: "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.005em;
+}
+
 @layer components {
   .cf-label {
-    @apply block text-[11px] font-semibold uppercase tracking-[0.07em] text-cf-muted mb-1.5;
+    @apply block text-xs font-medium tracking-[0.01em] text-cf-muted mb-1.5;
   }
 
   .cf-input {
@@ -82,11 +104,23 @@ body {
   }
 
   .cf-badge-mono {
-    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-mono tabular-nums text-[11px] font-medium;
+    @apply inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border font-sans tabular-nums text-[11px] font-medium;
   }
 
   .cf-surface-glass {
     @apply bg-cf-panel/90 backdrop-blur-xl border border-cf-border/85 shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset,0_12px_32px_-16px_rgba(0,0,0,0.55)];
+  }
+
+  .cf-step-card {
+    @apply rounded-2xl border border-cf-border/90 bg-cf-panel/95 backdrop-blur-sm shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset,0_12px_32px_-16px_rgba(0,0,0,0.5)];
+  }
+
+  .cf-step-footer {
+    @apply pt-3.5 mt-3.5 border-t border-cf-border/75 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5;
+  }
+
+  .cf-cta-next {
+    @apply w-full sm:w-auto py-2.5 px-5 rounded-xl bg-gradient-to-r from-[#c1fb79] to-[#72f5a8] text-[#08130c] font-bold text-xs inline-flex items-center justify-center gap-2 shadow-[0_0_24px_-6px_rgba(193,251,121,0.65)] hover:brightness-105 active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none transition-all duration-150 cursor-pointer;
   }
 }
 

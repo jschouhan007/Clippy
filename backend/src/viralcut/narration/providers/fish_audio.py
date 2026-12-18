@@ -93,6 +93,7 @@ class FishAudioTTSProvider:
         speed: float,
         settings: Settings,
         cancel_check: CancelCheckFn | None = None,
+        language: str = "en",
     ) -> ProviderAudioResult:
         if settings.local_only:
             raise ProviderConfigError("local_only=True blocks Fish Audio", provider_id=self.provider_id)

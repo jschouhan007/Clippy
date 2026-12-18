@@ -170,6 +170,8 @@ export interface ProviderStatus {
   whisper_model: string;
   whisper_device: string;
   active_tier: "local" | "hybrid" | "hosted";
+  remote_mode?: boolean;
+  cuda_available?: boolean;
   hw_encoder?: string;
   hw_decoder?: string | null;
   gpu_accelerated?: boolean;
@@ -843,6 +845,8 @@ export interface PickFaceResponse {
 // ---------------------------------------------------------------------------
 // Creator Studio No. 2 — AI Narration, 6 Neural Voices & Trending Edits
 // ---------------------------------------------------------------------------
+export type SupportedLanguage = "en" | "hi";
+export type SourceSpeechLanguage = "auto" | "en" | "hi";
 export type NarratorVoiceId =
   | "male_deep"
   | "male_hype"
@@ -877,6 +881,7 @@ export interface NarratorVoiceSpec {
   gender: "male" | "female";
   tagline: string;
   sample_text: string;
+  sample_text_hi?: string;
   available: boolean;
 }
 
@@ -907,6 +912,7 @@ export interface NarrationPlan {
   title: string;
   hook_headline: string;
   style: NarrationStyle;
+  language?: SupportedLanguage;
   voice_id: NarratorVoiceId;
   target_duration_sec: number;
   beats: NarrationBeat[];
@@ -917,9 +923,11 @@ export interface NarratedRenderConfigPayload {
   plan?: NarrationPlan;
   voice_id: NarratorVoiceId;
   tts_provider?: TTSEngineChoice;
+  language?: SupportedLanguage;
   voice_speed: number;
   original_audio_mode: OriginalAudioMode;
   platform: string;
+  burn_captions?: boolean;
   caption_style: string;
   caption_animation: CaptionAnimStyle;
   caption_font_size?: number | null;
@@ -1032,4 +1040,654 @@ export interface FaceFrameCompareResponse {
   adapter_version: string;
   base_boxes: FaceCompareBox[];
   tuned_boxes: FaceCompareBox[];
+}
+
+// ---------------------------------------------------------------------------
+// Studio 3: Manhwa Story Studio
+// ---------------------------------------------------------------------------
+
+export type Studio3Mode = "auto" | "studio";
+export type Studio3JobStatus =
+  | "queued"
+  | "fetching"
+  | "processing"
+  | "analyzing"
+  | "scripting"
+  | "voicing"
+  | "rendering"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+export type Studio3PresetId =
+  | "recap_narrator"
+  | "pov"
+  | "villain"
+  | "hype"
+  | "emotional"
+  | "comedy"
+  | "mystery";
+
+export type Studio3Language = "en" | "hi" | "hinglish";
+export type Studio3AspectRatio = "9:16" | "1:1" | "16:9";
+
+export interface Studio3SourceAttribution {
+  title: string;
+  chapter: string;
+  link: string;
+  creator: string;
+}
+
+export type Studio3PanelCategory =
+  | "high_graphic"
+  | "face_closeup"
+  | "action_scene"
+  | "dialogue"
+  | "establishing"
+  | "transition"
+  | "blank_or_half_cut";
+
+export interface Studio3PanelRecord {
+  id: string;
+  order: number;
+  filename: string;
+  raw_path: string;
+  panel_path: string;
+  cleaned_path?: string | null;
+  source_url?: string | null;
+  width: number;
+  height: number;
+  file_size_bytes: number;
+  sha256: string;
+  kept: boolean;
+  is_hero: boolean;
+  is_tall: boolean;
+  confidence: number;
+  notes: string;
+  focal_x?: number;
+  focal_y?: number;
+  face_boxes?: { x: number; y: number; width: number; height: number }[];
+  bubble_boxes?: { x: number; y: number; width: number; height: number }[];
+  ocr_text?: string;
+  ocr_raw_text?: string;
+  ocr_blocks?: { text: string; bbox: number[]; conf: number }[];
+  ocr_sfx_lines?: string[];
+  ocr_status?: "pending" | "running" | "done" | "cached" | "failed";
+  ignored?: boolean;
+  is_strip_capture?: boolean;
+  strip_y_start?: number | null;
+  strip_y_end?: number | null;
+  source_panel_ids?: string[];
+  visual_score?: number;
+  panel_category?: Studio3PanelCategory;
+  has_clear_faces?: boolean;
+  is_blank_or_cut?: boolean;
+}
+
+export interface Studio3FetchStats {
+  strategy: string;
+  adapter: string;
+  candidates_found: number;
+  filtered_ads_or_small: number;
+  filtered_duplicates: number;
+  kept_count: number;
+  from_cache: boolean;
+}
+
+export interface Studio3Settings {
+  mode: Studio3Mode;
+  preset: Studio3PresetId;
+  target_duration_sec: number;
+  language: Studio3Language;
+  voice_id: string;
+  voice_engine: string;
+  voice_speed: number;
+  voice_pitch_semitones: number;
+  voice_mode: "single_narrator" | "multi_character";
+  loop_ending: boolean;
+  aspect_ratio: Studio3AspectRatio;
+  preset_pack_id?: string;
+  burn_captions?: boolean;
+  enable_upscale: boolean;
+  enable_bubble_removal: boolean;
+  scraper_profile?: "auto" | "aggressive_scroll" | "conservative";
+  previous_job_id?: string | null;
+  series_continuity_hook?: string;
+  custom_instruction: string;
+}
+
+export interface Studio3TrashedPanelRecord {
+  panel: Studio3PanelRecord;
+  original_index: number;
+  deleted_at: string;
+}
+
+export interface Studio3Job {
+  job_id: string;
+  name: string;
+  source_url?: string | null;
+  source_attribution: Studio3SourceAttribution;
+  status: Studio3JobStatus;
+  progress: number;
+  stage_message: string;
+  error?: string | null;
+  blocked_reason?: string | null;
+  settings: Studio3Settings;
+  fetch_stats?: Studio3FetchStats | null;
+  panels_sliced?: boolean;
+  has_analysis?: boolean;
+  has_story?: boolean;
+  has_script?: boolean;
+  has_audio?: boolean;
+  has_timeline?: boolean;
+  has_render?: boolean;
+  render_outputs?: Studio3RenderOutputs | null;
+  panels: Studio3PanelRecord[];
+  deleted_panels?: Studio3TrashedPanelRecord[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Studio3Capabilities {
+  presets: { id: Studio3PresetId; name: string; feel: string }[];
+  models: {
+    ocr: string;
+    panel_vision: string;
+    story_script: string;
+    tts_primary: string;
+    tts_secondary: string;
+    word_timing: string;
+    local_only: boolean;
+  };
+  dependencies: Record<string, boolean>;
+  voices: NarratorVoiceSpec[];
+}
+
+export interface Studio3DialogueLine {
+  speaker: string;
+  line: string;
+}
+
+export interface Studio3PanelAnalysis {
+  panel_id: string;
+  text: Studio3DialogueLine[];
+  action: string;
+  emotion: string;
+  importance: number;
+  confidence: number;
+  visual_quality: number;
+  panel_category: Studio3PanelCategory;
+  has_clear_faces: boolean;
+  is_complete_panel: boolean;
+  curation_reason: string;
+  ocr_raw: string;
+}
+
+export interface Studio3AnalysisDocument {
+  job_id: string;
+  generator: string;
+  model_used: string;
+  analyzed_at: string;
+  panels: Studio3PanelAnalysis[];
+  filtered_panel_ids: string[];
+  hero_panel_ids: string[];
+}
+
+export interface Studio3StoryCharacter {
+  name: string;
+  look: string;
+  role: string;
+  aliases: string[];
+}
+
+export interface Studio3StoryEvent {
+  order: number;
+  panel_ids: string[];
+  summary: string;
+  emotion: string;
+}
+
+export interface Studio3StorySummary {
+  job_id: string;
+  title: string;
+  chapter: string;
+  series_slug: string;
+  summary: string;
+  characters: Studio3StoryCharacter[];
+  events: Studio3StoryEvent[];
+  conflict: string;
+  twist: string;
+  cliffhanger: string;
+  low_confidence_panels: string[];
+  generator: string;
+  updated_at: string;
+}
+
+export interface Studio3SeriesBible {
+  series_slug: string;
+  title: string;
+  characters: Studio3StoryCharacter[];
+  past_events: string[];
+  pronunciation_dict?: Record<string, string>;
+  updated_at: string;
+}
+
+export interface Studio3StoryResponse {
+  analysis: Studio3AnalysisDocument | null;
+  story: Studio3StorySummary | null;
+  series_bible: Studio3SeriesBible | null;
+}
+
+export type Studio3ScriptBeatRole =
+  | "hook"
+  | "setup"
+  | "escalation"
+  | "twist"
+  | "cliffhanger"
+  | "loop";
+
+export interface Studio3ScriptWordTiming {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export interface Studio3ScriptBeat {
+  id: string;
+  order: number;
+  role: Studio3ScriptBeatRole;
+  text: string;
+  panel_ids: string[];
+  speaker: string;
+  voice_id?: string | null;
+  emotion: string;
+  pause_after_sec: number;
+  audio_path?: string | null;
+  audio_duration: number;
+  word_timings: Studio3ScriptWordTiming[];
+  timing_kind: string;
+  tts_provider: string;
+}
+
+export interface Studio3NarrationScript {
+  job_id: string;
+  preset: Studio3PresetId;
+  language: Studio3Language;
+  target_duration_sec: number;
+  custom_instruction: string;
+  loop_ending: boolean;
+  part_index: number;
+  total_parts: number;
+  hook_options: string[];
+  selected_hook_index: number;
+  lines: Studio3ScriptBeat[];
+  voice_mode: "single_narrator" | "multi_character";
+  character_voices: Record<string, string>;
+  pronunciation_dict: Record<string, string>;
+  voice_id: string;
+  voice_engine: string;
+  voice_speed: number;
+  voice_pitch_semitones: number;
+  preview_audio_path?: string | null;
+  total_audio_duration: number;
+  generator: string;
+  updated_at: string;
+}
+
+export interface Studio3VoiceSpec extends NarratorVoiceSpec {
+  supported_languages: Studio3Language[];
+}
+
+export type Studio3MotionEffect =
+  | "ken_burns"
+  | "zoom_in"
+  | "zoom_out"
+  | "punch_zoom"
+  | "crash_zoom"
+  | "zoom_out_reveal"
+  | "pan_vertical"
+  | "pan_down"
+  | "pan_up"
+  | "pan_lr"
+  | "diagonal"
+  | "orbit"
+  | "handheld"
+  | "pulse_zoom"
+  | "whip_pan_motion"
+  | "dolly_zoom"
+  | "bounce"
+  | "pop_in"
+  | "shake"
+  | "slight_rotate"
+  | "parallax_25d"
+  | "static";
+
+export type Studio3TransitionEffect =
+  | "cut"
+  | "fade"
+  | "fade_fast"
+  | "fade_slow"
+  | "fade_grays"
+  | "cross_dissolve"
+  | "blur_dissolve"
+  | "morph_cross"
+  | "dip_black"
+  | "dip_white"
+  | "flash"
+  | "whip_pan"
+  | "zoom_in"
+  | "zoom_out"
+  | "zoom_punch"
+  | "zoom_through"
+  | "slide"
+  | "slide_right"
+  | "slide_up"
+  | "slide_down"
+  | "push_left"
+  | "push_right"
+  | "cover_reveal"
+  | "reveal_left"
+  | "circle_wipe"
+  | "circle_close"
+  | "spin"
+  | "glitch"
+  | "slash_wipe"
+  | "sword_slash"
+  | "diag_wipe"
+  | "rgb_split"
+  | "split_open"
+  | "curtain"
+  | "blinds"
+  | "pixel_dissolve"
+  | "shatter_tx"
+  | "ink_wipe"
+  | "page_turn"
+  | "film_burn"
+  | "light_leak"
+  | "shake_cut"
+  | "squeeze_h"
+  | "wind_left"
+  | "ripple_tx";
+
+export type Studio3VfxOverlay =
+  | "none"
+  | "speed_lines"
+  | "focus_lines"
+  | "impact_frame"
+  | "particles"
+  | "sparkles"
+  | "embers"
+  | "rain"
+  | "glow"
+  | "vignette"
+  | "film_grain"
+  | "light_leak"
+  | "chroma_aberration"
+  | "scanlines"
+  | "letterbox"
+  | "flicker"
+  | "glitch_rgb"
+  | "bw_to_color";
+
+export type Studio3CaptionStyleMode =
+  | "none"
+  | "default"
+  | "word_pop"
+  | "chunk_2_4"
+  | "karaoke"
+  | "karaoke_yellow"
+  | "karaoke_green"
+  | "typewriter"
+  | "impact_shake"
+  | "character_color"
+  | "tiktok_pop"
+  | "fire_gradient"
+  | "retro_arcade"
+  | "hormozi"
+  | "hormozi_pill"
+  | "mrbeast"
+  | "beast_slam"
+  | "neon_cyber"
+  | "neon_lime"
+  | "glass_box"
+  | "serif_editorial"
+  | "creator_mint"
+  | "bold_hook"
+  | "podcast"
+  | "minimal"
+  | "clean_white";
+
+export interface Studio3CaptionRenderConfig {
+  style: Studio3CaptionStyleMode;
+  font_name: string;
+  font_size: number;
+  primary_color: string;
+  highlight_color: string;
+  outline_color: string;
+  outline_width: number;
+  shadow: number;
+  position: "bottom_safe" | "middle" | "top_safe";
+  emojis: boolean;
+  uppercase: boolean;
+  keyword_emphasis: boolean;
+  character_colors: Record<string, string>;
+}
+
+export interface Studio3TimelinePanelClip {
+  id: string;
+  panel_id: string;
+  beat_id: string;
+  speaker: string;
+  start: number;
+  duration: number;
+  motion: Studio3MotionEffect;
+  transition_in: Studio3TransitionEffect;
+  vfx: Studio3VfxOverlay;
+  focal_x: number;
+  focal_y: number;
+  is_tall: boolean;
+}
+
+export interface Studio3TimelineSfxCue {
+  id: string;
+  name: string;
+  time: number;
+  volume: number;
+  emotion: string;
+  license_source: string;
+}
+
+export interface Studio3TimelineMusicTrack {
+  track_id: string;
+  custom_path?: string | null;
+  volume: number;
+  auto_duck: boolean;
+  beat_sync: boolean;
+  bpm: number;
+  license_source: string;
+}
+
+export interface Studio3TimelineEdit {
+  job_id: string;
+  preset_pack_id: string;
+  aspect_ratio: Studio3AspectRatio;
+  fps: number;
+  duration: number;
+  color_look: string;
+  global_vfx: Studio3VfxOverlay[];
+  parallax_25d: boolean;
+  progress_bar: boolean;
+  end_card_text: string;
+  caption_config: Studio3CaptionRenderConfig;
+  clips: Studio3TimelinePanelClip[];
+  sfx_cues: Studio3TimelineSfxCue[];
+  music: Studio3TimelineMusicTrack;
+  updated_at: string;
+}
+
+export interface Studio3PresetPack {
+  id: string;
+  name: string;
+  description: string;
+  is_custom: boolean;
+  caption_style: Studio3CaptionStyleMode;
+  caption_position: "bottom_safe" | "middle" | "top_safe";
+  highlight_color: string;
+  motion_palette: Studio3MotionEffect[];
+  transition_palette: Studio3TransitionEffect[];
+  vfx_overlays: Studio3VfxOverlay[];
+  color_look: string;
+  music_mood: string;
+  music_volume: number;
+  sfx_enabled: boolean;
+  beat_sync: boolean;
+}
+
+export interface Studio3RetentionWarning {
+  code: string;
+  severity: "info" | "warn";
+  message: string;
+  time_sec?: number | null;
+  panel_id?: string | null;
+}
+
+export interface Studio3PostPack {
+  title_options: string[];
+  description: string;
+  hashtags: string[];
+  pinned_comment: string;
+  attribution_line: string;
+  post_txt: string;
+}
+
+export interface Studio3RenderOutputs {
+  preview_mp4?: string | null;
+  final_mp4?: string | null;
+  hook_variants: { hook_index: number; hook_text: string; mp4_path: string; duration: number }[];
+  cover_path?: string | null;
+  post_txt_path?: string | null;
+  ass_path?: string | null;
+  srt_path?: string | null;
+  post_pack?: Studio3PostPack | null;
+  retention_warnings: Studio3RetentionWarning[];
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  encoder: string;
+  audio_lufs_target: number;
+  rendered_at: string;
+}
+
+export interface Studio3BatchQueueItem {
+  id: string;
+  url: string;
+  job_id?: string | null;
+  preset: Studio3PresetId;
+  preset_pack_id: string;
+  language: Studio3Language;
+  target_duration_sec: number;
+  auto_render: boolean;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  message: string;
+  created_at: string;
+}
+
+export interface Studio3PerformanceEntry {
+  id: string;
+  job_id: string;
+  title: string;
+  preset: Studio3PresetId;
+  preset_pack_id: string;
+  hook_text: string;
+  views: number;
+  avg_watch_sec: number;
+  retention_pct: number;
+  likes: number;
+  notes: string;
+  logged_at: string;
+}
+
+export type PickerFitMode = "fit_width" | "contain_blur" | "cover" | "pan_down";
+export type PickerEffectMode = "none" | "zoom_in" | "zoom_out" | "pop" | "fade" | "shake";
+
+export interface PickerSelectionItem {
+  panel_id: string;
+  order: number;
+  fit_mode: PickerFitMode;
+  effect: PickerEffectMode;
+  transition_in: Studio3TransitionEffect;
+  min_duration_s: number;
+  is_silent: boolean;
+  narration_text: string;
+  audio_path?: string | null;
+  audio_duration_s: number;
+  word_timings: Studio3ScriptWordTiming[];
+  timing_kind?: string;
+  tts_provider?: string;
+}
+
+export interface PickerSelectionDocument {
+  job_id: string;
+  tone: Studio3PresetId;
+  language: Studio3Language;
+  words_per_panel: number;
+  allow_spoilers: boolean;
+  include_sfx_ocr: boolean;
+  voice_id: string;
+  voice_engine: string;
+  voice_speed: number;
+  voice_pitch_semitones: number;
+  burn_captions?: boolean;
+  caption_style: Studio3CaptionStyleMode;
+  caption_font_name?: string;
+  caption_font_size?: number | null;
+  caption_position?: "bottom_safe" | "middle" | "top_safe";
+  music_track: string;
+  color_look: string;
+  enable_sfx: boolean;
+  speed_lines: boolean;
+  hook_text: string;
+  auto_scroll_next: boolean;
+  items: PickerSelectionItem[];
+  updated_at: string;
+}
+
+export interface PickerPanelsResponse {
+  job_id: string;
+  panels: Studio3PanelRecord[];
+  ocr_done: number;
+  ocr_total: number;
+  ocr_running: boolean;
+  selection: PickerSelectionDocument;
+  estimated_duration_s: number;
+  slots: { start_s: number; duration_s: number }[];
+}
+
+export interface StripRawSlice {
+  panel_id: string;
+  order: number;
+  y_start: number;
+  y_end: number;
+  width: number;
+  height: number;
+  ocr_text: string;
+  ocr_status: "pending" | "running" | "done" | "cached" | "failed";
+}
+
+export interface StripTileInfo {
+  filename: string;
+  y_start: number;
+  y_end: number;
+  width: number;
+  height: number;
+}
+
+export interface StripManifest {
+  job_id: string;
+  canonical_width: number;
+  total_height: number;
+  raw_slices: StripRawSlice[];
+  tiles: StripTileInfo[];
+  built_at: string;
 }
