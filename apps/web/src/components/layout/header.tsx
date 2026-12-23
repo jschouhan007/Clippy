@@ -24,6 +24,9 @@ import {
   Cloud,
   KeyRound,
   RotateCcw,
+  ExternalLink,
+  Pencil,
+  Save,
 } from "lucide-react";
 import {
   api,
@@ -35,6 +38,28 @@ import {
 } from "@/lib/api";
 import { ProviderStatus } from "@/types";
 import { useStudio } from "@/components/providers/StudioProvider";
+
+const NOTEBOOK_LINKS_STORAGE_KEY = "clipcat.notebook_links.v1";
+
+interface SavedNotebookLinks {
+  colab: string;
+  kaggle: string;
+}
+
+function normalizeNotebookUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
 
 export const Header: React.FC = () => {
   const pathname = usePathname();
@@ -53,6 +78,11 @@ export const Header: React.FC = () => {
   const [colabToken, setColabToken] = useState("");
   const [colabBusy, setColabBusy] = useState(false);
   const [colabMessage, setColabMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [savedNotebooks, setSavedNotebooks] = useState<SavedNotebookLinks>({ colab: "", kaggle: "" });
+  const [colabNotebookInput, setColabNotebookInput] = useState("");
+  const [kaggleNotebookInput, setKaggleNotebookInput] = useState("");
+  const [editingNotebooks, setEditingNotebooks] = useState(true);
+  const [notebookFeedback, setNotebookFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const refreshSystemStatus = () => {
     setRemoteConfigState(getRemoteBackendConfig());
@@ -73,6 +103,22 @@ export const Header: React.FC = () => {
     if (saved) {
       setColabUrl(saved.url);
       setColabToken(saved.token);
+    }
+    try {
+      const rawLinks = window.localStorage.getItem(NOTEBOOK_LINKS_STORAGE_KEY);
+      if (rawLinks) {
+        const parsed = JSON.parse(rawLinks) as Partial<SavedNotebookLinks>;
+        const colab = normalizeNotebookUrl(parsed.colab || "") || "";
+        const kaggle = normalizeNotebookUrl(parsed.kaggle || "") || "";
+        setSavedNotebooks({ colab, kaggle });
+        setColabNotebookInput(colab);
+        setKaggleNotebookInput(kaggle);
+        if (colab || kaggle) {
+          setEditingNotebooks(false);
+        }
+      }
+    } catch {
+      // Ignore corrupt localStorage entries
     }
     refreshSystemStatus();
     const onChanged = () => refreshSystemStatus();
@@ -157,6 +203,41 @@ export const Header: React.FC = () => {
     setColabToken("");
     setColabMessage({ kind: "ok", text: "Switched back to 100% Local backend. Reloading..." });
     window.setTimeout(() => window.location.reload(), 350);
+  };
+
+  const handleSaveNotebooks = () => {
+    const colab = normalizeNotebookUrl(colabNotebookInput);
+    const kaggle = normalizeNotebookUrl(kaggleNotebookInput);
+    if (colab === null) {
+      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) Google Colab notebook link." });
+      return;
+    }
+    if (kaggle === null) {
+      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) Kaggle notebook link." });
+      return;
+    }
+    const next: SavedNotebookLinks = { colab, kaggle };
+    try {
+      window.localStorage.setItem(NOTEBOOK_LINKS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      setNotebookFeedback({ kind: "err", text: "Could not save links in browser storage." });
+      return;
+    }
+    setSavedNotebooks(next);
+    setColabNotebookInput(colab);
+    setKaggleNotebookInput(kaggle);
+    setEditingNotebooks(!(colab || kaggle));
+    setNotebookFeedback({
+      kind: "ok",
+      text: colab || kaggle ? "Notebook links saved permanently in this browser." : "Cleared saved notebook links.",
+    });
+  };
+
+  const handleEditNotebooks = () => {
+    setColabNotebookInput(savedNotebooks.colab);
+    setKaggleNotebookInput(savedNotebooks.kaggle);
+    setEditingNotebooks(true);
+    setNotebookFeedback(null);
   };
 
   const isNavActive = (href: string) =>
@@ -469,6 +550,147 @@ export const Header: React.FC = () => {
                     >
                       <RotateCcw className="w-3 h-3" /> Use 100% Local
                     </button>
+                  )}
+                </div>
+
+                {/* Persistent Quick-Launch Links for Google Colab & Kaggle Notebooks */}
+                <div className="pt-3 mt-1 border-t border-cf-border/75 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-semibold text-cf-text">
+                        Saved GPU Notebook Links
+                      </div>
+                      <div className="text-[10px] text-cf-dim">
+                        Persists across restarts so you can open notebooks &amp; start the backend in one click
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleSaveNotebooks}
+                        disabled={!editingNotebooks}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cf-accent hover:bg-cf-accent/90 disabled:opacity-40 text-cf-accent-ink font-semibold text-[11px] cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Save className="w-3 h-3" /> Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleEditNotebooks}
+                        disabled={editingNotebooks}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cf-panel hover:bg-cf-raised disabled:opacity-40 text-cf-text border border-cf-border font-medium text-[11px] cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Pencil className="w-3 h-3" /> Edit
+                      </button>
+                    </div>
+                  </div>
+
+                  {editingNotebooks ? (
+                    <div className="grid grid-cols-1 gap-2">
+                      <label className="space-y-1">
+                        <span className="text-[10px] font-mono uppercase text-cf-muted">
+                          Google Colab Notebook Link
+                        </span>
+                        <input
+                          type="url"
+                          value={colabNotebookInput}
+                          onChange={(e) => {
+                            setColabNotebookInput(e.target.value);
+                            setNotebookFeedback(null);
+                          }}
+                          placeholder="https://colab.research.google.com/drive/..."
+                          className="w-full px-3 py-2 rounded-lg bg-cf-panel border border-cf-border text-cf-text font-mono text-[11px] focus:outline-none focus:border-cf-accent"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[10px] font-mono uppercase text-cf-muted">
+                          Kaggle Notebook Link
+                        </span>
+                        <input
+                          type="url"
+                          value={kaggleNotebookInput}
+                          onChange={(e) => {
+                            setKaggleNotebookInput(e.target.value);
+                            setNotebookFeedback(null);
+                          }}
+                          placeholder="https://www.kaggle.com/code/..."
+                          className="w-full px-3 py-2 rounded-lg bg-cf-panel border border-cf-border text-cf-text font-mono text-[11px] focus:outline-none focus:border-cf-accent"
+                        />
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2">
+                      {savedNotebooks.colab ? (
+                        <a
+                          href={savedNotebooks.colab}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel border border-cf-border hover:border-cf-accent/60 hover:bg-cf-moss/35 transition-colors group"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-mono uppercase text-cf-muted">
+                              Google Colab Notebook
+                            </div>
+                            <div className="text-[11px] font-mono text-cf-accent truncate group-hover:underline">
+                              {savedNotebooks.colab}
+                            </div>
+                          </div>
+                          <ExternalLink className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+                        </a>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel/60 border border-dashed border-cf-border text-[11px] text-cf-dim">
+                          <span>No Google Colab notebook link saved yet.</span>
+                          <button
+                            type="button"
+                            onClick={handleEditNotebooks}
+                            className="text-cf-accent hover:underline cursor-pointer shrink-0"
+                          >
+                            Add link
+                          </button>
+                        </div>
+                      )}
+
+                      {savedNotebooks.kaggle ? (
+                        <a
+                          href={savedNotebooks.kaggle}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel border border-cf-border hover:border-cf-accent/60 hover:bg-cf-moss/35 transition-colors group"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-mono uppercase text-cf-muted">
+                              Kaggle Notebook
+                            </div>
+                            <div className="text-[11px] font-mono text-cf-accent truncate group-hover:underline">
+                              {savedNotebooks.kaggle}
+                            </div>
+                          </div>
+                          <ExternalLink className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+                        </a>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel/60 border border-dashed border-cf-border text-[11px] text-cf-dim">
+                          <span>No Kaggle notebook link saved yet.</span>
+                          <button
+                            type="button"
+                            onClick={handleEditNotebooks}
+                            className="text-cf-accent hover:underline cursor-pointer shrink-0"
+                          >
+                            Add link
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {notebookFeedback && (
+                    <div
+                      className={`px-3 py-1.5 rounded-lg font-mono text-[10px] border ${
+                        notebookFeedback.kind === "ok"
+                          ? "bg-cf-moss/50 border-cf-accent/35 text-cf-accent"
+                          : "bg-cf-warn/10 border-cf-warn/40 text-cf-warn"
+                      }`}
+                    >
+                      {notebookFeedback.text}
+                    </div>
                   )}
                 </div>
               </div>
