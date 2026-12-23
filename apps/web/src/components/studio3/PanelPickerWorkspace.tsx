@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { getBrandKit } from "@/lib/brandKit";
+import { CACHE_KEYS, cacheGet, cacheSet } from "@/lib/workspaceCache";
 import { shareVideoNative } from "@/lib/youtubeUpload";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import {
@@ -261,9 +262,15 @@ export function PanelPickerWorkspace({
         customInstruction: selection.custom_instruction || "",
         narrations,
       });
-    }, 900);
+      // Full structured snapshot in IndexedDB (handles large chapters on phone & PC)
+      cacheSet(CACHE_KEYS.studio3Selection(job.job_id), {
+        selection,
+        slots,
+        estimatedDur,
+      });
+    }, 650);
     return () => window.clearTimeout(timer);
-  }, [selection, job.job_id]);
+  }, [selection, slots, estimatedDur, job.job_id]);
 
   const visiblePanels = useMemo(
     () =>
@@ -293,20 +300,55 @@ export function PanelPickerWorkspace({
   );
 
   const loadPickerState = useCallback(async () => {
+    // 1. Hydrate instantly from persistent IndexedDB snapshot so disconnects never blank the studio
+    const [cachedSel, cachedPanels] = await Promise.all([
+      cacheGet<{ selection: PickerSelectionDocument; slots: { start_s: number; duration_s: number }[]; estimatedDur: number }>(
+        CACHE_KEYS.studio3Selection(job.job_id)
+      ),
+      cacheGet<Studio3PanelRecord[]>(CACHE_KEYS.studio3Panels(job.job_id)),
+    ]);
+    if (cachedPanels?.value?.length) {
+      setPanels((prev) => (prev.length > 0 ? prev : cachedPanels.value));
+    }
+    if (cachedSel?.value?.selection) {
+      setSelection((prev) => prev || cachedSel.value.selection);
+      setSlots((prev) => (prev.length > 0 ? prev : cachedSel.value.slots || []));
+      setEstimatedDur((prev) => (prev > 0 ? prev : cachedSel.value.estimatedDur || 0));
+    }
+
+    // 2. Refresh live from GPU backend when reachable & merge cleanly
     try {
       const res = await api.getStudio3PickerPanels(job.job_id);
-      setPanels(res.panels || []);
+      const nextPanels = res.panels || [];
+      setPanels(nextPanels);
+      cacheSet(CACHE_KEYS.studio3Panels(job.job_id), nextPanels);
       setOcrDone(res.ocr_done);
       setOcrTotal(res.ocr_total);
       setOcrRunning(res.ocr_running);
-      setSelection(res.selection);
-      setSlots(res.slots || []);
-      setEstimatedDur(res.estimated_duration_s || 0);
-      if (res.selection.items.length > 0) {
+
+      const serverItems = res.selection?.items || [];
+      const cachedItems = cachedSel?.value?.selection?.items || [];
+      // If GPU restarted and lost selection while device cache still has user cuts, keep cached & prompt/sync!
+      if (serverItems.length === 0 && cachedItems.length > 0) {
+        setSelection(cachedSel!.value.selection);
+        setSlots(cachedSel!.value.slots || []);
+        setEstimatedDur(cachedSel!.value.estimatedDur || 0);
+        toast.info("Restored your saved Studio 3 selections from device cache.");
+      } else {
+        setSelection(res.selection);
+        setSlots(res.slots || []);
+        setEstimatedDur(res.estimated_duration_s || 0);
+        cacheSet(CACHE_KEYS.studio3Selection(job.job_id), {
+          selection: res.selection,
+          slots: res.slots || [],
+          estimatedDur: res.estimated_duration_s || 0,
+        });
+      }
+      if ((res.selection?.items?.length || 0) > 0) {
         setActiveItemPanelId((prev) => prev || res.selection.items[0].panel_id);
       }
     } catch {
-      setPanels((prev) => (prev.length > 0 ? prev : job.panels || []));
+      setPanels((prev) => (prev.length > 0 ? prev : cachedPanels?.value || job.panels || []));
     }
     // Intentionally scoped to job_id so clicking panels never triggers refetch loops
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -314,6 +356,11 @@ export function PanelPickerWorkspace({
 
   useEffect(() => {
     loadPickerState();
+    const onReconnect = () => {
+      loadPickerState();
+    };
+    window.addEventListener("clipcat:backend-reconnected", onReconnect);
+    return () => window.removeEventListener("clipcat:backend-reconnected", onReconnect);
   }, [loadPickerState]);
 
   // Only stitch the full Continuous Strip on-demand when the user actually opens the Continuous Strip tab

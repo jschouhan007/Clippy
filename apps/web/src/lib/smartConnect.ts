@@ -112,7 +112,7 @@ export function parseSmartConnectSnippet(raw: string): SmartConnectParsed | null
   return { url, token };
 }
 
-export async function probeTunnelHealth(timeoutMs = 7000): Promise<TunnelHealthResult> {
+export async function probeTunnelHealth(timeoutMs = 15000): Promise<TunnelHealthResult> {
   const remote = getRemoteBackendConfig();
   if (!remote) {
     return { online: false, latencyMs: null, error: "Not using remote tunnel" };
@@ -121,7 +121,8 @@ export async function probeTunnelHealth(timeoutMs = 7000): Promise<TunnelHealthR
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   const started = performance.now();
   try {
-    const res = await fetch(`${remote.url}/api/v1/providers/status`, {
+    // Hit ultra-fast zero-subprocess /api/v1/health so busy GPU renders never trigger false timeouts
+    const res = await fetch(`${remote.url}/api/v1/health`, {
       method: "GET",
       headers: { Authorization: `Bearer ${remote.token}` },
       cache: "no-store",
@@ -135,22 +136,14 @@ export async function probeTunnelHealth(timeoutMs = 7000): Promise<TunnelHealthR
         error: res.status === 401 || res.status === 403 ? "Token rejected" : `HTTP ${res.status}`,
       };
     }
-    const data = (await res.json()) as {
-      hw_encoder?: string;
-      cuda_available?: boolean;
-      whisper_device?: string;
-    };
     return {
       online: true,
       latencyMs,
-      encoder: data.hw_encoder,
-      cudaAvailable: data.cuda_available,
-      whisperDevice: data.whisper_device,
     };
   } catch (err) {
     const msg =
       err instanceof DOMException && err.name === "AbortError"
-        ? "Tunnel timed out"
+        ? "Tunnel timed out (busy)"
         : "Tunnel unreachable";
     return { online: false, latencyMs: null, error: msg };
   } finally {

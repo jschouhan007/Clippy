@@ -23,6 +23,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { CACHE_KEYS, cacheGet, cacheSet } from "@/lib/workspaceCache";
 import {
   Studio3BatchQueueItem,
   Studio3Capabilities,
@@ -80,15 +81,22 @@ export default function Studio3HubPage() {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshData = async () => {
+    const cachedJobs = await cacheGet<Studio3Job[]>(CACHE_KEYS.studio3Jobs);
+    if (cachedJobs?.value?.length) {
+      setJobs((prev) => (prev.length === 0 ? cachedJobs.value : prev));
+    }
     try {
       const [c, j, b, pf] = await Promise.all([
         api.getStudio3Config().catch(() => null),
-        api.listStudio3Jobs().catch(() => []),
+        api.listStudio3Jobs().catch(() => null),
         api.getStudio3BatchQueue().catch(() => ({ items: [] })),
         api.getStudio3PerformanceLog().catch(() => null),
       ]);
       if (c) setCaps(c);
-      setJobs(j);
+      if (j) {
+        setJobs(j);
+        cacheSet(CACHE_KEYS.studio3Jobs, j);
+      }
       setBatchItems(b.items || []);
       if (pf) setPerfStats({ by_preset: pf.by_preset, by_pack: pf.by_pack });
     } finally {
@@ -98,6 +106,9 @@ export default function Studio3HubPage() {
 
   useEffect(() => {
     refreshData();
+    const onReconnect = () => refreshData();
+    window.addEventListener("clipcat:backend-reconnected", onReconnect);
+    return () => window.removeEventListener("clipcat:backend-reconnected", onReconnect);
   }, []);
 
   useEffect(() => {

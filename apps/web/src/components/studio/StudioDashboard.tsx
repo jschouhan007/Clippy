@@ -21,6 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { CACHE_KEYS, cacheGet, cacheSet } from "@/lib/workspaceCache";
 import { formatDurationHuman } from "@/lib/eta";
 import { AnalyticsSummary, Project, ProviderStatus } from "@/types";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,14 @@ export const StudioDashboard: React.FC = () => {
   >("all");
 
   const loadDashboard = async (silent = false) => {
-    if (!silent) setLoading(true);
+    if (!silent) {
+      setLoading(true);
+      // Hydrate immediately from persistent IndexedDB cache so disconnects never blank the list
+      const cached = await cacheGet<Project[]>(CACHE_KEYS.studio1Projects);
+      if (cached?.value?.length) {
+        setProjects((prev) => (prev.length === 0 ? cached.value : prev));
+      }
+    }
     try {
       const [projs, sum, status] = await Promise.all([
         api.listProjects(),
@@ -48,11 +56,12 @@ export const StudioDashboard: React.FC = () => {
         api.getProviderStatus().catch(() => null),
       ]);
       setProjects(projs);
+      cacheSet(CACHE_KEYS.studio1Projects, projs);
       if (sum) setAnalytics(sum);
       if (status) setProviderStatus(status);
     } catch (err) {
       if (!silent) {
-        toast.error(err instanceof Error ? err.message : "Failed to load projects");
+        toast.error(err instanceof Error ? err.message : "Failed to load projects (showing cached list if available)");
       }
     } finally {
       if (!silent) setLoading(false);
@@ -61,6 +70,9 @@ export const StudioDashboard: React.FC = () => {
 
   useEffect(() => {
     loadDashboard();
+    const onReconnect = () => loadDashboard(true);
+    window.addEventListener("clipcat:backend-reconnected", onReconnect);
+    return () => window.removeEventListener("clipcat:backend-reconnected", onReconnect);
   }, []);
 
   useEffect(() => {

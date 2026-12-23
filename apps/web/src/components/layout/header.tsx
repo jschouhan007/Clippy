@@ -239,9 +239,11 @@ export const Header: React.FC = () => {
       setStatus(info);
       setColabMessage({
         kind: "ok",
-        text: `Colab T4 active (${info.hw_encoder || "GPU"}). Reloading studio...`,
+        text: `Colab T4 connected (${info.hw_encoder || "GPU"})! Your studio edits & cached data stayed intact.`,
       });
-      window.setTimeout(() => window.location.reload(), 400);
+      // Notify open studios to re-sync seamlessly WITHOUT wiping state via full page reload
+      window.dispatchEvent(new CustomEvent("clipcat:backend-reconnected"));
+      window.setTimeout(() => setShowDiag(false), 650);
     } catch (err) {
       setColabMessage({
         kind: "err",
