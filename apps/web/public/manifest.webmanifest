@@ -1,0 +1,43 @@
+{
+  "name": "ClipCat AI — Shorts Studio",
+  "short_name": "ClipCat",
+  "description": "Mobile-adaptive AI video clipping, narration, Manhwa Reel Creator & direct YouTube Shorts publishing.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0A0D0E",
+  "theme_color": "#0A0D0E",
+  "categories": ["video", "productivity", "multimedia"],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Studio 1 — Clip Finder",
+      "short_name": "Studio 1",
+      "url": "/"
+    },
+    {
+      "name": "Studio 2 — AI Narration",
+      "short_name": "Studio 2",
+      "url": "/studio-2"
+    },
+    {
+      "name": "Studio 3 — Manhwa Reels",
+      "short_name": "Studio 3",
+      "url": "/studio-3"
+    }
+  ]
+}

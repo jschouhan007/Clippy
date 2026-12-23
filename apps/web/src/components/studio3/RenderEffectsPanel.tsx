@@ -19,6 +19,7 @@ import {
   Smartphone,
   Sparkles,
   Upload,
+  Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import {
@@ -96,6 +97,7 @@ interface RenderEffectsPanelProps {
   onTimelineChange: (tl: Studio3TimelineEdit, warns: Studio3RetentionWarning[]) => void;
   onJobUpdate: (job: Studio3Job) => void;
   onOpenSendToPhone: (videoUrl: string) => void;
+  onOpenYouTube?: (videoUrl: string) => void;
 }
 
 export function RenderEffectsPanel({
@@ -108,6 +110,7 @@ export function RenderEffectsPanel({
   onTimelineChange,
   onJobUpdate,
   onOpenSendToPhone,
+  onOpenYouTube,
 }: RenderEffectsPanelProps) {
   const { toast } = useStudio();
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
@@ -896,7 +899,7 @@ export function RenderEffectsPanel({
             className="w-full max-h-[320px] rounded-xl bg-black border border-cf-border"
           />
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <a
               href={activeVideoUrl}
               download={`${job.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}.mp4`}
@@ -909,6 +912,12 @@ export function RenderEffectsPanel({
               <Smartphone className="w-3.5 h-3.5" />
               Send to Phone
             </Button>
+            {onOpenYouTube && (
+              <Button size="sm" variant="secondary" onClick={() => onOpenYouTube(activeVideoUrl)}>
+                <Youtube className="w-3.5 h-3.5 text-red-400" />
+                YouTube
+              </Button>
+            )}
           </div>
 
           {out.hook_variants.length > 0 && (

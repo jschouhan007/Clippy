@@ -38,6 +38,7 @@ import {
   Trash2,
   Undo2,
   Wand2,
+  Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { PanelGalleryModal } from "@/components/studio3/PanelGalleryModal";
@@ -47,6 +48,7 @@ import { RenderEffectsPanel } from "@/components/studio3/RenderEffectsPanel";
 import { ScriptVoicePanel } from "@/components/studio3/ScriptVoicePanel";
 import { StoryAnalysisPanel } from "@/components/studio3/StoryAnalysisPanel";
 import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
+import { YouTubePostModal, YouTubePostTarget } from "@/components/studio/YouTubePostModal";
 import {
   Studio3AnalysisDocument,
   Studio3AspectRatio,
@@ -379,6 +381,7 @@ export default function Studio3WorkspacePage() {
   const [timelineDoc, setTimelineDoc] = useState<Studio3TimelineEdit | null>(null);
   const [retentionWarnings, setRetentionWarnings] = useState<Studio3RetentionWarning[]>([]);
   const [sendPhoneTarget, setSendPhoneTarget] = useState<SendToPhoneTarget | null>(null);
+  const [youtubeTarget, setYoutubeTarget] = useState<YouTubePostTarget | null>(null);
   const [duplicating, setDuplicating] = useState(false);
   const [creatingPart2, setCreatingPart2] = useState(false);
   const [scraperProfile, setScraperProfile] = useState<"auto" | "aggressive_scroll" | "conservative">("auto");
@@ -1339,6 +1342,21 @@ export default function Studio3WorkspacePage() {
               sourceStudio: "Studio 3",
             });
           }}
+          onOpenYouTube={(videoUrl) => {
+            const out = job.render_outputs;
+            setYoutubeTarget({
+              jobId: job.job_id,
+              clipIndex: 0,
+              title: job.source_attribution.title || job.name,
+              defaultCaption: out?.post_pack?.post_txt || out?.post_pack?.description || "",
+              videoUrlOverride: videoUrl,
+              coverUrlOverride: out?.cover_path
+                ? api.getStudio3OutputUrl(job.job_id, out.cover_path, out.rendered_at)
+                : null,
+              postPackText: out?.post_pack?.post_txt || "",
+              sourceStudio: "Studio 3",
+            });
+          }}
         />
       ) : (
         <>
@@ -2025,6 +2043,21 @@ export default function Studio3WorkspacePage() {
                   sourceStudio: "Studio 3",
                 });
               }}
+              onOpenYouTube={(videoUrl) => {
+                const out = job.render_outputs;
+                setYoutubeTarget({
+                  jobId: job.job_id,
+                  clipIndex: 0,
+                  title: job.source_attribution.title || job.name,
+                  defaultCaption: out?.post_pack?.post_txt || out?.post_pack?.description || "",
+                  videoUrlOverride: videoUrl,
+                  coverUrlOverride: out?.cover_path
+                    ? api.getStudio3OutputUrl(job.job_id, out.cover_path, out.rendered_at)
+                    : null,
+                  postPackText: out?.post_pack?.post_txt || "",
+                  sourceStudio: "Studio 3",
+                });
+              }}
             />
           )}
         </Card>
@@ -2047,7 +2080,7 @@ export default function Studio3WorkspacePage() {
                 : "Follow Next Steps above to prepare audio & video"}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={isBusy}
@@ -2081,6 +2114,31 @@ export default function Studio3WorkspacePage() {
             >
               <Smartphone className="w-3.5 h-3.5" />
               Send to Phone
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!job.render_outputs?.final_mp4 && !job.render_outputs?.preview_mp4}
+              onClick={() => {
+                const out = job.render_outputs;
+                const mp4 = out?.final_mp4 || out?.preview_mp4;
+                if (!mp4 || !out) return;
+                setYoutubeTarget({
+                  jobId: job.job_id,
+                  clipIndex: 0,
+                  title: job.source_attribution.title || job.name,
+                  defaultCaption: out.post_pack?.post_txt || out.post_pack?.description || "",
+                  videoUrlOverride: api.getStudio3OutputUrl(job.job_id, mp4, out.rendered_at),
+                  coverUrlOverride: out.cover_path
+                    ? api.getStudio3OutputUrl(job.job_id, out.cover_path, out.rendered_at)
+                    : null,
+                  postPackText: out.post_pack?.post_txt || "",
+                  sourceStudio: "Studio 3",
+                });
+              }}
+            >
+              <Youtube className="w-3.5 h-3.5 text-red-400" />
+              YouTube
             </Button>
           </div>
         </div>
@@ -2224,6 +2282,12 @@ export default function Studio3WorkspacePage() {
         <SendToPhoneModal
           target={sendPhoneTarget}
           onClose={() => setSendPhoneTarget(null)}
+        />
+      )}
+      {youtubeTarget && (
+        <YouTubePostModal
+          target={youtubeTarget}
+          onClose={() => setYoutubeTarget(null)}
         />
       )}
 

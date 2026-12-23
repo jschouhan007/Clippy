@@ -29,6 +29,7 @@ import {
   Volume2,
   Wand2,
   X,
+  Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { CAPTION_STYLE_OPTIONS, getCaptionStyleMeta } from "@/lib/styles";
@@ -53,6 +54,7 @@ interface PanelPickerWorkspaceProps {
   job: Studio3Job;
   onJobUpdate: (job: Studio3Job) => void;
   onOpenSendToPhone: (videoUrl: string) => void;
+  onOpenYouTube?: (videoUrl: string) => void;
 }
 
 const FIT_MODES: { id: PickerFitMode; label: string }[] = [
@@ -137,6 +139,7 @@ export function PanelPickerWorkspace({
   job,
   onJobUpdate,
   onOpenSendToPhone,
+  onOpenYouTube,
 }: PanelPickerWorkspaceProps) {
   const { toast } = useStudio();
 
@@ -993,17 +996,17 @@ export function PanelPickerWorkspace({
       {/* Main Picker Grid: Fixed 9:16 Picker Frame (Left/Center) + Narration/Inspector (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT: Fixed 9:16 Scrollable Panel Picker */}
-        <Card className="lg:col-span-5 p-4 flex flex-col items-center space-y-3">
-          <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-1.5">
-              <div className="inline-flex flex-wrap p-0.5 rounded-lg bg-cf-deep border border-cf-border">
+        <Card className="lg:col-span-5 p-3 sm:p-4 flex flex-col items-center space-y-2.5 sm:space-y-3 min-w-0">
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 w-full sm:w-auto">
+              <div className="inline-flex flex-nowrap sm:flex-wrap overflow-x-auto cf-no-scrollbar max-w-full p-0.5 rounded-lg bg-cf-deep border border-cf-border">
                 <button
                   type="button"
                   onClick={(e) => {
                     e.currentTarget.blur();
                     setPickerViewMode("free");
                   }}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                  className={`shrink-0 whitespace-nowrap px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md text-[11px] font-medium transition ${
                     pickerViewMode === "free" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
                   }`}
                   title="Fastest mode: scroll individual panels flush and stitch ONLY what you capture"
@@ -1016,7 +1019,7 @@ export function PanelPickerWorkspace({
                     e.currentTarget.blur();
                     setPickerViewMode("strip");
                   }}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                  className={`shrink-0 whitespace-nowrap px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md text-[11px] font-medium transition ${
                     pickerViewMode === "strip" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
                   }`}
                 >
@@ -1028,7 +1031,7 @@ export function PanelPickerWorkspace({
                     e.currentTarget.blur();
                     setPickerViewMode("panels");
                   }}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                  className={`shrink-0 whitespace-nowrap px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md text-[11px] font-medium transition ${
                     pickerViewMode === "panels" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
                   }`}
                 >
@@ -1040,7 +1043,7 @@ export function PanelPickerWorkspace({
                     e.currentTarget.blur();
                     setPickerViewMode("selected");
                   }}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                  className={`shrink-0 whitespace-nowrap px-2.5 sm:px-2 py-1.5 sm:py-1 rounded-md text-[11px] font-medium transition ${
                     pickerViewMode === "selected" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
                   }`}
                 >
@@ -1178,11 +1181,17 @@ export function PanelPickerWorkspace({
             </div>
           )}
 
-          {/* FIXED 9:16 CONTAINER — never resizes while scrolling */}
-          <div
-            className="relative bg-[#07090b] border-2 border-cf-border rounded-2xl overflow-hidden shadow-[0_12px_36px_-12px_rgba(0,0,0,0.85)]"
-            style={{ aspectRatio: "9 / 16", height: "min(72vh, 580px)" }}
-          >
+          {/* FIXED 9:16 CONTAINER — compact Android phone simulator on mobile, exact 72vh/580px on PC */}
+          <div className="relative bg-[#07090b] border-[3px] md:border-2 border-cf-border/95 md:border-cf-border rounded-[28px] md:rounded-2xl overflow-hidden shadow-[0_14px_38px_-12px_rgba(0,0,0,0.88)] md:shadow-[0_12px_36px_-12px_rgba(0,0,0,0.85)] h-[50dvh] max-h-[430px] md:max-h-none md:h-[min(72vh,580px)] w-auto aspect-[9/16] mx-auto">
+            {/* Subtle Android punch-hole camera bar (mobile only, PC untouched) */}
+            <div
+              aria-hidden="true"
+              className="md:hidden pointer-events-none absolute top-1.5 inset-x-0 z-20 flex justify-center"
+            >
+              <div className="w-12 h-2.5 rounded-full bg-black/75 border border-white/10 flex items-center justify-center">
+                <span className="w-1.5 h-1.5 rounded-full bg-neutral-700" />
+              </div>
+            </div>
             {browserPlaying && playingPanel ? (
               <div className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden">
                 <style>{`@keyframes cfPanDown { 0% { object-position: 50% 0%; } 100% { object-position: 50% 100%; } }`}</style>
@@ -2514,7 +2523,7 @@ export function PanelPickerWorkspace({
                     src={outUrl}
                     className="w-full max-h-[260px] rounded-xl bg-black border border-cf-border"
                   />
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <a
                       href={outUrl}
                       download={`${job.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}_reel.mp4`}
@@ -2527,6 +2536,12 @@ export function PanelPickerWorkspace({
                       <Smartphone className="w-3.5 h-3.5" />
                       Send to Phone
                     </Button>
+                    {onOpenYouTube && (
+                      <Button size="sm" variant="secondary" onClick={() => onOpenYouTube(outUrl)}>
+                        <Youtube className="w-3.5 h-3.5 text-red-400" />
+                        YouTube
+                      </Button>
+                    )}
                   </div>
                 </div>
               )}

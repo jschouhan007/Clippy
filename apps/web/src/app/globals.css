@@ -44,6 +44,8 @@ html.dark {
 
 html {
   overscroll-behavior-y: contain;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
@@ -56,9 +58,29 @@ body {
   font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Plus Jakarta Sans", "Nunito Sans", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   line-height: 1.5;
   letter-spacing: -0.006em;
-  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: clip;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
+
+.cf-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.cf-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 h1,

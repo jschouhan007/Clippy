@@ -23,9 +23,11 @@ import {
   Check,
   Cpu,
   Smartphone,
+  Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
+import { YouTubePostModal, YouTubePostTarget } from "@/components/studio/YouTubePostModal";
 import { useProgressEta } from "@/lib/eta";
 import { CAPTION_STYLE_OPTIONS, getCaptionStyleMeta } from "@/lib/styles";
 import {
@@ -179,6 +181,7 @@ export default function ProjectStudio2Page() {
   const [autoAuditionPace, setAutoAuditionPace] = useState<boolean>(true);
   const [latestJob, setLatestJob] = useState<RenderJob | null>(null);
   const [phoneTarget, setPhoneTarget] = useState<SendToPhoneTarget | null>(null);
+  const [youtubeTarget, setYoutubeTarget] = useState<YouTubePostTarget | null>(null);
 
   const isJobActive = latestJob?.status === "pending" || latestJob?.status === "running";
   const jobEta = useProgressEta(
@@ -918,7 +921,7 @@ export default function ProjectStudio2Page() {
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         size="sm"
                         variant="secondary"
@@ -936,6 +939,26 @@ export default function ProjectStudio2Page() {
                       >
                         <Smartphone className="w-3.5 h-3.5 text-cf-accent" />
                         Send to phone
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          setYoutubeTarget({
+                            jobId: latestJob.id,
+                            clipIndex: 0,
+                            title: plan?.title || `${project.name} · Narrated Reel`,
+                            defaultCaption:
+                              plan?.hook_headline ||
+                              plan?.beats?.[0]?.narration_text?.slice(0, 220) ||
+                              "",
+                            sourceStudio: "Studio 2",
+                          })
+                        }
+                        title="Publish MP4 directly to YouTube"
+                      >
+                        <Youtube className="w-3.5 h-3.5 text-red-400" />
+                        YouTube
                       </Button>
                       <a
                         href={api.getDownloadUrl(latestJob.id, 0)}
@@ -1548,6 +1571,9 @@ export default function ProjectStudio2Page() {
       />
       {phoneTarget && (
         <SendToPhoneModal target={phoneTarget} onClose={() => setPhoneTarget(null)} />
+      )}
+      {youtubeTarget && (
+        <YouTubePostModal target={youtubeTarget} onClose={() => setYoutubeTarget(null)} />
       )}
     </div>
   );

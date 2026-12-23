@@ -34,6 +34,7 @@ import {
   Eye,
   ChevronDown,
   Smartphone,
+  Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useProgressEta } from "@/lib/eta";
@@ -78,6 +79,7 @@ import { EffectsMotionStudio } from "@/components/studio/EffectsMotionStudio";
 import { ExportBundlePanel } from "@/components/studio/ExportBundlePanel";
 import { PresetModal } from "@/components/studio/PresetModal";
 import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
+import { YouTubePostModal, YouTubePostTarget } from "@/components/studio/YouTubePostModal";
 
 const PLATFORMS = [
   { id: "tiktok", label: "TikTok · 9:16", dims: "1080×1920" },
@@ -186,6 +188,7 @@ function ProjectStudioContent() {
   const [suggesting, setSuggesting] = useState(false);
   const [startingRender, setStartingRender] = useState(false);
   const [phoneTarget, setPhoneTarget] = useState<SendToPhoneTarget | null>(null);
+  const [youtubeTarget, setYoutubeTarget] = useState<YouTubePostTarget | null>(null);
   const [fxPreview, setFxPreview] = useState<FxPreview | null>(null);
   const [showFxDetails, setShowFxDetails] = useState(false);
   const [liveGradePreview, setLiveGradePreview] = useState(true);
@@ -1228,11 +1231,11 @@ function ProjectStudioContent() {
                             )}
                           </div>
 
-                          <div className="flex items-center gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
                             <a
                               href={api.getDownloadUrl(latestJob.id, idx)}
                               download={`clip_${idx + 1}.mp4`}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-raised hover:bg-cf-accent hover:text-cf-accent-ink border border-cf-border text-xs font-semibold text-cf-text transition-colors"
+                              className="flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-raised hover:bg-cf-accent hover:text-cf-accent-ink border border-cf-border text-xs font-semibold text-cf-text transition-colors"
                             >
                               <Download className="w-3.5 h-3.5" /> Download
                             </a>
@@ -1255,6 +1258,27 @@ function ProjectStudioContent() {
                               title="Send byte-identical MP4 directly to your Android PWA"
                             >
                               <Smartphone className="w-3.5 h-3.5" /> Phone
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matchedClip = clips.find((c) => c.id === meta?.clip_id) || clips[idx];
+                                setYoutubeTarget({
+                                  jobId: latestJob.id,
+                                  clipIndex: idx,
+                                  title: meta?.label || matchedClip?.hook_caption || meta?.clip_id || `Clip #${idx + 1}`,
+                                  defaultCaption:
+                                    meta?.hook_text ||
+                                    matchedClip?.hook_caption ||
+                                    matchedClip?.text?.slice(0, 220) ||
+                                    "",
+                                  sourceStudio: "Studio 1",
+                                });
+                              }}
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-cf-panel border border-cf-border text-xs font-semibold text-red-400 hover:border-red-500/55 transition-colors"
+                              title="Publish MP4 directly to YouTube"
+                            >
+                              <Youtube className="w-3.5 h-3.5" /> YouTube
                             </button>
                             <button
                               type="button"
@@ -2639,6 +2663,9 @@ function ProjectStudioContent() {
       />
       {phoneTarget && (
         <SendToPhoneModal target={phoneTarget} onClose={() => setPhoneTarget(null)} />
+      )}
+      {youtubeTarget && (
+        <YouTubePostModal target={youtubeTarget} onClose={() => setYoutubeTarget(null)} />
       )}
     </div>
   );

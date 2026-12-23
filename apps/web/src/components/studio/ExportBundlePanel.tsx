@@ -1,13 +1,14 @@
 "use client";
 
 import React, { useState } from "react";
-import { Archive, Download, Film, FolderOpen, Copy, CheckCircle2, Smartphone } from "lucide-react";
+import { Archive, Download, Film, FolderOpen, Copy, CheckCircle2, Smartphone, Youtube } from "lucide-react";
 import { api } from "@/lib/api";
 import { CandidateClip, RenderJob } from "@/types";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/providers/StudioProvider";
 import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
+import { YouTubePostModal, YouTubePostTarget } from "@/components/studio/YouTubePostModal";
 
 interface ExportBundlePanelProps {
   latestJob: RenderJob | null;
@@ -20,6 +21,7 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
 }) => {
   const { toast } = useStudio();
   const [phoneTarget, setPhoneTarget] = useState<SendToPhoneTarget | null>(null);
+  const [youtubeTarget, setYoutubeTarget] = useState<YouTubePostTarget | null>(null);
   const hasDoneRender = Boolean(
     latestJob && latestJob.status === "done" && latestJob.output_paths.length > 0
   );
@@ -108,7 +110,7 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
                     )}
                     <div className="text-[11px] font-mono text-cf-dim truncate">{filePath}</div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <Button
                       size="sm"
                       variant="secondary"
@@ -134,6 +136,22 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
                     >
                       <Smartphone className="w-3.5 h-3.5 text-cf-accent" /> Send to phone
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setYoutubeTarget({
+                          jobId: latestJob.id,
+                          clipIndex: idx,
+                          title: manifestClip?.label || match?.hook_caption || `Clip #${idx + 1}`,
+                          defaultCaption: match?.hook_caption || match?.text?.slice(0, 220) || "",
+                          sourceStudio: "Studio 1",
+                        })
+                      }
+                      title="Publish MP4 directly to YouTube"
+                    >
+                      <Youtube className="w-3.5 h-3.5 text-red-400" /> YouTube
+                    </Button>
                     <a href={api.getDownloadUrl(latestJob.id, idx)} download>
                       <Button size="sm">
                         <Download className="w-3.5 h-3.5" /> MP4
@@ -148,6 +166,9 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
       </Card>
       {phoneTarget && (
         <SendToPhoneModal target={phoneTarget} onClose={() => setPhoneTarget(null)} />
+      )}
+      {youtubeTarget && (
+        <YouTubePostModal target={youtubeTarget} onClose={() => setYoutubeTarget(null)} />
       )}
     </div>
   );

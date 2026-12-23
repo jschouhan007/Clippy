@@ -159,23 +159,25 @@ export const Header: React.FC = () => {
     window.setTimeout(() => window.location.reload(), 350);
   };
 
+  const isNavActive = (href: string) =>
+    href === "/"
+      ? pathname === "/" ||
+        pathname === "/studio" ||
+        (pathname?.startsWith("/projects") &&
+          !pathname?.includes("/studio-2") &&
+          !pathname?.startsWith("/projects/new"))
+      : href === "/studio-2"
+      ? pathname === "/studio-2" || Boolean(pathname?.includes("/studio-2"))
+      : href === "/studio-3"
+      ? pathname === "/studio-3" || Boolean(pathname?.startsWith("/studio-3/"))
+      : Boolean(pathname?.startsWith(href));
+
   const navLink = (
     href: string,
     label: string,
     Icon: React.ComponentType<{ className?: string }>
   ) => {
-    const active =
-      href === "/"
-        ? pathname === "/" ||
-          pathname === "/studio" ||
-          (pathname?.startsWith("/projects") &&
-            !pathname?.includes("/studio-2") &&
-            !pathname?.startsWith("/projects/new"))
-        : href === "/studio-2"
-        ? pathname === "/studio-2" || Boolean(pathname?.includes("/studio-2"))
-        : href === "/studio-3"
-        ? pathname === "/studio-3" || Boolean(pathname?.startsWith("/studio-3/"))
-        : pathname?.startsWith(href);
+    const active = isNavActive(href);
     return (
       <Link
         href={href}
@@ -191,16 +193,37 @@ export const Header: React.FC = () => {
     );
   };
 
+  const mobileTabLink = (
+    href: string,
+    label: string,
+    Icon: React.ComponentType<{ className?: string }>
+  ) => {
+    const active = isNavActive(href);
+    return (
+      <Link
+        href={href}
+        className={`flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-xl text-[10px] font-medium transition-colors min-w-0 ${
+          active
+            ? "text-cf-accent bg-cf-moss/55"
+            : "text-cf-muted hover:text-cf-text"
+        }`}
+      >
+        <Icon className={`w-4 h-4 shrink-0 ${active ? "text-cf-accent" : ""}`} />
+        <span className="truncate max-w-full leading-tight">{label}</span>
+      </Link>
+    );
+  };
+
   const isHybrid = status?.active_tier === "hybrid" && !status.local_only;
   const isRemoteColab = Boolean(remoteConfig || status?.remote_mode);
 
   return (
     <>
-      <header className="border-b border-cf-border/80 bg-cf-bg/85 backdrop-blur-xl sticky top-0 z-50">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4 lg:gap-6 min-w-0">
-            <Link href="/" className="flex items-center gap-2.5 group shrink-0">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cf-moss to-cf-raised border border-cf-accent/45 flex items-center justify-center transition-all duration-200 group-hover:border-cf-accent/80 group-hover:shadow-[0_0_20px_-6px_rgb(var(--cf-accent)/0.6)]">
+      <header className="border-b border-cf-border/80 bg-cf-bg/85 backdrop-blur-xl sticky top-0 z-50 pt-[env(safe-area-inset-top)]">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-2 md:gap-4">
+          <div className="flex items-center gap-3 md:gap-4 lg:gap-6 min-w-0">
+            <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group shrink-0">
+              <div className="w-8 h-8 md:w-9 md:h-9 rounded-xl bg-gradient-to-br from-cf-moss to-cf-raised border border-cf-accent/45 flex items-center justify-center transition-all duration-200 group-hover:border-cf-accent/80 group-hover:shadow-[0_0_20px_-6px_rgb(var(--cf-accent)/0.6)]">
                 <Sparkles className="w-4 h-4 text-cf-accent" />
               </div>
               <div className="leading-none flex flex-col gap-0.5">
@@ -208,7 +231,7 @@ export const Header: React.FC = () => {
                   <span className="font-bold text-base sm:text-[17px] tracking-[-0.03em] text-cf-text">
                     ClipCat
                   </span>
-                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-cf-moss border border-cf-accent/35 text-cf-accent">
+                  <span className="font-mono text-[9px] sm:text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-cf-moss border border-cf-accent/35 text-cf-accent">
                     {isRemoteColab ? "COLAB T4" : isHybrid ? "HYBRID AI" : "OFFLINE"}
                   </span>
                 </div>
@@ -218,7 +241,7 @@ export const Header: React.FC = () => {
               </div>
             </Link>
 
-            <nav className="flex items-center gap-1 p-1 rounded-full bg-cf-panel/80 border border-cf-border/80">
+            <nav className="hidden md:flex items-center gap-1 p-1 rounded-full bg-cf-panel/80 border border-cf-border/80">
               {navLink("/", "Studio 1", Video)}
               {navLink("/studio-2", "Studio 2", Mic)}
               {navLink("/studio-3", "Studio 3", BookOpen)}
@@ -228,11 +251,11 @@ export const Header: React.FC = () => {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={openDiagnostics}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono border transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] font-mono border transition-all cursor-pointer ${
                 isRemoteColab
                   ? "bg-cf-moss/90 border-cf-accent/50 text-cf-accent hover:border-cf-accent"
                   : "bg-cf-panel/90 border-cf-border/90 text-cf-muted hover:text-cf-text hover:border-cf-accent/40"
@@ -295,7 +318,8 @@ export const Header: React.FC = () => {
 
             <Link
               href="/projects/new"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-cf-accent hover:bg-cf-accent/90 active:scale-[0.98] text-cf-accent-ink text-xs sm:text-[13px] font-semibold shadow-[0_1px_0_0_rgba(255,255,255,0.28)_inset,0_6px_18px_-6px_rgb(var(--cf-accent)/0.55)] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/55"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-2 rounded-full bg-cf-accent hover:bg-cf-accent/90 active:scale-[0.98] text-cf-accent-ink text-xs sm:text-[13px] font-semibold shadow-[0_1px_0_0_rgba(255,255,255,0.28)_inset,0_6px_18px_-6px_rgb(var(--cf-accent)/0.55)] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/55"
+              aria-label="Import Video"
             >
               <Plus className="w-4 h-4" />
               <span className="hidden sm:inline">Import Video</span>
@@ -303,6 +327,21 @@ export const Header: React.FC = () => {
           </div>
         </div>
       </header>
+
+      {/* Mobile Bottom Navigation Bar (Android / Motorola Edge 40 Neo thumb zone; hidden on md+ PC) */}
+      <nav
+        aria-label="Mobile Navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-cf-border/85 bg-cf-bg/92 backdrop-blur-xl px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="grid grid-cols-6 gap-0.5 max-w-lg mx-auto">
+          {mobileTabLink("/", "Studio 1", Video)}
+          {mobileTabLink("/studio-2", "Studio 2", Mic)}
+          {mobileTabLink("/studio-3", "Studio 3", BookOpen)}
+          {mobileTabLink("/face-trainer", "Trainer", ScanFace)}
+          {mobileTabLink("/presets", "Presets", Palette)}
+          {mobileTabLink("/analytics", "Stats", BarChart3)}
+        </div>
+      </nav>
 
       {showDiag && (
         <div
