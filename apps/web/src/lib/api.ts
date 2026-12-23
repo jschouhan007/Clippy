@@ -107,9 +107,25 @@ export function mediaUrl(endpoint: string): string {
   return `${base}${sep}token=${encodeURIComponent(remote.token)}`;
 }
 
+function tunnelBypassHeaders(originUrl: string): Record<string, string> {
+  const lower = (originUrl || "").toLowerCase();
+  const out: Record<string, string> = {};
+  if (lower.includes("ngrok")) {
+    out["ngrok-skip-browser-warning"] = "true";
+  }
+  if (lower.includes("pinggy")) {
+    out["X-Pinggy-No-Screen"] = "true";
+  }
+  return out;
+}
+
 function getAuthHeaders(): Record<string, string> {
   const remote = getRemoteBackendConfig();
-  return remote?.token ? { Authorization: `Bearer ${remote.token}` } : {};
+  if (!remote?.token) return {};
+  return {
+    Authorization: `Bearer ${remote.token}`,
+    ...tunnelBypassHeaders(remote.url),
+  };
 }
 
 export async function testRemoteBackend(cfg: RemoteBackendConfig): Promise<ProviderStatus> {
@@ -123,6 +139,7 @@ export async function testRemoteBackend(cfg: RemoteBackendConfig): Promise<Provi
     headers: {
       Accept: "application/json",
       Authorization: `Bearer ${token}`,
+      ...tunnelBypassHeaders(url),
     },
   });
   if (!res.ok) {

@@ -122,9 +122,13 @@ export async function probeTunnelHealth(timeoutMs = 15000): Promise<TunnelHealth
   const started = performance.now();
   try {
     // Hit ultra-fast zero-subprocess /api/v1/health so busy GPU renders never trigger false timeouts
+    const extra: Record<string, string> = {};
+    const low = remote.url.toLowerCase();
+    if (low.includes("ngrok")) extra["ngrok-skip-browser-warning"] = "true";
+    if (low.includes("pinggy")) extra["X-Pinggy-No-Screen"] = "true";
     const res = await fetch(`${remote.url}/api/v1/health`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${remote.token}` },
+      headers: { Authorization: `Bearer ${remote.token}`, ...extra },
       cache: "no-store",
       signal: controller.signal,
     });
