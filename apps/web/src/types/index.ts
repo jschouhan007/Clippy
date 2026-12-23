@@ -1623,6 +1623,9 @@ export interface PickerSelectionItem {
   min_duration_s: number;
   is_silent: boolean;
   narration_text: string;
+  caption_text?: string;
+  voice_override?: string | null;
+  emotion?: string;
   audio_path?: string | null;
   audio_duration_s: number;
   word_timings: Studio3ScriptWordTiming[];
@@ -1643,6 +1646,8 @@ export interface PickerSelectionDocument {
   voice_engine: string;
   voice_speed: number;
   voice_pitch_semitones: number;
+  pronunciation_dict?: Record<string, string>;
+  outro_text?: string;
   burn_captions?: boolean;
   caption_style: Studio3CaptionStyleMode;
   caption_font_name?: string;

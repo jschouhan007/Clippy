@@ -70,6 +70,7 @@ export default function Studio3HubPage() {
   const [batchUrlsText, setBatchUrlsText] = useState("");
   const [batchItems, setBatchItems] = useState<Studio3BatchQueueItem[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [groupBySeries, setGroupBySeries] = useState(true);
   const [perfStats, setPerfStats] = useState<{
     by_preset: { preset: string; videos: number; avg_views: number; avg_retention_pct: number }[];
     by_pack: { preset_pack_id: string; videos: number; avg_views: number; avg_retention_pct: number }[];
@@ -506,88 +507,148 @@ export default function Studio3HubPage() {
             <p>Paste a chapter URL above or drop local images/ZIP/PDF to create your first manhwa project.</p>
           </Card>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {jobs.map((job) => {
-              const keptCount = job.panels.filter((p) => p.kept).length;
-              const isErr = job.status === "failed";
-              const isDone = job.status === "done";
-              return (
-                <Link key={job.job_id} href={`/studio-3/${job.job_id}`}>
-                  <Card className="p-4 h-full flex flex-col justify-between gap-3 hover:border-cf-accent/55 transition cursor-pointer group">
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-cf-text truncate group-hover:text-cf-accent transition">
-                            {job.name}
-                          </h3>
-                          <div className="text-[11px] font-mono text-cf-dim truncate">
-                            {job.source_url || "Manual chapter upload"}
+          <div className="space-y-4">
+            <div className="flex items-center justify-end gap-1.5">
+              <div className="inline-flex p-0.5 rounded-lg bg-cf-deep border border-cf-border text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setGroupBySeries(true)}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                    groupBySeries ? "bg-cf-raised text-cf-accent" : "text-cf-muted"
+                  }`}
+                >
+                  By Series
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGroupBySeries(false)}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                    !groupBySeries ? "bg-cf-raised text-cf-accent" : "text-cf-muted"
+                  }`}
+                >
+                  All Chapters
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const renderJobCard = (job: Studio3Job) => {
+                const keptCount = job.panels.filter((p) => p.kept).length;
+                const isErr = job.status === "failed";
+                const isDone = job.status === "done";
+                return (
+                  <Link key={job.job_id} href={`/studio-3/${job.job_id}`}>
+                    <Card className="p-4 h-full flex flex-col justify-between gap-3 hover:border-cf-accent/55 transition cursor-pointer group">
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="text-sm font-bold text-cf-text truncate group-hover:text-cf-accent transition">
+                              {job.name}
+                            </h3>
+                            <div className="text-[11px] font-mono text-cf-dim truncate">
+                              {job.source_url || "Manual chapter upload"}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async (e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                try {
+                                  const dup = await api.duplicateStudio3Job(job.job_id);
+                                  setJobs((prev) => [dup, ...prev]);
+                                  toast.success(`Duplicated "${job.name}"`);
+                                } catch (err) {
+                                  toast.error(err instanceof Error ? err.message : "Duplicate failed");
+                                }
+                              }}
+                              className="p-1.5 rounded-lg text-cf-dim hover:text-cf-accent hover:bg-cf-deep"
+                              title="Duplicate job"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteJob(job.job_id, e)}
+                              className="p-1.5 rounded-lg text-cf-dim hover:text-cf-error hover:bg-cf-deep"
+                              title="Delete job"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={async (e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              try {
-                                const dup = await api.duplicateStudio3Job(job.job_id);
-                                setJobs((prev) => [dup, ...prev]);
-                                toast.success(`Duplicated "${job.name}"`);
-                              } catch (err) {
-                                toast.error(err instanceof Error ? err.message : "Duplicate failed");
-                              }
-                            }}
-                            className="p-1.5 rounded-lg text-cf-dim hover:text-cf-accent hover:bg-cf-deep"
-                            title="Duplicate job"
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
+                              isErr
+                                ? "bg-cf-error/10 border-cf-error/40 text-cf-error"
+                                : isDone
+                                ? "bg-cf-moss border-cf-accent/35 text-cf-accent"
+                                : "bg-cf-deep border-cf-border text-cf-muted"
+                            }`}
                           >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => handleDeleteJob(job.job_id, e)}
-                            className="p-1.5 rounded-lg text-cf-dim hover:text-cf-error hover:bg-cf-deep"
-                            title="Delete job"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            {isErr ? (
+                              <AlertCircle className="w-3 h-3" />
+                            ) : isDone ? (
+                              <CheckCircle2 className="w-3 h-3" />
+                            ) : (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            )}
+                            {job.status}
+                          </span>
+                          <span className="text-cf-muted">
+                            {keptCount}/{job.panels.length} panels
+                          </span>
+                          <span className="text-cf-dim uppercase">{job.settings.language}</span>
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
-                            isErr
-                              ? "bg-cf-error/10 border-cf-error/40 text-cf-error"
-                              : isDone
-                              ? "bg-cf-moss border-cf-accent/35 text-cf-accent"
-                              : "bg-cf-deep border-cf-border text-cf-muted"
-                          }`}
-                        >
-                          {isErr ? (
-                            <AlertCircle className="w-3 h-3" />
-                          ) : isDone ? (
-                            <CheckCircle2 className="w-3 h-3" />
-                          ) : (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          )}
-                          {job.status}
-                        </span>
-                        <span className="text-cf-muted">
-                          {keptCount}/{job.panels.length} panels
-                        </span>
-                        <span className="text-cf-dim uppercase">{job.settings.language}</span>
+                      <div className="flex items-center justify-between text-xs pt-2 border-t border-cf-border/60 text-cf-muted">
+                        <span className="truncate">{job.stage_message}</span>
+                        <ArrowRight className="w-3.5 h-3.5 text-cf-accent shrink-0" />
                       </div>
-                    </div>
+                    </Card>
+                  </Link>
+                );
+              };
 
-                    <div className="flex items-center justify-between text-xs pt-2 border-t border-cf-border/60 text-cf-muted">
-                      <span className="truncate">{job.stage_message}</span>
-                      <ArrowRight className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+              if (!groupBySeries) {
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {jobs.map(renderJobCard)}
+                  </div>
+                );
+              }
+
+              const groups = new Map<string, Studio3Job[]>();
+              for (const j of jobs) {
+                const rawTitle = (j.source_attribution?.title || j.name || "Untitled Series")
+                  .replace(/\b(?:chapter|ch\.?|ep\.?|episode)\s*\d+.*$/i, "")
+                  .trim() || "Untitled Series";
+                const list = groups.get(rawTitle) || [];
+                list.push(j);
+                groups.set(rawTitle, list);
+              }
+
+              return Array.from(groups.entries()).map(([seriesName, items]) => (
+                <div key={seriesName} className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <div className="text-xs font-bold uppercase tracking-wider text-cf-accent flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5" />
+                      {seriesName}
                     </div>
-                  </Card>
-                </Link>
-              );
-            })}
+                    <span className="text-[11px] font-mono text-cf-dim">
+                      {items.length} chapter{items.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {items.map(renderJobCard)}
+                  </div>
+                </div>
+              ));
+            })()}
           </div>
         )}
       </div>

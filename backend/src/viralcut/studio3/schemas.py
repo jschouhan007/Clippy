@@ -766,6 +766,9 @@ class PanelSelectionItem(BaseModel):
     min_duration_s: float = Field(default=1.6, ge=0.5, le=20.0)
     is_silent: bool = False
     narration_text: str = ""
+    caption_text: str = ""
+    voice_override: str | None = None
+    emotion: str = "neutral"
     audio_path: str | None = None
     audio_duration_s: float = Field(default=0.0, ge=0.0)
     word_timings: list[ScriptWordTiming] = Field(default_factory=list)
@@ -788,6 +791,8 @@ class PanelSelectionDocument(BaseModel):
     voice_engine: str = "auto"
     voice_speed: float = Field(default=1.04, ge=0.75, le=1.50)
     voice_pitch_semitones: float = Field(default=0.0, ge=-6.0, le=6.0)
+    pronunciation_dict: dict[str, str] = Field(default_factory=dict)
+    outro_text: str = ""
     burn_captions: bool = True
     caption_style: CaptionStyleMode = "karaoke"
     caption_font_name: str = "Arial Black"
@@ -820,6 +825,8 @@ class PickerSelectionUpdateRequest(BaseModel):
     voice_engine: str | None = None
     voice_speed: float | None = Field(default=None, ge=0.75, le=1.50)
     voice_pitch_semitones: float | None = Field(default=None, ge=-6.0, le=6.0)
+    pronunciation_dict: dict[str, str] | None = None
+    outro_text: str | None = None
     burn_captions: bool | None = None
     caption_style: CaptionStyleMode | None = None
     caption_font_name: str | None = None
@@ -841,6 +848,9 @@ class PickerSelectionItemPatchRequest(BaseModel):
     min_duration_s: float | None = Field(default=None, ge=0.5, le=20.0)
     is_silent: bool | None = None
     narration_text: str | None = None
+    caption_text: str | None = None
+    voice_override: str | None = None
+    emotion: str | None = None
 
 
 class PickerNarrationRequest(BaseModel):

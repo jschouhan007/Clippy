@@ -1369,6 +1369,8 @@ export const api = {
       voice_engine: string;
       voice_speed: number;
       voice_pitch_semitones: number;
+      pronunciation_dict: Record<string, string>;
+      outro_text: string;
       burn_captions: boolean;
       caption_style: import("@/types").Studio3CaptionStyleMode;
       caption_font_name: string;
@@ -1403,6 +1405,9 @@ export const api = {
       min_duration_s: number;
       is_silent: boolean;
       narration_text: string;
+      caption_text: string;
+      voice_override: string;
+      emotion: string;
     }>
   ) =>
     request<{

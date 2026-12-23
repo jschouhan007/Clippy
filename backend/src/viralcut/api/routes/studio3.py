@@ -1538,7 +1538,7 @@ def put_selection_route(
     job = load_studio3_job(job_id, settings)
     valid_pids = {p.id for p in (job.panels if job else [])}
 
-    voice_params = ("language", "voice_id", "voice_engine", "voice_speed", "voice_pitch_semitones")
+    voice_params = ("language", "voice_id", "voice_engine", "voice_speed", "voice_pitch_semitones", "pronunciation_dict")
     voice_dirty = False
     for fld in (
         "tone",
@@ -1552,6 +1552,8 @@ def put_selection_route(
         "voice_engine",
         "voice_speed",
         "voice_pitch_semitones",
+        "pronunciation_dict",
+        "outro_text",
         "burn_captions",
         "caption_style",
         "caption_font_name",
@@ -1631,6 +1633,22 @@ def patch_selection_item_route(
             item.audio_duration_s = 0.0
             item.word_timings = []
         item.narration_text = body.narration_text.strip()
+    if body.caption_text is not None:
+        item.caption_text = body.caption_text.strip()
+    if body.voice_override is not None:
+        clean_vo = body.voice_override.strip() or None
+        if clean_vo != item.voice_override:
+            item.audio_path = None
+            item.audio_duration_s = 0.0
+            item.word_timings = []
+        item.voice_override = clean_vo
+    if body.emotion is not None:
+        clean_em = body.emotion.strip() or "neutral"
+        if clean_em != item.emotion:
+            item.audio_path = None
+            item.audio_duration_s = 0.0
+            item.word_timings = []
+        item.emotion = clean_em
 
     saved = save_selection(job_id, sel, settings)
     slots, total_s = compute_selection_timeline_math(saved.items)

@@ -211,6 +211,8 @@ export function PanelPickerWorkspace({
   const [showFloatingBar, setShowFloatingBar] = useState(false);
   const [recoverableDraft, setRecoverableDraft] = useState<Studio3DraftSnapshot | null>(null);
   const [sharingPack, setSharingPack] = useState(false);
+  const [pronTerm, setPronTerm] = useState("");
+  const [pronSpoken, setPronSpoken] = useState("");
 
   const seriesKeyTitle = job.source_attribution?.title || job.name || "";
 
@@ -823,7 +825,17 @@ export function PanelPickerWorkspace({
 
   const handlePatchItem = async (
     panelId: string,
-    patch: Partial<Pick<PickerSelectionItem, "fit_mode" | "effect" | "transition_in" | "min_duration_s" | "is_silent" | "narration_text">>
+    patch: Partial<{
+      fit_mode: PickerFitMode;
+      effect: PickerEffectMode;
+      transition_in: Studio3TransitionEffect;
+      min_duration_s: number;
+      is_silent: boolean;
+      narration_text: string;
+      caption_text: string;
+      voice_override: string;
+      emotion: string;
+    }>
   ) => {
     if (!selection) return;
     setSelection({
@@ -1987,6 +1999,70 @@ export function PanelPickerWorkspace({
                 </div>
               </div>
 
+              {/* Pronunciation Overrides (spoken phonetic replacement without altering captions) */}
+              <div className="space-y-1.5 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-cf-dim font-medium">Pronunciation Dict (Optional):</span>
+                  <input
+                    type="text"
+                    value={pronTerm}
+                    onChange={(e) => setPronTerm(e.target.value)}
+                    placeholder="Term (e.g. S-Rank)"
+                    className="cf-input py-1 px-2 text-[11px] w-28 sm:w-32"
+                  />
+                  <span className="text-cf-dim">→</span>
+                  <input
+                    type="text"
+                    value={pronSpoken}
+                    onChange={(e) => setPronSpoken(e.target.value)}
+                    placeholder="Spoken (e.g. एस रैंक)"
+                    className="cf-input py-1 px-2 text-[11px] w-32 sm:w-36"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!pronTerm.trim() || !pronSpoken.trim()}
+                    onClick={() => {
+                      const nextDict = {
+                        ...(selection.pronunciation_dict || {}),
+                        [pronTerm.trim()]: pronSpoken.trim(),
+                      };
+                      persistSelection(selection.items, { pronunciation_dict: nextDict });
+                      setPronTerm("");
+                      setPronSpoken("");
+                      toast.success("Saved pronunciation override.");
+                    }}
+                    className="h-7 px-2 text-[11px]"
+                  >
+                    Add
+                  </Button>
+                </div>
+                {selection.pronunciation_dict && Object.keys(selection.pronunciation_dict).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(selection.pronunciation_dict).map(([k, v]) => (
+                      <span
+                        key={k}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cf-panel border border-cf-border text-[10px] font-mono text-cf-text"
+                      >
+                        {k} → <span className="text-cf-accent">{v}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextDict = { ...(selection.pronunciation_dict || {}) };
+                            delete nextDict[k];
+                            persistSelection(selection.items, { pronunciation_dict: nextDict });
+                          }}
+                          className="text-cf-dim hover:text-cf-error cursor-pointer"
+                          aria-label={`Remove ${k}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-4 text-xs text-cf-muted">
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -2400,6 +2476,70 @@ export function PanelPickerWorkspace({
                   placeholder={activeItem.is_silent ? "Silent visual beat" : "Generated narration line..."}
                   className="cf-input text-xs py-1.5"
                 />
+                {/* Multi-Voice Quote Override, Per-Panel Emotion & Dual-Script Caption */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                  <div>
+                    <label className="text-[10px] text-cf-dim">Voice Override (Quotes)</label>
+                    <select
+                      value={activeItem.voice_override || ""}
+                      onChange={(e) =>
+                        handlePatchItem(activeItem.panel_id, { voice_override: e.target.value })
+                      }
+                      className="cf-input py-1 text-[11px] mt-0.5"
+                    >
+                      <option value="">Narrator Default</option>
+                      {voices.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-cf-dim">Mood / Pacing</label>
+                    <select
+                      value={activeItem.emotion || "neutral"}
+                      onChange={(e) =>
+                        handlePatchItem(activeItem.panel_id, { emotion: e.target.value })
+                      }
+                      className="cf-input py-1 text-[11px] mt-0.5"
+                    >
+                      <option value="neutral">Neutral</option>
+                      <option value="hype">Hype (Faster + Punch)</option>
+                      <option value="shock">Shock / Reveal</option>
+                      <option value="mystery">Mystery (Deeper)</option>
+                      <option value="villain">Villain (Cold / Deep)</option>
+                      <option value="emotional">Emotional (Slower)</option>
+                      <option value="comedy">Comedy</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-cf-dim">Caption Override (Dual-Script)</label>
+                    <input
+                      type="text"
+                      value={activeItem.caption_text || ""}
+                      onChange={(e) =>
+                        setSelection((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                items: prev.items.map((it) =>
+                                  it.panel_id === activeItem.panel_id
+                                    ? { ...it, caption_text: e.target.value }
+                                    : it
+                                ),
+                              }
+                            : prev
+                        )
+                      }
+                      onBlur={(e) =>
+                        handlePatchItem(activeItem.panel_id, { caption_text: e.target.value })
+                      }
+                      placeholder="Optional Roman Hinglish screen text"
+                      className="cf-input py-1 text-[11px] mt-0.5"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
             );
@@ -2653,6 +2793,21 @@ export function PanelPickerWorkspace({
                     className="cf-input py-1.5 text-xs mt-0.5"
                   />
                 </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[11px] text-cf-dim">
+                    Outro End-Card Overlay (final 1.8s, optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={selection.outro_text || ""}
+                    onChange={(e) =>
+                      setSelection({ ...selection, outro_text: e.target.value })
+                    }
+                    onBlur={(e) => persistSelection(selection.items, { outro_text: e.target.value })}
+                    placeholder="e.g. Follow for Part 2!"
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center pt-1">
@@ -2869,7 +3024,48 @@ export function PanelPickerWorkspace({
           <span className="font-semibold text-cf-text">
             Selected Timeline Strip ({selectedCount} cuts · {estimatedDur.toFixed(1)}s synced)
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {estimatedDur > 52 && selection && selection.items.length >= 4 && (() => {
+              const parts: { label: string; start: number; end: number }[] = [];
+              let pStart = 0;
+              let acc = 0;
+              selection.items.forEach((it, idx) => {
+                const d = slots[idx]?.duration_s || it.min_duration_s || 2.0;
+                if (acc > 0 && acc + d > 50 && idx > pStart) {
+                  parts.push({ label: `Part ${parts.length + 1} (${pStart + 1}–${idx})`, start: pStart, end: idx });
+                  pStart = idx;
+                  acc = 0;
+                }
+                acc += d;
+              });
+              if (pStart < selection.items.length) {
+                parts.push({
+                  label: `Part ${parts.length + 1} (${pStart + 1}–${selection.items.length})`,
+                  start: pStart,
+                  end: selection.items.length,
+                });
+              }
+              return parts.length > 1 ? (
+                <div className="inline-flex flex-wrap items-center gap-1">
+                  <span className="text-[10px] text-cf-dim">Split ~50s:</span>
+                  {parts.map((pt) => (
+                    <button
+                      key={pt.label}
+                      type="button"
+                      onClick={() => {
+                        const sliced = selection.items.slice(pt.start, pt.end);
+                        setUndoHistory((prev) => [...prev.slice(-9), selection.items]);
+                        persistSelection(sliced);
+                        toast.success(`Kept ${pt.label}! Use Undo to restore all cuts.`);
+                      }}
+                      className="px-2 py-0.5 rounded-md bg-cf-moss/45 border border-cf-accent/35 text-[10px] text-cf-accent hover:bg-cf-accent hover:text-cf-accent-ink cursor-pointer"
+                    >
+                      {pt.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null;
+            })()}
             <span className="text-cf-dim hidden sm:inline">Drag thumbnails to reorder</span>
             <Button
               size="sm"

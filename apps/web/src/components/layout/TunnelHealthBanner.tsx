@@ -57,10 +57,21 @@ export const TunnelHealthBanner: React.FC<{
   useEffect(() => {
     checkNow();
     const timer = window.setInterval(checkNow, 45000);
+    // Keep Colab / Kaggle tunnel proxy warm while tab is visible
+    const keepAliveTimer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const cfg = getRemoteBackendConfig();
+      if (!cfg) return;
+      fetch(`${cfg.url}/api/v1/health`, {
+        method: "GET",
+        cache: "no-store",
+      }).catch(() => {});
+    }, 70000);
     const onChanged = () => checkNow();
     window.addEventListener("clipcat:backend-changed", onChanged);
     return () => {
       window.clearInterval(timer);
+      window.clearInterval(keepAliveTimer);
       window.removeEventListener("clipcat:backend-changed", onChanged);
     };
   }, [checkNow]);

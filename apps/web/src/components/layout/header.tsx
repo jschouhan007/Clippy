@@ -38,6 +38,7 @@ import {
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { TunnelHealthBanner } from "@/components/layout/TunnelHealthBanner";
 import { DownloadFolderModal } from "@/components/studio/DownloadFolderModal";
+import { QrCodeSvg } from "@/components/ui/QrCodeSvg";
 import {
   buildSyncShareUrl,
   downloadFullBackup,
@@ -87,6 +88,7 @@ export const Header: React.FC = () => {
   const [showFolderModal, setShowFolderModal] = useState(false);
   const [smartPasteText, setSmartPasteText] = useState("");
   const [syncIncludeToken, setSyncIncludeToken] = useState(false);
+  const [showSyncQr, setShowSyncQr] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [highContrast, setHighContrast] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -824,6 +826,13 @@ export const Header: React.FC = () => {
                     >
                       <Share2 className="w-3 h-3 text-cf-accent" /> Copy PC → Phone Sync Link
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSyncQr((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cf-panel hover:bg-cf-raised border border-cf-accent/40 text-[11px] text-cf-accent font-medium cursor-pointer"
+                    >
+                      {showSyncQr ? "Hide QR" : "Scan QR"}
+                    </button>
                     <label className="inline-flex items-center gap-1.5 text-[10px] text-cf-muted cursor-pointer">
                       <input
                         type="checkbox"
@@ -834,6 +843,20 @@ export const Header: React.FC = () => {
                       Include Tunnel Token
                     </label>
                   </div>
+
+                  {showSyncQr && (
+                    <div className="p-3 rounded-xl bg-cf-panel border border-cf-border flex flex-col sm:flex-row items-center gap-3">
+                      <QrCodeSvg value={buildSyncShareUrl({ includeToken: syncIncludeToken })} size={136} />
+                      <div className="text-[11px] text-cf-muted space-y-1 text-center sm:text-left">
+                        <div className="font-semibold text-cf-text">Point your phone camera here</div>
+                        <p>
+                          Transfers your saved Colab/Kaggle notebook URLs, YouTube Client ID, series
+                          character glossaries{syncIncludeToken ? ", and active tunnel token" : ""} in
+                          one scan — zero cloud database.
+                        </p>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-2">
                     <button

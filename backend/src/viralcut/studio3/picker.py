@@ -67,6 +67,7 @@ from viralcut.studio3.schemas import (
     PickerEffectMode,
     PickerFitMode,
     ScriptBeat,
+    ScriptWordTiming,
     StripManifest,
     StripRawSlice,
     StripTileInfo,
@@ -644,14 +645,20 @@ def synthesize_selection_tts(
                 if skip_word_align is not None
                 else (not sel.burn_captions or sel.caption_style == "none")
             )
+            item_voice = (getattr(item, "voice_override", None) or "").strip() or eff_voice
+            item_emotion = (getattr(item, "emotion", None) or "").strip() or ("intense" if idx == 0 else "neutral")
+            item_pitch_adj = (
+                -0.6 if item_emotion in {"mystery", "villain"} else (0.35 if item_emotion in {"hype", "shock"} else 0.0)
+            )
             v_res = synthesize(
                 txt,
-                voice=eff_voice,
+                voice=item_voice,
                 speed=eff_speed,
-                emotion="intense" if idx == 0 else "neutral",
-                pitch_semitones=eff_pitch,
+                emotion=item_emotion,
+                pitch_semitones=max(-6.0, min(6.0, eff_pitch + item_pitch_adj)),
                 language=sel.language,
                 preferred_provider=eff_eng,
+                pronunciation_dict=getattr(sel, "pronunciation_dict", None) or None,
                 out_wav=wav_p,
                 settings=cfg,
                 skip_word_align=should_skip_align,
@@ -953,19 +960,39 @@ def render_selection_reel(
 
     for idx, (item, (st_s, dur_s)) in enumerate(zip(sel.items, slots, strict=True)):
         bid = f"sel_b_{idx + 1}"
+        # Dual-script support: optional caption_text overrides on-screen text (e.g. Roman Hinglish)
+        # while TTS audio was synthesized from pure Devanagari narration_text.
+        display_cap_text = (getattr(item, "caption_text", "") or "").strip() or (item.narration_text or "")
+        item_timings = list(item.word_timings)
+        if (getattr(item, "caption_text", "") or "").strip() and item_timings:
+            # Map display tokens proportionally across the existing TTS timing span
+            cap_tokens = [t for t in display_cap_text.split() if t]
+            if cap_tokens:
+                n_src = len(item_timings)
+                n_dst = len(cap_tokens)
+                item_timings = [
+                    ScriptWordTiming(
+                        text=tok,
+                        start=item_timings[min(n_src - 1, int(round(ti * (n_src - 1) / float(max(1, n_dst - 1))))) if n_dst > 1 else 0].start,
+                        end=item_timings[min(n_src - 1, int(round(ti * (n_src - 1) / float(max(1, n_dst - 1))))) if n_dst > 1 else 0].end,
+                    )
+                    for ti, tok in enumerate(cap_tokens)
+                ]
+        item_speaker = (getattr(item, "voice_override", None) or "").strip() or "Narrator"
+        item_emo = (getattr(item, "emotion", None) or "").strip() or ("hype" if idx == 0 else "neutral")
         beats.append(
             ScriptBeat(
                 id=bid,
                 order=idx,
                 role="hook" if idx == 0 else "escalation",
-                text=item.narration_text or "",
+                text=display_cap_text,
                 panel_ids=[item.panel_id],
-                speaker="Narrator",
-                emotion="hype" if idx == 0 else "neutral",
+                speaker=item_speaker,
+                emotion=item_emo,
                 pause_after_sec=0.25 if item.audio_duration_s > 0 else 0.0,
                 audio_path=item.audio_path,
                 audio_duration=float(item.audio_duration_s or 0.0),
-                word_timings=list(item.word_timings),
+                word_timings=item_timings,
                 timing_kind=item.timing_kind,
                 tts_provider=item.tts_provider,
             )
@@ -987,14 +1014,25 @@ def render_selection_reel(
                 is_tall=bool(pan.is_tall),
             )
         )
-        if eff_sfx and len(sfx_cues) < 8:
+        if eff_sfx and len(sfx_cues) < 12:
             sfx_name: str | None = None
-            if item.effect == "shake":
+            if item.effect == "shake" or item.transition_in in {"shake_cut", "zoom_punch"}:
                 sfx_name = "boom"
             elif item.effect == "pop":
                 sfx_name = "pop"
-            elif item.transition_in in {"slash_wipe", "whip_pan", "flash", "zoom_through"}:
-                sfx_name = "whoosh" if item.transition_in != "slash_wipe" else "slash"
+            elif item.transition_in in {"slash_wipe", "sword_slash"}:
+                sfx_name = "slash"
+            elif item.transition_in in {
+                "whip_pan",
+                "flash",
+                "zoom_through",
+                "wind_left",
+                "ink_wipe",
+                "film_burn",
+                "rgb_split",
+                "glitch",
+            }:
+                sfx_name = "whoosh"
             if sfx_name:
                 sp = get_sfx_path(sfx_name, cfg)
                 if sp and sp.is_file():
@@ -1101,6 +1139,16 @@ def render_selection_reel(
                     f"drawtext=text='{safe_hook}':fontcolor=white:fontsize={f_sz}:"
                     f"box=1:boxcolor=black@0.65:boxborderw=12:"
                     f"x=(w-text_w)/2:y={round(out_h * 0.09)}:enable='lt(t,2.6)'"
+                )
+            eff_outro = (getattr(sel, "outro_text", "") or "").strip()
+            if eff_outro and total_dur > 2.5:
+                safe_outro = eff_outro.replace("'", "").replace(":", " ").replace("\\", " ")[:70]
+                o_sz = max(24, round(out_w * 0.046))
+                o_start = max(0.0, total_dur - 1.8)
+                v_tail.append(
+                    f"drawtext=text='{safe_outro}':fontcolor=#C1FB79:fontsize={o_sz}:"
+                    f"box=1:boxcolor=black@0.72:boxborderw=16:"
+                    f"x=(w-text_w)/2:y=(h-text_h)/2:enable='gte(t,{o_start:.2f})'"
                 )
             v_tail.append("format=yuv420p")
             comp_f.append(f"{cur_v}" + ",".join(v_tail) + "[vout]")

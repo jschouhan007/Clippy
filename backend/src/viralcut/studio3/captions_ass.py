@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +99,38 @@ def _has_devanagari(text: str) -> bool:
     return any("\u0900" <= ch <= "\u097f" for ch in (text or ""))
 
 
+_CACHED_HINDI_FONT: str | None = None
+
+
+def resolve_hindi_caption_font() -> str:
+    """Resolve an installed Devanagari-capable font across Windows and Linux Colab/Kaggle."""
+    global _CACHED_HINDI_FONT
+    if _CACHED_HINDI_FONT is not None:
+        return _CACHED_HINDI_FONT
+    if sys.platform == "win32":
+        _CACHED_HINDI_FONT = "Nirmala UI"
+        return _CACHED_HINDI_FONT
+    candidates = ("Noto Sans Devanagari", "Noto Sans Devanagari UI", "Lohit Devanagari", "FreeSans")
+    fc_match = shutil.which("fc-match")
+    if fc_match:
+        for fam in candidates:
+            try:
+                proc = subprocess.run(
+                    [fc_match, "-f", "%{family}\n", f"{fam}:lang=hi"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                matched = (proc.stdout or "").strip().splitlines()
+                if proc.returncode == 0 and matched and "dejavu" not in matched[0].lower():
+                    _CACHED_HINDI_FONT = matched[0].split(",")[0].strip()
+                    return _CACHED_HINDI_FONT
+            except Exception:
+                continue
+    _CACHED_HINDI_FONT = "Noto Sans Devanagari"
+    return _CACHED_HINDI_FONT
+
+
 def _ass_escape(text: str) -> str:
     return (text or "").replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
@@ -149,8 +184,8 @@ def build_studio3_subtitles(
 
     # Apply uppercase / emojis cleanly per word while keeping speaker & emotion metadata
     all_text = " ".join(w.text for w, _, _ in timed)
-    is_hindi = script.language == "hi" or _has_devanagari(all_text)
-    eff_font = "Nirmala UI" if is_hindi else (cfg.font_name or "Arial Black")
+    is_hindi = _has_devanagari(all_text) or (script.language == "hi" and not any(c.isascii() and c.isalpha() for c in all_text))
+    eff_font = resolve_hindi_caption_font() if is_hindi else (cfg.font_name or "Arial Black")
 
     base_size = int(round(cfg.font_size * (height / 1920.0 if height >= width else height / 1080.0)))
     eff_size = max(24, min(98, base_size))
