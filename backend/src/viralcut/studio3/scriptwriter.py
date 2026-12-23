@@ -223,14 +223,11 @@ def _call_script_llm(
             endpoints.append((f"{gq_base}/chat/completions", groq_key, gm, {}))
     if or_key:
         or_base = (settings.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
-        endpoints.append(
-            (
-                f"{or_base}/chat/completions",
-                or_key,
-                settings.openrouter_model or "nvidia/nemotron-3.5-super-vl:free",
-                {"HTTP-Referer": "http://localhost:3000", "X-Title": "ClipCat Studio 3"},
-            )
-        )
+        or_headers = {"HTTP-Referer": "http://localhost:3000", "X-Title": "ClipCat Studio 3"}
+        pref_model = settings.openrouter_model or "nvidia/nemotron-3.5-super-vl:free"
+        endpoints.append((f"{or_base}/chat/completions", or_key, pref_model, or_headers))
+        if pref_model != "prime-intellect/intellect-4:free":
+            endpoints.append((f"{or_base}/chat/completions", or_key, "prime-intellect/intellect-4:free", or_headers))
 
     for url, key, model_id, extra_hdrs in endpoints:
         headers = {"Authorization": f"Bearer {key}", **extra_hdrs}

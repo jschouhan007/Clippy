@@ -105,7 +105,15 @@ class FishAudioTTSProvider:
         if fish_key:
             return self._call_direct_fish(text, voice_id=voice_id, speed=speed, settings=settings, api_key=fish_key, cancel_check=cancel_check)
         if or_key:
-            return self._call_openrouter_fish(text, voice_id=voice_id, speed=speed, settings=settings, api_key=or_key, cancel_check=cancel_check)
+            return self._call_openrouter_fish(
+                text,
+                voice_id=voice_id,
+                speed=speed,
+                settings=settings,
+                api_key=or_key,
+                cancel_check=cancel_check,
+                language=language,
+            )
         raise ProviderConfigError("Neither VIRALCUT_FISH_API_KEY nor VIRALCUT_OPENROUTER_API_KEY is configured", provider_id=self.provider_id)
 
     def _call_direct_fish(
@@ -228,20 +236,24 @@ class FishAudioTTSProvider:
         settings: Settings,
         api_key: str,
         cancel_check: CancelCheckFn | None = None,
+        language: str = "en",
     ) -> ProviderAudioResult:
         import httpx
 
-        model = settings.tts_fish_openrouter_model or "fish-audio/s3-pro:free"
+        primary_model = settings.tts_fish_openrouter_model or "fish-audio/s3-pro:free"
+        # Verified live on https://openrouter.ai/api/v1/audio/speech/models:
+        # both models accept response_format in ["mp3", "pcm"] (NOT "wav").
+        candidates = [primary_model]
+        if primary_model != "fish-audio/s2.1-pro-free:free" and primary_model.endswith(":free"):
+            candidates.append("fish-audio/s2.1-pro-free:free")
+
         url = f"{(settings.openrouter_base_url or 'https://openrouter.ai/api/v1').rstrip('/')}/audio/speech"
         voice_ref = resolve_provider_voice(self.provider_id, voice_id, settings=settings, direct_mode=False) or "default"
-
-        payload: dict[str, Any] = {
-            "model": model,
-            "input": text,
-            "voice": voice_ref,
-            "response_format": "wav",
-            "speed": max(0.75, min(1.50, float(speed))),
-        }
+        tone_hint = (
+            "Speak naturally in crisp conversational Hindi (हिन्दी) with engaging storyteller pacing."
+            if language == "hi"
+            else "Speak clearly with natural, engaging short-form storytelling pacing."
+        )
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -249,30 +261,59 @@ class FishAudioTTSProvider:
             "X-Title": "Clippy AI Studio",
         }
         timeout = max(5.0, float(settings.tts_request_timeout_seconds or 90.0))
-        try:
-            with httpx.Client(timeout=timeout) as client:
-                if cancel_check and cancel_check():
-                    raise ProviderCancelledError(provider_id=self.provider_id)
-                resp = client.post(url, json=payload, headers=headers)
-        except httpx.TimeoutException as exc:
-            record_provider_outcome(self.provider_id, ProviderState.ERROR, reason="OpenRouter Fish Audio timed out")
-            raise ProviderTimeoutError(f"OpenRouter Fish timeout: {exc}", provider_id=self.provider_id) from exc
-        except httpx.HTTPError as exc:
-            record_provider_outcome(self.provider_id, ProviderState.ERROR, reason="OpenRouter Fish connection error")
-            raise ProviderUnavailableError(redact_secrets(f"OpenRouter Fish network error: {exc}"), provider_id=self.provider_id) from exc
 
-        req_id = resp.headers.get("x-request-id") or resp.headers.get("X-Request-Id")
-        if resp.status_code >= 400:
-            retry_after = parse_retry_after(resp.headers)
-            err = classify_http_status(self.provider_id, resp.status_code, detail=resp.text, retry_after=retry_after)
-            state = ProviderState.RATE_LIMITED if resp.status_code == 429 else ProviderState.ERROR
+        last_err: Exception | None = None
+        resp: httpx.Response | None = None
+        model = primary_model
+        for cand_model in candidates:
+            model = cand_model
+            payload: dict[str, Any] = {
+                "model": cand_model,
+                "input": text,
+                "voice": voice_ref,
+                "response_format": "mp3",
+                "speed": max(0.5, min(2.0, float(speed))),
+                "instructions": tone_hint,
+                "timestamp_granularities": ["word"],
+            }
+            try:
+                with httpx.Client(timeout=timeout) as client:
+                    if cancel_check and cancel_check():
+                        raise ProviderCancelledError(provider_id=self.provider_id)
+                    r = client.post(url, json=payload, headers=headers)
+            except httpx.TimeoutException as exc:
+                last_err = ProviderTimeoutError(f"OpenRouter Fish timeout: {exc}", provider_id=self.provider_id)
+                record_provider_outcome(self.provider_id, ProviderState.ERROR, reason="OpenRouter Fish Audio timed out")
+                continue
+            except httpx.HTTPError as exc:
+                last_err = ProviderUnavailableError(redact_secrets(f"OpenRouter Fish network error: {exc}"), provider_id=self.provider_id)
+                record_provider_outcome(self.provider_id, ProviderState.ERROR, reason="OpenRouter Fish connection error")
+                continue
+
+            if r.status_code < 400:
+                resp = r
+                break
+
+            retry_after = parse_retry_after(r.headers)
+            err = classify_http_status(self.provider_id, r.status_code, detail=r.text, retry_after=retry_after)
+            last_err = err
+            state = ProviderState.RATE_LIMITED if r.status_code == 429 else ProviderState.ERROR
             record_provider_outcome(
                 self.provider_id,
                 state,
                 reason=err.sanitized_message,
-                cooldown_seconds=(retry_after or 45.0) if resp.status_code == 429 else None,
+                cooldown_seconds=(retry_after or 45.0) if r.status_code == 429 else None,
             )
+            if r.status_code in (404, 429, 500, 502, 503, 504) and cand_model != candidates[-1]:
+                continue
             raise err
+
+        if resp is None:
+            if last_err is not None:
+                raise last_err
+            raise ProviderUnavailableError("OpenRouter Fish Audio request failed", provider_id=self.provider_id)
+
+        req_id = resp.headers.get("x-request-id") or resp.headers.get("X-Request-Id")
 
         raw = resp.content
         fmt = _detect_audio_format(resp.headers.get("content-type", ""), raw)

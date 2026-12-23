@@ -297,8 +297,31 @@ def build_provider_registry(settings: Settings) -> dict[str, ProviderDescriptor]
         reason=groq_reason,
     )
 
+    # 7. Prime Intellect INTELLECT-4 (free) text LLM via OpenRouter
+    if local_only:
+        pi_state, pi_reason = ProviderState.DISABLED, "Disabled by VIRALCUT_LOCAL_ONLY=true"
+    elif not or_key:
+        pi_state, pi_reason = ProviderState.DISABLED, "Missing VIRALCUT_OPENROUTER_API_KEY"
+    else:
+        pi_state, pi_reason = _merge_runtime_state(
+            "prime_intellect",
+            ProviderState.CONFIGURED,
+            "Configured as free OpenRouter scriptwriting fallback",
+        )
+    pi_desc = ProviderDescriptor(
+        provider_id="prime_intellect",
+        display_name="Prime Intellect: INTELLECT-4 (free) via OpenRouter",
+        model_id="prime-intellect/intellect-4:free",
+        is_remote=True,
+        configured=or_key,
+        state=pi_state,
+        capabilities=ProviderCapabilities(text=True),
+        reason=pi_reason,
+    )
+
     return {
         "openrouter_nemotron": nemotron,
+        "prime_intellect": pi_desc,
         "fish_audio": fish_desc,
         "heygen_openrouter": heygen_desc,
         "kokoro_local": kokoro_desc,

@@ -37,12 +37,14 @@ _DEFAULT_FISH_OPENROUTER_VOICES: dict[NarratorVoiceId, str] = {
     "female_warm": "default",
 }
 _DEFAULT_HEYGEN_VOICES: dict[NarratorVoiceId, str] = {
-    "male_deep": "default",
-    "male_hype": "default",
-    "male_natural": "default",
-    "male_british": "default",
+    # Verified live OpenRouter HeyGen Voice Turbo enum:
+    # ["nadine", "tabitha", "bram", "gareth", "noelle", "meredith", "sabrina", "lucian", "weston", "vincent"]
+    "male_deep": "bram",
+    "male_hype": "weston",
+    "male_natural": "vincent",
+    "male_british": "gareth",
     "female_story": "nadine",
-    "female_warm": "nadine",
+    "female_warm": "sabrina",
 }
 
 _CATALOGUE_LOCK = threading.Lock()
