@@ -44,6 +44,7 @@ __all__ = [
     "apply_bubble_removal_mask",
     "auto_frame_panels",
     "evaluate_and_save_panel",
+    "flag_duplicate_and_promo_panels",
     "manual_crop_panel",
     "manual_delete_panel",
     "manual_merge_panels",
@@ -650,6 +651,8 @@ def process_and_slice_panels(
         for i, p in enumerate(sliced_records):
             p.order = i
 
+        flag_duplicate_and_promo_panels(sliced_records)
+
         latest_job = load_studio3_job(job_id, cfg) or job
         latest_job.panels = sliced_records
         latest_job.panels_sliced = True
@@ -661,6 +664,103 @@ def process_and_slice_panels(
         )
         latest_job.error = None
         return save_studio3_job(latest_job, cfg)
+
+
+_PROMO_CREDIT_KEYWORDS: tuple[str, ...] = (
+    "asurascans",
+    "asura scans",
+    "reaperscans",
+    "flamescans",
+    "flame comics",
+    "mangadex",
+    "join our discord",
+    "discord.gg",
+    "patreon.com",
+    "read at ",
+    "read first at",
+    "support us on",
+    "translated by",
+    "typeset by",
+    "cleaned by",
+    "proofread by",
+    "tl:",
+    "pr:",
+    "rd:",
+    "ts:",
+    "kofi.com",
+    "ko-fi.com",
+    "buy me a coffee",
+)
+
+
+def _compute_dhash64(img_bgr: np.ndarray) -> int:
+    """Compute a fast 64-bit perceptual difference hash for near-duplicate detection."""
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
+    diff = small[:, 1:] > small[:, :-1]
+    bits = 0
+    for b in diff.flatten():
+        bits = (bits << 1) | int(bool(b))
+    return bits
+
+
+def flag_duplicate_and_promo_panels(panels: list[PanelRecord]) -> int:
+    """Detect exact/near-duplicate images and credit/promo banners deterministically."""
+    flagged = 0
+    seen_hashes: dict[str, int] = {}
+    seen_dhashes: list[tuple[int, int]] = []
+
+    for idx, p in enumerate(panels):
+        if p.is_strip_capture:
+            continue
+        p.is_duplicate = False
+        p.is_promo_or_credit = False
+        p.promo_reason = ""
+
+        # 1. Exact SHA-256 duplicate check
+        if p.sha256:
+            if p.sha256 in seen_hashes:
+                p.is_duplicate = True
+                p.promo_reason = f"Duplicate of #{seen_hashes[p.sha256] + 1}"
+                flagged += 1
+            else:
+                seen_hashes[p.sha256] = idx
+
+        # 2. Near-duplicate perceptual dHash check (Hamming distance <= 4)
+        if not p.is_duplicate and p.panel_path and Path(p.panel_path).is_file():
+            try:
+                im = cv2.imread(p.panel_path, cv2.IMREAD_COLOR)
+                if im is not None and im.size > 0:
+                    dh = _compute_dhash64(im)
+                    match_idx: int | None = None
+                    for prev_idx, prev_dh in seen_dhashes:
+                        if (dh ^ prev_dh).bit_count() <= 4:
+                            match_idx = prev_idx
+                            break
+                    if match_idx is not None:
+                        p.is_duplicate = True
+                        p.promo_reason = f"Near-duplicate of #{match_idx + 1}"
+                        flagged += 1
+                    else:
+                        seen_dhashes.append((idx, dh))
+            except Exception:
+                pass
+
+        # 3. OCR credit / promo banner keyword detection
+        combined_text = f"{p.ocr_text or ''} {p.ocr_raw_text or ''}".lower()
+        if combined_text.strip():
+            for kw in _PROMO_CREDIT_KEYWORDS:
+                if kw in combined_text:
+                    p.is_promo_or_credit = True
+                    p.promo_reason = (
+                        f"{p.promo_reason} · Credit/promo ({kw})"
+                        if p.promo_reason
+                        else f"Credit/promo ({kw})"
+                    )
+                    flagged += 1
+                    break
+
+    return flagged
 
 
 def manual_crop_panel(

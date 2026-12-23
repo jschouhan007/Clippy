@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Copy,
   ExternalLink,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Share2,
@@ -20,15 +21,22 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import {
+  checkYouTubeMetadataWarnings,
+  getNextStaggeredScheduleLocal,
   getSavedYouTubeClientId,
+  getYouTubeQuotaStatus,
+  recordYouTubeQuotaUnits,
+  recordYouTubeUploadHistory,
   requestYouTubeAccessToken,
   saveYouTubeClientId,
   shareVideoNative,
   uploadVideoToYouTubeResumable,
+  uploadYouTubeThumbnail,
   YOUTUBE_CATEGORIES,
   YouTubePrivacyStatus,
   YouTubeUploadResult,
 } from "@/lib/youtubeUpload";
+import { translateError } from "@/lib/errorTranslator";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useStudio } from "@/components/providers/StudioProvider";
@@ -114,6 +122,15 @@ export const YouTubePostModal: React.FC<{
 
   const [sharingNative, setSharingNative] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [quota, setQuota] = useState(() => getYouTubeQuotaStatus());
+  const [thumbFile, setThumbFile] = useState<Blob | null>(null);
+  const [thumbLabel, setThumbLabel] = useState<string>("");
+  const [useCoverAsThumb, setUseCoverAsThumb] = useState(Boolean(target.coverUrlOverride));
+
+  const metadataWarnings = useMemo(
+    () => checkYouTubeMetadataWarnings({ title, description }),
+    [title, description]
+  );
 
   const currentOrigin =
     typeof window !== "undefined" ? window.location.origin : "https://your-app.vercel.app";
@@ -239,12 +256,47 @@ export const YouTubePostModal: React.FC<{
         },
       });
 
+      recordYouTubeQuotaUnits(1600);
+      recordYouTubeUploadHistory({
+        id: res.id,
+        title: title.trim(),
+        url: res.url,
+        uploadedAt: new Date().toISOString(),
+        publishAt: publishAtIso,
+      });
+      setQuota(getYouTubeQuotaStatus());
+
+      // Optional custom thumbnail upload (default cover OR picked local image)
+      try {
+        let thumbBlob: Blob | null = thumbFile;
+        if (!thumbBlob && useCoverAsThumb && target.coverUrlOverride) {
+          const coverRes = await fetch(target.coverUrlOverride, { cache: "no-store" });
+          if (coverRes.ok) thumbBlob = await coverRes.blob();
+        }
+        if (thumbBlob) {
+          setUploadStage("Applying custom YouTube thumbnail...");
+          await uploadYouTubeThumbnail({
+            accessToken: token,
+            videoId: res.id,
+            imageBlob: thumbBlob,
+          });
+          setQuota(getYouTubeQuotaStatus());
+        }
+      } catch (thumbErr) {
+        toast.info(
+          `Video uploaded, but custom thumbnail failed: ${
+            thumbErr instanceof Error ? thumbErr.message : "unknown error"
+          }`
+        );
+      }
+
       setUploadPct(100);
       setUploadStage("Published to YouTube!");
       setResult(res);
       toast.success("Video uploaded directly to YouTube.");
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "YouTube upload failed.");
+      const friendly = translateError(err);
+      setUploadError(`${friendly.title}: ${friendly.explanation}`);
       setUploadStage("");
     } finally {
       setUploading(false);
@@ -334,7 +386,7 @@ export const YouTubePostModal: React.FC<{
 
         {/* Body */}
         <div className="p-4 sm:p-5 space-y-4 overflow-y-auto text-xs">
-          {/* Clip status pill */}
+          {/* Clip status + Daily Free API Quota pill */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-cf-deep border border-cf-border">
             <div className="flex items-center gap-2 min-w-0">
               {loadingClip ? (
@@ -349,15 +401,38 @@ export const YouTubePostModal: React.FC<{
                   ? "Reading rendered MP4..."
                   : clipError
                   ? clipError
-                  : `MP4 ready · ${formatMb(videoBlob?.size || 0)} · Zero transcoding`}
+                  : `MP4 ready · ${formatMb(videoBlob?.size || 0)}`}
               </span>
             </div>
-            {target.sourceStudio && (
-              <span className="px-2 py-0.5 rounded-full bg-cf-panel border border-cf-border text-[10px] font-mono text-cf-muted shrink-0">
-                {target.sourceStudio}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono ${
+                  quota.uploadsRemaining <= 1
+                    ? "bg-cf-warn/15 border-cf-warn/40 text-cf-warn"
+                    : "bg-cf-moss/50 border-cf-accent/35 text-cf-accent"
+                }`}
+                title={`Estimated free daily YouTube Data API quota left today (${quota.remainingUnits}/${quota.limit} units)`}
+              >
+                {quota.uploadsRemaining}/6 API uploads left
               </span>
-            )}
+              {target.sourceStudio && (
+                <span className="px-2 py-0.5 rounded-full bg-cf-panel border border-cf-border text-[10px] font-mono text-cf-muted shrink-0">
+                  {target.sourceStudio}
+                </span>
+              )}
+            </div>
           </div>
+
+          {!result && metadataWarnings.length > 0 && (
+            <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-[11px] space-y-0.5">
+              {metadataWarnings.map((w) => (
+                <div key={w} className="flex items-center gap-1.5">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {result ? (
             <div className="p-4 rounded-2xl bg-cf-moss/40 border border-cf-accent/45 space-y-3">
@@ -511,17 +586,69 @@ export const YouTubePostModal: React.FC<{
                     Made for Kids (COPPA)
                   </label>
                   {privacyStatus === "private" && (
-                    <label className="inline-flex items-center gap-1.5 text-[11px] text-cf-muted">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-cf-muted">
                       <Calendar className="w-3.5 h-3.5 text-cf-dim shrink-0" />
-                      <span className="shrink-0">Schedule:</span>
                       <input
                         type="datetime-local"
                         value={scheduleLocal}
                         onChange={(e) => setScheduleLocal(e.target.value)}
                         className="px-2 py-1 rounded-lg bg-cf-deep border border-cf-border text-[11px] text-cf-text focus:outline-none focus:border-cf-accent"
                       />
-                    </label>
+                      {[4, 6, 12, 24].map((hrs) => (
+                        <button
+                          key={hrs}
+                          type="button"
+                          onClick={() => setScheduleLocal(getNextStaggeredScheduleLocal(hrs))}
+                          title={`Auto-schedule +${hrs}h after your latest queued Short`}
+                          className="px-1.5 py-0.5 rounded bg-cf-panel border border-cf-border hover:border-cf-accent/50 text-[10px] font-mono text-cf-accent cursor-pointer"
+                        >
+                          +{hrs}h
+                        </button>
+                      ))}
+                    </div>
                   )}
+                </div>
+
+                {/* Optional Custom Thumbnail / Cover Upload */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-cf-deep border border-cf-border text-[11px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ImageIcon className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+                    <span className="text-cf-muted truncate">
+                      {thumbLabel
+                        ? `Custom thumb: ${thumbLabel}`
+                        : target.coverUrlOverride && useCoverAsThumb
+                        ? "Auto-apply generated Cover as thumbnail"
+                        : "Optional custom thumbnail (JPG/PNG)"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {target.coverUrlOverride && !thumbFile && (
+                      <label className="inline-flex items-center gap-1 text-[10px] text-cf-muted cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useCoverAsThumb}
+                          onChange={(e) => setUseCoverAsThumb(e.target.checked)}
+                          className="cf-checkbox w-3 h-3"
+                        />
+                        Use Cover
+                      </label>
+                    )}
+                    <label className="px-2 py-0.5 rounded-md bg-cf-panel border border-cf-border hover:border-cf-accent/50 text-[10px] text-cf-text cursor-pointer">
+                      Pick Image
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          setThumbFile(f);
+                          setThumbLabel(f.name);
+                          setUseCoverAsThumb(false);
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
               </div>
 

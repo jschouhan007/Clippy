@@ -1122,6 +1122,9 @@ export interface Studio3PanelRecord {
   panel_category?: Studio3PanelCategory;
   has_clear_faces?: boolean;
   is_blank_or_cut?: boolean;
+  is_promo_or_credit?: boolean;
+  is_duplicate?: boolean;
+  promo_reason?: string;
 }
 
 export interface Studio3FetchStats {

@@ -80,6 +80,7 @@ import { ExportBundlePanel } from "@/components/studio/ExportBundlePanel";
 import { PresetModal } from "@/components/studio/PresetModal";
 import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
 import { YouTubePostModal, YouTubePostTarget } from "@/components/studio/YouTubePostModal";
+import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 
 const PLATFORMS = [
   { id: "tiktok", label: "TikTok · 9:16", dims: "1080×1920" },
@@ -1232,13 +1233,14 @@ function ProjectStudioContent() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pt-1">
-                            <a
-                              href={api.getDownloadUrl(latestJob.id, idx)}
-                              download={`clip_${idx + 1}.mp4`}
-                              className="flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-raised hover:bg-cf-accent hover:text-cf-accent-ink border border-cf-border text-xs font-semibold text-cf-text transition-colors"
-                            >
-                              <Download className="w-3.5 h-3.5" /> Download
-                            </a>
+                            <SmartDownloadButton
+                              sourceUrl={api.getDownloadUrl(latestJob.id, idx)}
+                              fileName={`clip_${idx + 1}.mp4`}
+                              studio="studio1"
+                              label="Download"
+                              title="Save into ClipCat Clips/Studio 1/"
+                              className="flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-raised hover:bg-cf-accent hover:text-cf-accent-ink border border-cf-border text-xs font-semibold text-cf-text transition-colors cursor-pointer disabled:opacity-50"
+                            />
                             <button
                               type="button"
                               onClick={() => {

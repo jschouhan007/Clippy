@@ -27,7 +27,29 @@ import {
   ExternalLink,
   Pencil,
   Save,
+  Search,
+  ClipboardPaste,
+  Share2,
+  FolderTree,
+  Download,
+  Upload,
+  Contrast,
 } from "lucide-react";
+import { CommandPalette } from "@/components/layout/CommandPalette";
+import { TunnelHealthBanner } from "@/components/layout/TunnelHealthBanner";
+import { DownloadFolderModal } from "@/components/studio/DownloadFolderModal";
+import {
+  buildSyncShareUrl,
+  downloadFullBackup,
+  getSavedNotebookLinks,
+  importFullBackupJson,
+  normalizeNotebookUrl,
+  parseSmartConnectSnippet,
+  SavedNotebookLinks,
+  saveNotebookLinks,
+} from "@/lib/smartConnect";
+import { applyA11yPrefsToDom, getA11yPrefs, saveA11yPrefs } from "@/lib/a11yPrefs";
+import { getDownloadFolderPrefs } from "@/lib/clipFolderStorage";
 import {
   api,
   clearRemoteBackendConfig,
@@ -38,28 +60,6 @@ import {
 } from "@/lib/api";
 import { ProviderStatus } from "@/types";
 import { useStudio } from "@/components/providers/StudioProvider";
-
-const NOTEBOOK_LINKS_STORAGE_KEY = "clipcat.notebook_links.v1";
-
-interface SavedNotebookLinks {
-  colab: string;
-  kaggle: string;
-}
-
-function normalizeNotebookUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return null;
-    }
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
 
 export const Header: React.FC = () => {
   const pathname = usePathname();
@@ -83,6 +83,15 @@ export const Header: React.FC = () => {
   const [kaggleNotebookInput, setKaggleNotebookInput] = useState("");
   const [editingNotebooks, setEditingNotebooks] = useState(true);
   const [notebookFeedback, setNotebookFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [showPalette, setShowPalette] = useState(false);
+  const [showFolderModal, setShowFolderModal] = useState(false);
+  const [smartPasteText, setSmartPasteText] = useState("");
+  const [syncIncludeToken, setSyncIncludeToken] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const [highContrast, setHighContrast] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const [folderLabel, setFolderLabel] = useState<string | null>(null);
+  const backupInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const refreshSystemStatus = () => {
     setRemoteConfigState(getRemoteBackendConfig());
@@ -104,26 +113,56 @@ export const Header: React.FC = () => {
       setColabUrl(saved.url);
       setColabToken(saved.token);
     }
-    try {
-      const rawLinks = window.localStorage.getItem(NOTEBOOK_LINKS_STORAGE_KEY);
-      if (rawLinks) {
-        const parsed = JSON.parse(rawLinks) as Partial<SavedNotebookLinks>;
-        const colab = normalizeNotebookUrl(parsed.colab || "") || "";
-        const kaggle = normalizeNotebookUrl(parsed.kaggle || "") || "";
-        setSavedNotebooks({ colab, kaggle });
-        setColabNotebookInput(colab);
-        setKaggleNotebookInput(kaggle);
-        if (colab || kaggle) {
-          setEditingNotebooks(false);
-        }
-      }
-    } catch {
-      // Ignore corrupt localStorage entries
+    const loadedLinks = getSavedNotebookLinks();
+    setSavedNotebooks(loadedLinks);
+    setColabNotebookInput(loadedLinks.colab);
+    setKaggleNotebookInput(loadedLinks.kaggle);
+    if (loadedLinks.colab || loadedLinks.kaggle) {
+      setEditingNotebooks(false);
     }
+    const a11y = getA11yPrefs();
+    setHighContrast(a11y.highContrast);
+    setReduceMotion(a11y.reduceMotion);
+    applyA11yPrefsToDom(a11y);
+    const fPrefs = getDownloadFolderPrefs();
+    setFolderLabel(fPrefs?.configured ? `${fPrefs.rootFolderName} (Studio 1/2/3)` : null);
     refreshSystemStatus();
     const onChanged = () => refreshSystemStatus();
+    const onA11yChanged = () => {
+      const next = getA11yPrefs();
+      setHighContrast(next.highContrast);
+      setReduceMotion(next.reduceMotion);
+      applyA11yPrefsToDom(next);
+    };
+    const onNotebooksChanged = () => {
+      const next = getSavedNotebookLinks();
+      setSavedNotebooks(next);
+      setColabNotebookInput(next.colab);
+      setKaggleNotebookInput(next.kaggle);
+      if (next.colab || next.kaggle) setEditingNotebooks(false);
+    };
+    const onFolderChanged = () => {
+      const next = getDownloadFolderPrefs();
+      setFolderLabel(next?.configured ? `${next.rootFolderName} (Studio 1/2/3)` : null);
+    };
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowPalette((prev) => !prev);
+      }
+    };
     window.addEventListener("clipcat:backend-changed", onChanged);
-    return () => window.removeEventListener("clipcat:backend-changed", onChanged);
+    window.addEventListener("clipcat:a11y-changed", onA11yChanged);
+    window.addEventListener("clipcat:notebooks-changed", onNotebooksChanged);
+    window.addEventListener("clipcat:folder-prefs-changed", onFolderChanged);
+    window.addEventListener("keydown", onGlobalKey);
+    return () => {
+      window.removeEventListener("clipcat:backend-changed", onChanged);
+      window.removeEventListener("clipcat:a11y-changed", onA11yChanged);
+      window.removeEventListener("clipcat:notebooks-changed", onNotebooksChanged);
+      window.removeEventListener("clipcat:folder-prefs-changed", onFolderChanged);
+      window.removeEventListener("keydown", onGlobalKey);
+    };
   }, []);
 
   useEffect(() => {
@@ -218,7 +257,7 @@ export const Header: React.FC = () => {
     }
     const next: SavedNotebookLinks = { colab, kaggle };
     try {
-      window.localStorage.setItem(NOTEBOOK_LINKS_STORAGE_KEY, JSON.stringify(next));
+      saveNotebookLinks(next);
     } catch {
       setNotebookFeedback({ kind: "err", text: "Could not save links in browser storage." });
       return;
@@ -231,6 +270,43 @@ export const Header: React.FC = () => {
       kind: "ok",
       text: colab || kaggle ? "Notebook links saved permanently in this browser." : "Cleared saved notebook links.",
     });
+  };
+
+  const handleSmartPasteApply = (raw: string) => {
+    setSmartPasteText(raw);
+    const parsed = parseSmartConnectSnippet(raw);
+    if (!parsed) return;
+    if (parsed.url) setColabUrl(parsed.url);
+    if (parsed.token) setColabToken(parsed.token);
+    setColabMessage({
+      kind: "ok",
+      text: `Parsed ${parsed.url ? "Tunnel URL" : ""}${parsed.url && parsed.token ? " + " : ""}${
+        parsed.token ? "Access Token" : ""
+      }. Click Connect Colab T4 to activate.`,
+    });
+  };
+
+  const handleCopyPhoneSyncLink = async () => {
+    try {
+      const link = buildSyncShareUrl({ includeToken: syncIncludeToken });
+      await navigator.clipboard.writeText(link);
+      setSyncFeedback("Copied PC → Phone sync link! Open it on your phone to import all settings.");
+    } catch {
+      setSyncFeedback("Could not copy link. Check clipboard permission.");
+    }
+  };
+
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const applied = importFullBackupJson(text);
+      setSyncFeedback(`Restored: ${applied.join(", ") || "settings"}.`);
+    } catch (err) {
+      setSyncFeedback(err instanceof Error ? err.message : "Invalid backup file.");
+    }
   };
 
   const handleEditNotebooks = () => {
@@ -389,6 +465,17 @@ export const Header: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setShowPalette(true)}
+              aria-label="Quick search commands"
+              title="Quick Jump & Commands (Ctrl+K)"
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-cf-border/90 bg-cf-panel/90 hover:bg-cf-raised hover:border-cf-accent/40 text-cf-muted hover:text-cf-text text-[11px] transition-all cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="font-mono text-[10px]">Ctrl+K</span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleTheme}
               aria-label="Toggle theme"
               className="p-2 rounded-full border border-cf-border/90 bg-cf-panel/90 hover:bg-cf-raised hover:border-cf-accent/40 text-cf-muted hover:text-cf-text transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-cf-accent/40"
@@ -423,6 +510,11 @@ export const Header: React.FC = () => {
           {mobileTabLink("/analytics", "Stats", BarChart3)}
         </div>
       </nav>
+
+      {/* Live Tunnel Status & PC -> Phone Config Sync Banner */}
+      <div className="max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 pt-2 empty:hidden">
+        <TunnelHealthBanner onOpenDiagnostics={openDiagnostics} />
+      </div>
 
       {showDiag && (
         <div
@@ -484,6 +576,20 @@ export const Header: React.FC = () => {
                     {remoteConfig ? "Remote Active" : "Local PC"}
                   </span>
                 </div>
+
+                {/* One-Paste Smart Connect */}
+                <label className="block space-y-1">
+                  <span className="text-[10px] font-mono uppercase text-cf-accent inline-flex items-center gap-1">
+                    <ClipboardPaste className="w-3 h-3" /> One-Paste Smart Connect (Optional)
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={smartPasteText}
+                    onChange={(e) => handleSmartPasteApply(e.target.value)}
+                    placeholder="Paste full Colab/Kaggle output containing Tunnel URL & Access Token..."
+                    className="w-full px-3 py-1.5 rounded-lg bg-cf-panel border border-dashed border-cf-accent/40 text-cf-text font-mono text-[10px] focus:outline-none focus:border-cf-accent resize-none"
+                  />
+                </label>
 
                 <div className="grid grid-cols-1 gap-2">
                   <label className="space-y-1">
@@ -693,6 +799,102 @@ export const Header: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {/* Cross-Device Sync, Download Folders, Backup & Accessibility */}
+                <div className="pt-3 mt-1 border-t border-cf-border/75 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-cf-text">
+                      Phone Sync, Clip Folders &amp; Accessibility
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFolderModal(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cf-panel hover:bg-cf-raised border border-cf-border text-[10px] text-cf-accent font-medium cursor-pointer"
+                    >
+                      <FolderTree className="w-3 h-3" />
+                      {folderLabel || "Set Clip Folders (1/2/3)"}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyPhoneSyncLink}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cf-panel hover:bg-cf-raised border border-cf-border text-[11px] text-cf-text font-medium cursor-pointer"
+                    >
+                      <Share2 className="w-3 h-3 text-cf-accent" /> Copy PC → Phone Sync Link
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 text-[10px] text-cf-muted cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={syncIncludeToken}
+                        onChange={(e) => setSyncIncludeToken(e.target.checked)}
+                        className="cf-checkbox w-3.5 h-3.5"
+                      />
+                      Include Tunnel Token
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => downloadFullBackup()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cf-panel hover:bg-cf-raised border border-cf-border text-[10px] text-cf-text cursor-pointer"
+                    >
+                      <Download className="w-3 h-3 text-cf-accent" /> Export Backup (.json)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => backupInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cf-panel hover:bg-cf-raised border border-cf-border text-[10px] text-cf-text cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3 text-cf-accent" /> Import Backup
+                    </button>
+                    <input
+                      ref={backupInputRef}
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={handleImportBackupFile}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { highContrast: !highContrast, reduceMotion };
+                        setHighContrast(next.highContrast);
+                        saveA11yPrefs(next);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] cursor-pointer ${
+                        highContrast
+                          ? "bg-cf-moss border-cf-accent/50 text-cf-accent"
+                          : "bg-cf-panel border-cf-border text-cf-muted"
+                      }`}
+                    >
+                      <Contrast className="w-3 h-3" /> High Contrast
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { highContrast, reduceMotion: !reduceMotion };
+                        setReduceMotion(next.reduceMotion);
+                        saveA11yPrefs(next);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] cursor-pointer ${
+                        reduceMotion
+                          ? "bg-cf-moss border-cf-accent/50 text-cf-accent"
+                          : "bg-cf-panel border-cf-border text-cf-muted"
+                      }`}
+                    >
+                      Reduce Motion
+                    </button>
+                  </div>
+
+                  {syncFeedback && (
+                    <div className="px-2.5 py-1.5 rounded-lg bg-cf-moss/40 border border-cf-accent/35 text-[10px] font-mono text-cf-accent">
+                      {syncFeedback}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {diag ? (
@@ -804,6 +1006,22 @@ export const Header: React.FC = () => {
           </div>
         </div>
       )}
+      <CommandPalette
+        open={showPalette}
+        onClose={() => setShowPalette(false)}
+        onOpenDiagnostics={openDiagnostics}
+        onOpenFolderSetup={() => setShowFolderModal(true)}
+      />
+
+      <DownloadFolderModal
+        open={showFolderModal}
+        onClose={() => setShowFolderModal(false)}
+        onReady={(prefs) => {
+          setFolderLabel(`${prefs.rootFolderName} (Studio 1/2/3)`);
+          setShowFolderModal(false);
+          setSyncFeedback(`Saved folder layout: ${prefs.rootFolderName}/Studio 1, 2, 3`);
+        }}
+      />
     </>
   );
 };

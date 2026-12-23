@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/providers/StudioProvider";
 import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
 import { YouTubePostModal, YouTubePostTarget } from "@/components/studio/YouTubePostModal";
+import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 
 interface ExportBundlePanelProps {
   latestJob: RenderJob | null;
@@ -152,11 +153,14 @@ export const ExportBundlePanel: React.FC<ExportBundlePanelProps> = ({
                     >
                       <Youtube className="w-3.5 h-3.5 text-red-400" /> YouTube
                     </Button>
-                    <a href={api.getDownloadUrl(latestJob.id, idx)} download>
-                      <Button size="sm">
-                        <Download className="w-3.5 h-3.5" /> MP4
-                      </Button>
-                    </a>
+                    <SmartDownloadButton
+                      sourceUrl={api.getDownloadUrl(latestJob.id, idx)}
+                      fileName={fileName}
+                      studio="studio1"
+                      label="MP4"
+                      title="Save into ClipCat Clips/Studio 1/"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 text-cf-accent-ink text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                    />
                   </div>
                 </div>
               );

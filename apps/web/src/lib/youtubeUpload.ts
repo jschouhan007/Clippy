@@ -1,6 +1,173 @@
 export const YOUTUBE_CLIENT_ID_STORAGE_KEY = "clipcat.youtube_client_id.v1";
+const YOUTUBE_QUOTA_STORAGE_KEY = "clipcat.youtube_quota.v1";
+const YOUTUBE_HISTORY_STORAGE_KEY = "clipcat.youtube_history.v1";
+const YOUTUBE_DAILY_QUOTA_LIMIT = 10000;
+const YOUTUBE_UPLOAD_UNIT_COST = 1600;
+const YOUTUBE_THUMB_UNIT_COST = 50;
 const YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload";
 const GIS_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
+
+export interface YouTubeQuotaStatus {
+  dayKey: string;
+  unitsUsed: number;
+  limit: number;
+  remainingUnits: number;
+  uploadsRemaining: number;
+}
+
+export interface YouTubeUploadHistoryItem {
+  id: string;
+  title: string;
+  url: string;
+  uploadedAt: string;
+  publishAt?: string | null;
+}
+
+function pacificDayKey(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+export function getYouTubeQuotaStatus(): YouTubeQuotaStatus {
+  const dayKey = pacificDayKey();
+  let unitsUsed = 0;
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(YOUTUBE_QUOTA_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { dayKey?: string; unitsUsed?: number };
+        if (parsed.dayKey === dayKey && Number.isFinite(parsed.unitsUsed)) {
+          unitsUsed = Math.max(0, Number(parsed.unitsUsed));
+        }
+      }
+    } catch {
+      unitsUsed = 0;
+    }
+  }
+  const remainingUnits = Math.max(0, YOUTUBE_DAILY_QUOTA_LIMIT - unitsUsed);
+  return {
+    dayKey,
+    unitsUsed,
+    limit: YOUTUBE_DAILY_QUOTA_LIMIT,
+    remainingUnits,
+    uploadsRemaining: Math.floor(remainingUnits / YOUTUBE_UPLOAD_UNIT_COST),
+  };
+}
+
+export function recordYouTubeQuotaUnits(units: number): YouTubeQuotaStatus {
+  const cur = getYouTubeQuotaStatus();
+  const next = cur.unitsUsed + Math.max(0, units);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        YOUTUBE_QUOTA_STORAGE_KEY,
+        JSON.stringify({ dayKey: cur.dayKey, unitsUsed: next })
+      );
+    } catch {
+      // Ignore storage error
+    }
+  }
+  return getYouTubeQuotaStatus();
+}
+
+export function getYouTubeUploadHistory(): YouTubeUploadHistoryItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(YOUTUBE_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as YouTubeUploadHistoryItem[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordYouTubeUploadHistory(item: YouTubeUploadHistoryItem): void {
+  if (typeof window === "undefined") return;
+  try {
+    const list = getYouTubeUploadHistory().filter((x) => x.id !== item.id);
+    list.unshift(item);
+    window.localStorage.setItem(YOUTUBE_HISTORY_STORAGE_KEY, JSON.stringify(list.slice(0, 100)));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function checkYouTubeMetadataWarnings(params: {
+  title: string;
+  description: string;
+}): string[] {
+  const warnings: string[] = [];
+  const t = params.title.trim();
+  if (!t) warnings.push("Title is empty.");
+  if (t.length > 95) warnings.push("Title is close to the 100-character YouTube limit.");
+  if (!/#shorts\b/i.test(t) && !/#shorts\b/i.test(params.description)) {
+    warnings.push("Neither title nor description contains #Shorts.");
+  }
+  const normalized = t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (normalized) {
+    const dup = getYouTubeUploadHistory().find(
+      (h) => h.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === normalized
+    );
+    if (dup) {
+      warnings.push(`Duplicate title detected (already uploaded on ${dup.uploadedAt.slice(0, 10)}).`);
+    }
+  }
+  return warnings;
+}
+
+/**
+ * Compute next staggered datetime-local value based on the latest scheduled upload.
+ */
+export function getNextStaggeredScheduleLocal(hoursStep: number): string {
+  const history = getYouTubeUploadHistory();
+  let baseMs = Date.now();
+  for (const h of history) {
+    if (h.publishAt) {
+      const ms = new Date(h.publishAt).getTime();
+      if (!Number.isNaN(ms) && ms > baseMs) baseMs = ms;
+    }
+  }
+  const target = new Date(baseMs + Math.max(1, hoursStep) * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(
+    target.getHours()
+  )}:${pad(target.getMinutes())}`;
+}
+
+export async function uploadYouTubeThumbnail(params: {
+  accessToken: string;
+  videoId: string;
+  imageBlob: Blob;
+}): Promise<void> {
+  const mime = params.imageBlob.type || "image/jpeg";
+  const res = await fetch(
+    `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(
+      params.videoId
+    )}&uploadType=media`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Type": mime,
+      },
+      body: params.imageBlob,
+    }
+  );
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    throw new Error(parseYouTubeError(res.status, txt));
+  }
+  recordYouTubeQuotaUnits(YOUTUBE_THUMB_UNIT_COST);
+}
 
 export type YouTubePrivacyStatus = "private" | "unlisted" | "public";
 

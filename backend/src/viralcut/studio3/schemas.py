@@ -107,6 +107,9 @@ class PanelRecord(BaseModel):
     panel_category: PanelCategory = "dialogue"
     has_clear_faces: bool = False
     is_blank_or_cut: bool = False
+    is_promo_or_credit: bool = False
+    is_duplicate: bool = False
+    promo_reason: str = ""
 
 
 class TrashedPanelRecord(BaseModel):

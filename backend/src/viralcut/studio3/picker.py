@@ -317,6 +317,12 @@ def run_background_ocr_all_panels(
                     p.ocr_text = cleaned
                 p.ocr_blocks = blocks_list
                 p.ocr_sfx_lines = sfx_l
+        try:
+            from viralcut.studio3.panels import flag_duplicate_and_promo_panels
+
+            flag_duplicate_and_promo_panels(fresh.panels)
+        except Exception:
+            pass
         save_studio3_job(fresh, cfg)
         return fresh
     return job

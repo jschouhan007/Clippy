@@ -33,6 +33,7 @@ import {
   Studio3TimelineEdit,
 } from "@/types";
 import { Button } from "@/components/ui/button";
+import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 interface CaptionStylePresetItem {
@@ -900,14 +901,14 @@ export function RenderEffectsPanel({
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <a
-              href={activeVideoUrl}
-              download={`${job.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}.mp4`}
-              className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-cf-deep border border-cf-border text-xs font-medium text-cf-text hover:border-cf-accent/50"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Download MP4
-            </a>
+            <SmartDownloadButton
+              sourceUrl={activeVideoUrl}
+              fileName={`${job.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}.mp4`}
+              studio="studio3"
+              label="Download MP4"
+              title="Save into ClipCat Clips/Studio 3/"
+              className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-cf-deep border border-cf-border text-xs font-medium text-cf-text hover:border-cf-accent/50 cursor-pointer disabled:opacity-50"
+            />
             <Button size="sm" onClick={() => onOpenSendToPhone(activeVideoUrl)}>
               <Smartphone className="w-3.5 h-3.5" />
               Send to Phone

@@ -21,6 +21,7 @@ import {
   RefreshCw,
   ScanText,
   Scissors,
+  Share2,
   Shuffle,
   Smartphone,
   Sparkles,
@@ -32,6 +33,16 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { shareVideoNative } from "@/lib/youtubeUpload";
+import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
+import {
+  clearStudio3Draft,
+  loadSeriesGlossary,
+  loadStudio3Draft,
+  saveSeriesGlossary,
+  saveStudio3Draft,
+  Studio3DraftSnapshot,
+} from "@/lib/studio3LocalStore";
 import { CAPTION_STYLE_OPTIONS, getCaptionStyleMeta } from "@/lib/styles";
 import {
   PickerEffectMode,
@@ -193,6 +204,61 @@ export function PanelPickerWorkspace({
 
   const frameScrollRef = useRef<HTMLDivElement | null>(null);
   const panelElRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastTapRef = useRef<number>(0);
+
+  const [showOcrOrder, setShowOcrOrder] = useState(false);
+  const [showFloatingBar, setShowFloatingBar] = useState(false);
+  const [recoverableDraft, setRecoverableDraft] = useState<Studio3DraftSnapshot | null>(null);
+  const [sharingPack, setSharingPack] = useState(false);
+
+  const seriesKeyTitle = job.source_attribution?.title || job.name || "";
+
+  // Show compact floating preview bar on mobile when user scrolls past the 9:16 picker
+  useEffect(() => {
+    const onWinScroll = () => setShowFloatingBar(window.scrollY > 560);
+    window.addEventListener("scroll", onWinScroll, { passive: true });
+    onWinScroll();
+    return () => window.removeEventListener("scroll", onWinScroll);
+  }, []);
+
+  // Load series-wide character glossary & detect local draft on initial selection hydration
+  const draftCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!selection || draftCheckedRef.current) return;
+    draftCheckedRef.current = true;
+    const savedGlossary = loadSeriesGlossary(seriesKeyTitle);
+    if (savedGlossary && !(selection.character_names || "").trim()) {
+      setSelection((prev) => (prev ? { ...prev, character_names: savedGlossary } : prev));
+    }
+    const existingDraft = loadStudio3Draft(job.job_id);
+    if (existingDraft) {
+      const hasEdits = Object.entries(existingDraft.narrations || {}).some(([pid, txt]) => {
+        const cur = selection.items.find((it) => it.panel_id === pid);
+        return cur && cur.narration_text !== txt && txt.trim().length > 0;
+      });
+      if (hasEdits) {
+        setRecoverableDraft(existingDraft);
+      }
+    }
+  }, [selection, job.job_id, seriesKeyTitle]);
+
+  // Autosave Studio 3 narration/glossary draft locally (debounced)
+  useEffect(() => {
+    if (!selection) return;
+    const timer = window.setTimeout(() => {
+      const narrations: Record<string, string> = {};
+      for (const it of selection.items) {
+        if (it.narration_text) narrations[it.panel_id] = it.narration_text;
+      }
+      saveStudio3Draft(job.job_id, {
+        characterNames: selection.character_names || "",
+        customInstruction: selection.custom_instruction || "",
+        narrations,
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [selection, job.job_id]);
 
   const visiblePanels = useMemo(
     () =>
@@ -1051,9 +1117,23 @@ export function PanelPickerWorkspace({
                 </button>
               </div>
               {pickerViewMode === "panels" && (
-                <span className="text-cf-dim">
-                  {visiblePanels.length > 0 ? `${currentIdx + 1}/${visiblePanels.length}` : "0"}
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-cf-dim">
+                    {visiblePanels.length > 0 ? `${currentIdx + 1}/${visiblePanels.length}` : "0"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowOcrOrder((v) => !v)}
+                    title="Show numbered OCR speech-bubble reading order (1 → 2 → 3)"
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-mono cursor-pointer ${
+                      showOcrOrder
+                        ? "bg-cf-moss border-cf-accent/50 text-cf-accent"
+                        : "bg-cf-deep border-cf-border text-cf-dim hover:text-cf-text"
+                    }`}
+                  >
+                    #OCR
+                  </button>
+                </div>
               )}
             </div>
             <div className="flex items-center gap-1.5">
@@ -1182,7 +1262,52 @@ export function PanelPickerWorkspace({
           )}
 
           {/* FIXED 9:16 CONTAINER — compact Android phone simulator on mobile, exact 72vh/580px on PC */}
-          <div className="relative bg-[#07090b] border-[3px] md:border-2 border-cf-border/95 md:border-cf-border rounded-[28px] md:rounded-2xl overflow-hidden shadow-[0_14px_38px_-12px_rgba(0,0,0,0.88)] md:shadow-[0_12px_36px_-12px_rgba(0,0,0,0.85)] h-[50dvh] max-h-[430px] md:max-h-none md:h-[min(72vh,580px)] w-auto aspect-[9/16] mx-auto">
+          <div
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (!t) return;
+              touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+            }}
+            onTouchEnd={(e) => {
+              const start = touchStartRef.current;
+              touchStartRef.current = null;
+              const t = e.changedTouches[0];
+              if (!start || !t) return;
+              const dx = t.clientX - start.x;
+              const dy = t.clientY - start.y;
+              const elapsed = Date.now() - start.time;
+
+              // Horizontal swipe moves between panels in Split Panels / Selected view
+              if (
+                (pickerViewMode === "panels" || pickerViewMode === "selected") &&
+                Math.abs(dx) > 55 &&
+                Math.abs(dx) > Math.abs(dy) * 1.4
+              ) {
+                if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(12);
+                if (dx < 0) {
+                  scrollToPanelIndex(Math.min(visiblePanels.length - 1, currentIdx + 1));
+                } else {
+                  scrollToPanelIndex(Math.max(0, currentIdx - 1));
+                }
+                return;
+              }
+
+              // Double-tap captures the current view quickly on mobile
+              if (Math.abs(dx) < 18 && Math.abs(dy) < 18 && elapsed < 260) {
+                const now = Date.now();
+                if (now - lastTapRef.current < 320) {
+                  lastTapRef.current = 0;
+                  if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(18);
+                  if (pickerViewMode !== "selected") {
+                    handleToggleSelectCurrent();
+                  }
+                } else {
+                  lastTapRef.current = now;
+                }
+              }
+            }}
+            className="relative bg-[#07090b] border-[3px] md:border-2 border-cf-border/95 md:border-cf-border rounded-[28px] md:rounded-2xl overflow-hidden shadow-[0_14px_38px_-12px_rgba(0,0,0,0.88)] md:shadow-[0_12px_36px_-12px_rgba(0,0,0,0.85)] h-[50dvh] max-h-[430px] md:max-h-none md:h-[min(72vh,580px)] w-auto aspect-[9/16] mx-auto"
+          >
             {/* Subtle Android punch-hole camera bar (mobile only, PC untouched) */}
             <div
               aria-hidden="true"
@@ -1436,13 +1561,41 @@ export function PanelPickerWorkspace({
                           decoding="async"
                           className="w-full h-auto block select-none"
                         />
-                        <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                        {showOcrOrder &&
+                          p.ocr_blocks &&
+                          p.ocr_blocks.length > 0 &&
+                          p.width > 0 &&
+                          p.height > 0 &&
+                          p.ocr_blocks.map((blk, bi) => {
+                            if (!blk.bbox || blk.bbox.length < 4) return null;
+                            const leftPct = Math.max(0, Math.min(92, (blk.bbox[0] / p.width) * 100));
+                            const topPct = Math.max(0, Math.min(92, (blk.bbox[1] / p.height) * 100));
+                            return (
+                              <span
+                                key={`ocr_${p.id}_${bi}`}
+                                title={blk.text}
+                                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                                className="pointer-events-none absolute w-5 h-5 rounded-full bg-amber-400 text-[#08130c] text-[10px] font-bold flex items-center justify-center shadow ring-1 ring-black/60"
+                              >
+                                {bi + 1}
+                              </span>
+                            );
+                          })}
+                        <div className="absolute top-2 left-2 flex flex-wrap items-center gap-1 max-w-[78%]">
                           <span className="px-2 py-0.5 rounded-full bg-black/75 text-[11px] font-medium text-white">
                             #{idx + 1}
                           </span>
                           {isSel && (
                             <span className="px-2 py-0.5 rounded-full bg-[#c1fb79] text-[#08130c] text-[11px] font-bold flex items-center gap-1">
                               <Check className="w-3 h-3" /> Selected
+                            </span>
+                          )}
+                          {(p.is_promo_or_credit || p.is_duplicate) && (
+                            <span
+                              title={p.promo_reason || "Possible duplicate or credit/promo panel"}
+                              className="px-2 py-0.5 rounded-full bg-amber-500/90 text-[#08130c] text-[10px] font-bold"
+                            >
+                              {p.is_duplicate ? "Dup" : "Promo"}
                             </span>
                           )}
                         </div>
@@ -1708,10 +1861,55 @@ export function PanelPickerWorkspace({
                 </div>
               </div>
 
+              {recoverableDraft && (
+                <div className="px-3 py-2 rounded-xl bg-cf-moss/35 border border-cf-accent/45 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-cf-text">
+                    Local autosaved narration draft found from{" "}
+                    <span className="font-mono text-cf-accent">
+                      {new Date(recoverableDraft.savedAt).toLocaleTimeString()}
+                    </span>
+                    .
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const restoredItems = selection.items.map((it) =>
+                          recoverableDraft.narrations[it.panel_id]
+                            ? { ...it, narration_text: recoverableDraft.narrations[it.panel_id] }
+                            : it
+                        );
+                        persistSelection(restoredItems, {
+                          character_names:
+                            recoverableDraft.characterNames || selection.character_names,
+                          custom_instruction:
+                            recoverableDraft.customInstruction || selection.custom_instruction,
+                        });
+                        setRecoverableDraft(null);
+                        toast.success("Restored autosaved narration draft.");
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-cf-accent text-cf-accent-ink font-semibold cursor-pointer"
+                    >
+                      Restore Draft
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearStudio3Draft(job.job_id);
+                        setRecoverableDraft(null);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-cf-panel border border-cf-border text-cf-muted cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 <div>
                   <label className="text-[11px] text-cf-dim">
-                    Character Names Glossary (prevents wrong name guesses)
+                    Character Names Glossary <span className="text-cf-accent">(auto-saved for series)</span>
                   </label>
                   <input
                     type="text"
@@ -1719,9 +1917,10 @@ export function PanelPickerWorkspace({
                     onChange={(e) =>
                       setSelection({ ...selection, character_names: e.target.value })
                     }
-                    onBlur={(e) =>
-                      persistSelection(selection.items, { character_names: e.target.value })
-                    }
+                    onBlur={(e) => {
+                      saveSeriesGlossary(seriesKeyTitle, e.target.value);
+                      persistSelection(selection.items, { character_names: e.target.value });
+                    }}
                     placeholder="e.g. MC: Rael, Knight: Vance, Villain: Vex"
                     className="cf-input py-1.5 text-xs mt-0.5"
                   />
@@ -2523,15 +2722,15 @@ export function PanelPickerWorkspace({
                     src={outUrl}
                     className="w-full max-h-[260px] rounded-xl bg-black border border-cf-border"
                   />
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <a
-                      href={outUrl}
-                      download={`${job.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}_reel.mp4`}
-                      className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-cf-deep border border-cf-border text-xs font-medium text-cf-text hover:border-cf-accent/50"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Download MP4
-                    </a>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <SmartDownloadButton
+                      sourceUrl={outUrl}
+                      fileName={`${job.name.replace(/[^a-zA-Z0-9_-]+/g, "_")}_reel.mp4`}
+                      studio="studio3"
+                      label="Download"
+                      title="Save into ClipCat Clips/Studio 3/"
+                      className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-cf-deep border border-cf-border text-xs font-medium text-cf-text hover:border-cf-accent/50 cursor-pointer disabled:opacity-50"
+                    />
                     <Button size="sm" onClick={() => onOpenSendToPhone(outUrl)}>
                       <Smartphone className="w-3.5 h-3.5" />
                       Send to Phone
@@ -2542,6 +2741,49 @@ export function PanelPickerWorkspace({
                         YouTube
                       </Button>
                     )}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={sharingPack}
+                      onClick={async () => {
+                        setSharingPack(true);
+                        try {
+                          const packTitle = job.source_attribution?.title || job.name;
+                          const packText = `${packTitle} #Shorts\n\n${
+                            out?.post_pack?.post_txt || out?.post_pack?.description || ""
+                          }`.trim();
+                          if (packText && navigator.clipboard?.writeText) {
+                            navigator.clipboard.writeText(packText).catch(() => {});
+                          }
+                          const res = await fetch(outUrl, { cache: "no-store" });
+                          if (!res.ok) throw new Error("Could not load MP4");
+                          const blob = await res.blob();
+                          const outcome = await shareVideoNative({
+                            blob,
+                            fileName: `${packTitle}.mp4`,
+                            title: packTitle,
+                            text: packText,
+                          });
+                          if (outcome === "shared") {
+                            toast.success("Shared MP4 & copied post pack to clipboard!");
+                          } else if (outcome === "unsupported") {
+                            toast.info("Post pack copied! Use YouTube or Send to Phone to post.");
+                          }
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : "Share failed");
+                        } finally {
+                          setSharingPack(false);
+                        }
+                      }}
+                      title="Copy caption/hashtags and open Share Sheet with the MP4 in one tap"
+                    >
+                      {sharingPack ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Share2 className="w-3.5 h-3.5 text-cf-accent" />
+                      )}
+                      Share + Copy
+                    </Button>
                   </div>
                 </div>
               )}
@@ -2549,6 +2791,34 @@ export function PanelPickerWorkspace({
           )}
         </Card>
       </div>
+
+      {/* Mobile Floating Mini Preview Bar (appears when scrolled below picker frame) */}
+      {showFloatingBar && selectedCount > 0 && (
+        <div className="md:hidden fixed inset-x-3 bottom-[calc(4.6rem+env(safe-area-inset-bottom))] z-30 flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-cf-panel/95 backdrop-blur-xl border border-cf-accent/45 shadow-2xl text-xs">
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            className="inline-flex items-center gap-1.5 text-cf-text font-medium truncate cursor-pointer"
+          >
+            <ArrowUp className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+            <span className="truncate">
+              Picker · {selectedCount} cuts ({estimatedDur.toFixed(1)}s)
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              browserPlaying
+                ? stopBrowserPreview()
+                : (setPlayIndex(0), setBrowserPlaying(true), window.scrollTo({ top: 0, behavior: "smooth" }))
+            }
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-cf-accent text-cf-accent-ink font-bold text-[11px] shrink-0 cursor-pointer"
+          >
+            {browserPlaying ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+            {browserPlaying ? "Stop" : "Play"}
+          </button>
+        </div>
+      )}
 
       {/* Bottom Selected Timeline Strip (Drag-to-reorder, View Large, Remove, Duration sync) */}
       <Card className="p-3.5 space-y-2.5">

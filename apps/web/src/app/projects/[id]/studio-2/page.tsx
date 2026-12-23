@@ -28,6 +28,7 @@ import {
 import { api } from "@/lib/api";
 import { SendToPhoneModal, SendToPhoneTarget } from "@/components/studio/SendToPhoneModal";
 import { YouTubePostModal, YouTubePostTarget } from "@/components/studio/YouTubePostModal";
+import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { useProgressEta } from "@/lib/eta";
 import { CAPTION_STYLE_OPTIONS, getCaptionStyleMeta } from "@/lib/styles";
 import {
@@ -960,15 +961,14 @@ export default function ProjectStudio2Page() {
                         <Youtube className="w-3.5 h-3.5 text-red-400" />
                         YouTube
                       </Button>
-                      <a
-                        href={api.getDownloadUrl(latestJob.id, 0)}
-                        download={`studio2_narrated_${latestJob.id.slice(0, 6)}.mp4`}
-                      >
-                        <Button size="sm">
-                          <Download className="w-3.5 h-3.5" />
-                          Download MP4
-                        </Button>
-                      </a>
+                      <SmartDownloadButton
+                        sourceUrl={api.getDownloadUrl(latestJob.id, 0)}
+                        fileName={`studio2_narrated_${latestJob.id.slice(0, 6)}.mp4`}
+                        studio="studio2"
+                        label="Download MP4"
+                        title="Save into ClipCat Clips/Studio 2/"
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 text-cf-accent-ink text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                      />
                     </div>
                   </div>
                   <div className="bg-black rounded-xl overflow-hidden border border-cf-border max-w-sm mx-auto aspect-[9/16]">
