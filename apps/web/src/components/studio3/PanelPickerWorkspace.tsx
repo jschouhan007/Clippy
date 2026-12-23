@@ -38,6 +38,8 @@ import { CACHE_KEYS, cacheGet, cacheSet } from "@/lib/workspaceCache";
 import { shareVideoNative } from "@/lib/youtubeUpload";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { TunnelImage } from "@/components/ui/TunnelImage";
+import { TunnelVideo } from "@/components/ui/TunnelMedia";
+import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 import {
   clearStudio3Draft,
   loadSeriesGlossary,
@@ -3062,6 +3064,13 @@ export function PanelPickerWorkspace({
                 );
               })()}
 
+              {job.status === "failed" && job.error && (
+                <div className="p-2.5 rounded-lg bg-cf-error/10 border border-cf-error/45 text-[11px] text-cf-error space-y-0.5">
+                  <div className="font-semibold">Render Failed</div>
+                  <div className="break-words opacity-90">{job.error}</div>
+                </div>
+              )}
+
               {job.status === "rendering" && (
                 <div className="p-2 rounded-lg bg-black/50 border border-cf-accent/30 space-y-1 text-[11px]">
                   <div className="flex items-center justify-between text-cf-accent">
@@ -3116,7 +3125,7 @@ export function PanelPickerWorkspace({
                       {out?.width}×{out?.height} · {out?.duration}s · {out?.encoder}
                     </span>
                   </div>
-                  <video
+                  <TunnelVideo
                     controls
                     playsInline
                     src={outUrl}
@@ -3155,9 +3164,10 @@ export function PanelPickerWorkspace({
                           if (packText && navigator.clipboard?.writeText) {
                             navigator.clipboard.writeText(packText).catch(() => {});
                           }
-                          const res = await fetch(outUrl, { cache: "no-store" });
-                          if (!res.ok) throw new Error("Could not load MP4");
-                          const blob = await res.blob();
+                          const blob = await fetchTunnelBlob(outUrl, {
+                            cache: "no-store",
+                            expectPrefix: "video/",
+                          });
                           const outcome = await shareVideoNative({
                             blob,
                             fileName: `${packTitle}.mp4`,

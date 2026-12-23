@@ -20,6 +20,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 import {
   checkYouTubeMetadataWarnings,
   generateShortsHookIdeas,
@@ -163,11 +164,10 @@ export const YouTubePostModal: React.FC<{
       try {
         const srcUrl =
           target.videoUrlOverride || api.getDownloadUrl(target.jobId, target.clipIndex);
-        const res = await fetch(srcUrl, { cache: "no-store" });
-        if (!res.ok) {
-          throw new Error(`Could not fetch rendered MP4 (${res.status}).`);
-        }
-        const blob = await res.blob();
+        const blob = await fetchTunnelBlob(srcUrl, {
+          cache: "no-store",
+          expectPrefix: "video/",
+        });
         if (!cancelled) setVideoBlob(blob);
       } catch (err) {
         if (!cancelled) {
@@ -276,8 +276,10 @@ export const YouTubePostModal: React.FC<{
       try {
         let thumbBlob: Blob | null = thumbFile;
         if (!thumbBlob && useCoverAsThumb && target.coverUrlOverride) {
-          const coverRes = await fetch(target.coverUrlOverride, { cache: "no-store" });
-          if (coverRes.ok) thumbBlob = await coverRes.blob();
+          thumbBlob = await fetchTunnelBlob(target.coverUrlOverride, {
+            cache: "no-store",
+            expectPrefix: "image/",
+          });
         }
         if (thumbBlob) {
           setUploadStage("Applying custom YouTube thumbnail...");

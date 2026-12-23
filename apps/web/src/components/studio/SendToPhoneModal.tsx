@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 
@@ -91,9 +92,9 @@ export const SendToPhoneModal: React.FC<{
     setConfirmCleanup(false);
     try {
       const mp4SrcUrl = target.videoUrlOverride || api.getDownloadUrl(target.jobId, target.clipIndex);
-      const [statusRes, videoRes] = await Promise.all([
+      const [statusRes, mp4Blob] = await Promise.all([
         fetch("/api/send-to-phone/status", { cache: "no-store" }),
-        fetch(mp4SrcUrl, { cache: "no-store" }),
+        fetchTunnelBlob(mp4SrcUrl, { cache: "no-store", expectPrefix: "video/" }),
       ]);
 
       const statusData = (await statusRes.json()) as {
@@ -103,10 +104,6 @@ export const SendToPhoneModal: React.FC<{
       setConfigured(Boolean(statusData.configured));
       setPwaUrl(statusData.pwaUrl);
 
-      if (!videoRes.ok) {
-        throw new Error(`Could not read rendered MP4 (${videoRes.status})`);
-      }
-      const mp4Blob = await videoRes.blob();
       const hash = await sha256HexFromBlob(mp4Blob);
       setLocalBlob(mp4Blob);
       setSha256(hash);
@@ -165,17 +162,17 @@ export const SendToPhoneModal: React.FC<{
       let uploadedCoverUrl: string | undefined;
       if (target.coverUrlOverride) {
         try {
-          const covRes = await fetch(target.coverUrlOverride, { cache: "no-store" });
-          if (covRes.ok) {
-            const covBlob = await covRes.blob();
-            const covFile = new File([covBlob], `${clipId}_cover.jpg`, { type: "image/jpeg" });
-            const covUp = await upload(`clips/${clipId}_cover.jpg`, covFile, {
-              access: "public",
-              handleUploadUrl: "/api/send-to-phone/upload-token",
-              contentType: "image/jpeg",
-            });
-            uploadedCoverUrl = covUp.url;
-          }
+          const covBlob = await fetchTunnelBlob(target.coverUrlOverride, {
+            cache: "no-store",
+            expectPrefix: "image/",
+          });
+          const covFile = new File([covBlob], `${clipId}_cover.jpg`, { type: "image/jpeg" });
+          const covUp = await upload(`clips/${clipId}_cover.jpg`, covFile, {
+            access: "public",
+            handleUploadUrl: "/api/send-to-phone/upload-token",
+            contentType: "image/jpeg",
+          });
+          uploadedCoverUrl = covUp.url;
         } catch {
           // Cover upload is optional bonus metadata
         }

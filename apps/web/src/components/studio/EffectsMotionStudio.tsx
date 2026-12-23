@@ -27,6 +27,7 @@ import {
   Copy,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
+import { TunnelVideo } from "@/components/ui/TunnelMedia";
 import { computeLivePreviewTransform } from "@/lib/keyframeEval";
 import {
   CandidateClip,
@@ -616,7 +617,7 @@ export function EffectsMotionStudio({
               </div>
 
               <div className="relative bg-black flex items-center justify-center overflow-hidden aspect-video max-h-[360px]">
-                <video
+                <TunnelVideo
                   ref={previewVideoRef}
                   src={
                     previewMode === "server_before" && serverPreviewUrls.before

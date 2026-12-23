@@ -30,6 +30,7 @@ import {
   Studio3VoiceSpec,
 } from "@/types";
 import { Button } from "@/components/ui/button";
+import { TunnelAudio } from "@/components/ui/TunnelMedia";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 const PRESETS: { id: Studio3PresetId; label: string }[] = [
@@ -1014,7 +1015,7 @@ export function ScriptVoicePanel({
                 {draft.total_audio_duration.toFixed(1)}s
               </span>
             </div>
-            <audio
+            <TunnelAudio
               controls
               src={api.getStudio3AudioUrl(job.job_id, draft.preview_audio_path, draft.updated_at)}
               className="w-full h-8"
@@ -1023,7 +1024,7 @@ export function ScriptVoicePanel({
         )}
 
         {linePlayingUrl && (
-          <audio ref={lineAudioRef} src={linePlayingUrl} className="hidden" />
+          <TunnelAudio ref={lineAudioRef} src={linePlayingUrl} autoPlay className="hidden" />
         )}
       </div>
 

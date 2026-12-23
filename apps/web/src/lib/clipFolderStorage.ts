@@ -1,4 +1,5 @@
 import { FOLDER_PREFS_STORAGE_KEY } from "@/lib/smartConnect";
+import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 
 export type ClipStudioKey = "studio1" | "studio2" | "studio3";
 
@@ -236,11 +237,10 @@ export async function saveClipToStudioFolder(params: {
     if (!params.sourceUrl) {
       throw new Error("No video URL or blob provided.");
     }
-    const res = await fetch(params.sourceUrl, { cache: "no-store" });
-    if (!res.ok) {
-      throw new Error(`Could not download MP4 (${res.status}).`);
-    }
-    blob = await res.blob();
+    blob = await fetchTunnelBlob(params.sourceUrl, {
+      cache: "no-store",
+      expectPrefix: "video/",
+    });
   }
 
   const prefs = getDownloadFolderPrefs();

@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { CAPTION_STYLE_OPTIONS, VISUAL_EFFECT_OPTIONS } from "@/lib/styles";
 import { CandidateClip, RenderJob } from "@/types";
 import { Button } from "@/components/ui/button";
+import { TunnelVideo } from "@/components/ui/TunnelMedia";
 import { Progress } from "@/components/ui/progress";
 import { useStudio } from "@/components/providers/StudioProvider";
 
@@ -390,7 +391,7 @@ export const ABCompareModal: React.FC<ABCompareModalProps> = ({
                             : "aspect-[9/16]"
                         }`}
                       >
-                        <video
+                        <TunnelVideo
                           ref={(el) => {
                             videoRefs.current[idx] = el;
                           }}

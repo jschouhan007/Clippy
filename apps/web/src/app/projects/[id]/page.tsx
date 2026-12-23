@@ -37,6 +37,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { TunnelVideo } from "@/components/ui/TunnelMedia";
 import { useProgressEta } from "@/lib/eta";
 import {
   CAPTION_STYLE_OPTIONS,
@@ -991,7 +992,7 @@ function ProjectStudioContent() {
                   ref={videoContainerRef}
                   className="relative bg-black rounded-2xl overflow-hidden border border-cf-border aspect-video max-h-[390px] flex items-center justify-center shadow-inner"
                 >
-                  <video
+                  <TunnelVideo
                     ref={videoRef}
                     src={api.getProxyUrl(project.id)}
                     controls={!pickFaceMode}
@@ -1184,7 +1185,7 @@ function ProjectStudioContent() {
                         className="rounded-xl border border-cf-border bg-cf-deep overflow-hidden flex flex-col"
                       >
                         <div className={`bg-black ${aspectClass} max-h-[300px] flex items-center justify-center border-b border-cf-border`}>
-                          <video
+                          <TunnelVideo
                             src={api.getDownloadUrl(latestJob.id, idx)}
                             controls
                             playsInline

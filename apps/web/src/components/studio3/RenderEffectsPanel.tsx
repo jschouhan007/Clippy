@@ -34,6 +34,8 @@ import {
 } from "@/types";
 import { Button } from "@/components/ui/button";
 import { TunnelImage } from "@/components/ui/TunnelImage";
+import { TunnelVideo } from "@/components/ui/TunnelMedia";
+import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { useStudio } from "@/components/providers/StudioProvider";
 
@@ -894,7 +896,7 @@ export function RenderEffectsPanel({
             </span>
           </div>
 
-          <video
+          <TunnelVideo
             controls
             playsInline
             src={activeVideoUrl}
@@ -926,14 +928,29 @@ export function RenderEffectsPanel({
             <div className="space-y-1 pt-1 border-t border-cf-border/60">
               <div className="text-[10px] font-mono text-cf-dim">Hook A/B Variants:</div>
               {out.hook_variants.map((hv) => (
-                <a
+                <button
                   key={hv.hook_index}
-                  href={api.getStudio3OutputUrl(job.job_id, hv.mp4_path)}
-                  download={`hook_${hv.hook_index + 1}.mp4`}
-                  className="block text-[11px] font-mono text-cf-accent hover:underline truncate"
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const url = api.getStudio3OutputUrl(job.job_id, hv.mp4_path);
+                      const blob = await fetchTunnelBlob(url, { cache: "no-store", expectPrefix: "video/" });
+                      const obj = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = obj;
+                      a.download = `hook_${hv.hook_index + 1}.mp4`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      window.setTimeout(() => URL.revokeObjectURL(obj), 2500);
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Could not download hook variant");
+                    }
+                  }}
+                  className="block w-full text-left text-[11px] font-mono text-cf-accent hover:underline truncate cursor-pointer"
                 >
                   ↓ Download Hook #{hv.hook_index + 1}: {hv.hook_text}
-                </a>
+                </button>
               ))}
             </div>
           )}

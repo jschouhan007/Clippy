@@ -76,6 +76,7 @@ from viralcut.studio3.schemas import (
     Studio3PresetId,
     Studio3RenderOutputs,
     TimelinePanelClip,
+    utcnow_iso,
 )
 from viralcut.studio3.scriptwriter import _PRESET_PROMPTS, _call_script_llm, _lang_directive
 from viralcut.studio3.storage import (
@@ -1414,6 +1415,7 @@ def render_selection_reel(
         prev_out.height = out_h
         prev_out.fps = eff_fps
         prev_out.encoder = hw_enc
+        prev_out.rendered_at = utcnow_iso()
 
         refreshed = load_studio3_job(job_id, cfg) or job
         refreshed.has_render = True

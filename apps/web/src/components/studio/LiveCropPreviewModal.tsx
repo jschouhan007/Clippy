@@ -5,6 +5,7 @@ import { X, Loader2, Lock, Users, User, Sparkles, AlertTriangle, Save, RotateCcw
 import { api } from "@/lib/api";
 import { CharacterFocusPlan, CropKeyframe, CropOverride, CropPreviewResponse } from "@/types";
 import { Button } from "@/components/ui/button";
+import { TunnelVideo } from "@/components/ui/TunnelMedia";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 interface LiveCropPreviewModalProps {
@@ -380,7 +381,7 @@ export const LiveCropPreviewModal: React.FC<LiveCropPreviewModalProps> = ({
                 style={{ aspectRatio: `${sw} / ${sh}` }}
                 className="relative h-full max-h-[380px] max-w-full w-auto"
               >
-                <video
+                <TunnelVideo
                   ref={videoRef}
                   src={api.getProxyUrl(projectId)}
                   muted
