@@ -140,8 +140,10 @@ def _lang_directive(language: Studio3Language) -> str:
     if language == "hi":
         return (
             "Write EVERY line and EVERY hook_option strictly in natural, conversational spoken Hindi "
-            "using Unicode Devanagari script (हिन्दी). Keep sentences crisp and dramatic for voiceover. "
-            "Never use Urdu script or long robotic bookish words."
+            "using Unicode Devanagari script (हिन्दी). Even if the source manhwa OCR is in English, "
+            "TRANSLATE and adapt all dialogue/narration into crisp, dramatic spoken Hindi for voiceover "
+            "(never leave full English sentences in the output). Keep sentences punchy, avoid Urdu script "
+            "and overly bookish words."
         )
     if language == "hinglish":
         return (

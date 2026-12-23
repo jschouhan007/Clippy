@@ -27,6 +27,7 @@ import numpy as np
 
 from viralcut.core.config import Settings, get_settings
 from viralcut.core.ffmpeg import run_ffmpeg
+from viralcut.core.languages import contains_devanagari
 from viralcut.core.hashing import hash_dict, short_hash
 from viralcut.core.logging import get_logger
 from viralcut.core.resources import get_cpu_thread_budget, low_priority_worker_context
@@ -110,6 +111,16 @@ class Studio3VoiceResult:
     from_cache: bool = False
 
 
+_VOICE_TONE_HINTS: dict[str, dict[str, str]] = {
+    "male_deep": {"en": "Deep / Dramatic", "hi": "गहरी / दमदार (Deep)", "hinglish": "Deep / Intense"},
+    "male_hype": {"en": "Hype / Energetic", "hi": "जोशीली / एनर्जेटिक (Hype)", "hinglish": "High-Energy / Hype"},
+    "male_natural": {"en": "Natural / Casual", "hi": "नेचुरल / कहानीकार (Host)", "hinglish": "Natural Host"},
+    "male_british": {"en": "British / Poised", "hi": "British Narrator", "hinglish": "Crisp British"},
+    "female_story": {"en": "Expressive Story", "hi": "इमोशनल / एक्सप्रेसिव (Story)", "hinglish": "Expressive Story"},
+    "female_warm": {"en": "Warm / Calm", "hi": "शांत / साफ़ (Warm)", "hinglish": "Warm / Clear"},
+}
+
+
 def list_voices_for_language(language: Studio3Language = "en") -> list[dict[str, Any]]:
     """Return voices that support ``language``, keeping Studio 2's voice picker metadata."""
     out: list[dict[str, Any]] = []
@@ -119,6 +130,7 @@ def list_voices_for_language(language: Studio3Language = "en") -> list[dict[str,
             continue
         item = spec.model_dump(mode="json")
         item["supported_languages"] = list(supported)
+        item["tone_hint"] = _VOICE_TONE_HINTS.get(spec.id, {}).get(language, spec.tagline)
         out.append(item)
     return out
 
@@ -267,8 +279,8 @@ def synthesize(
     )
     eff_speed = max(0.75, min(1.50, float(speed) * _EMOTION_SPEED_MULT.get((emotion or "").lower(), 1.0)))
     eff_pitch = max(-6.0, min(6.0, float(pitch_semitones)))
-    # Route Hinglish Romanized text through English phoneme mode unless Devanagari present
-    tts_lang = "hi" if language == "hi" else "en"
+    # Use Hindi TTS whenever Hindi is selected OR text contains Devanagari characters
+    tts_lang = "hi" if (language == "hi" or contains_devanagari(spoken_text)) else "en"
     pref_prov = None if (not preferred_provider or preferred_provider == "auto") else preferred_provider
 
     # Line-level Studio 3 WAV + JSON cache (includes pitch + pronunciation + engine)
@@ -281,8 +293,9 @@ def synthesize(
                 "speed": round(eff_speed, 3),
                 "pitch": round(eff_pitch, 2),
                 "lang": language,
+                "tts_lang": tts_lang,
                 "provider": pref_prov or "auto",
-                "ver": "s3_v1",
+                "ver": "s3_v2_hi",
             }
         ),
         length=14,

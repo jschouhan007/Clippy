@@ -191,7 +191,7 @@ export function PanelPickerWorkspace({
   const [voicing, setVoicing] = useState(false);
   const [renderingMode, setRenderingMode] = useState<"preview" | "final" | null>(null);
   const [savingOcr, setSavingOcr] = useState(false);
-  const [voices, setVoices] = useState<{ id: string; name: string; gender: string }[]>([]);
+  const [voices, setVoices] = useState<{ id: string; name: string; gender: string; tone_hint?: string }[]>([]);
   const [engines, setEngines] = useState<{ id: string; name: string; state: string }[]>([]);
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const voicePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -341,7 +341,13 @@ export function PanelPickerWorkspace({
     api
       .getStudio3Voices(lang)
       .then((res) => {
-        setVoices((res.voices || []).map((v) => ({ id: v.id, name: v.name, gender: v.gender })));
+        const list = (res.voices || []).map((v) => ({
+          id: v.id,
+          name: v.name,
+          gender: v.gender,
+          tone_hint: (v as { tone_hint?: string }).tone_hint,
+        }));
+        setVoices(list);
         setEngines((res.engines || []).map((e) => ({ id: e.id, name: e.name, state: e.state })));
       })
       .catch(() => {});
@@ -1733,9 +1739,38 @@ export function PanelPickerWorkspace({
                   <Sparkles className="w-4 h-4 text-cf-accent" />
                   Synced Narration &amp; Voice Pipeline
                 </h3>
-                <span className="text-xs text-cf-dim">
-                  Reads ALL {panels.filter((p) => !p.ignored).length} panels → writes ONLY for {selectedCount} selected
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex p-0.5 rounded-lg bg-cf-panel border border-cf-border">
+                    {([
+                      { id: "en", label: "English" },
+                      { id: "hi", label: "हिन्दी (Hindi)" },
+                      { id: "hinglish", label: "Hinglish" },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          const patch: Partial<PickerSelectionDocument> = { language: opt.id };
+                          if (opt.id === "hi" && selection.voice_id === "male_british") {
+                            patch.voice_id = "male_deep";
+                            toast.info("Switched to Hindi-tuned voice (Marcus · Deep).");
+                          }
+                          persistSelection(selection.items, patch);
+                        }}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition cursor-pointer ${
+                          selection.language === opt.id
+                            ? "bg-cf-accent text-cf-accent-ink"
+                            : "text-cf-muted hover:text-cf-text"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-cf-dim">
+                    {panels.filter((p) => !p.ignored).length} panels → {selectedCount} selected
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -1761,14 +1796,20 @@ export function PanelPickerWorkspace({
                   <label className="text-[11px] text-cf-dim">Language</label>
                   <select
                     value={selection.language}
-                    onChange={(e) =>
-                      persistSelection(selection.items, { language: e.target.value as Studio3Language })
-                    }
+                    onChange={(e) => {
+                      const nextLang = e.target.value as Studio3Language;
+                      const patch: Partial<PickerSelectionDocument> = { language: nextLang };
+                      if (nextLang === "hi" && selection.voice_id === "male_british") {
+                        patch.voice_id = "male_deep";
+                        toast.info("Switched to Hindi-tuned voice (Marcus · Deep).");
+                      }
+                      persistSelection(selection.items, patch);
+                    }}
                     className="cf-input py-1.5 text-xs mt-0.5"
                   >
                     <option value="en">English</option>
-                    <option value="hi">Hindi (हिन्दी)</option>
-                    <option value="hinglish">Hinglish</option>
+                    <option value="hi">Hindi (हिन्दी — Devanagari)</option>
+                    <option value="hinglish">Hinglish (Roman)</option>
                   </select>
                 </div>
                 <div>
@@ -1787,7 +1828,9 @@ export function PanelPickerWorkspace({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-cf-dim">Voice</label>
+                  <label className="text-[11px] text-cf-dim">
+                    Voice ({selection.language === "hi" ? "हिन्दी Tone" : selection.language === "hinglish" ? "Hinglish" : "English"})
+                  </label>
                   <select
                     value={selection.voice_id}
                     onChange={(e) => persistSelection(selection.items, { voice_id: e.target.value })}
@@ -1798,7 +1841,7 @@ export function PanelPickerWorkspace({
                     ) : (
                       voices.map((v) => (
                         <option key={v.id} value={v.id}>
-                          {v.name} ({v.gender})
+                          {v.name} {v.tone_hint ? `· ${v.tone_hint}` : `(${v.gender})`}
                         </option>
                       ))
                     )}

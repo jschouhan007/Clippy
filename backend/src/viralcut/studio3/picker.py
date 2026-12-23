@@ -27,6 +27,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from viralcut.core.config import Settings, get_settings
+from viralcut.core.languages import contains_devanagari
 from viralcut.core.ffmpeg import (
     active_render_job,
     detect_hw_encoder,
@@ -518,6 +519,33 @@ def generate_selection_narration(
                     if entry.panel_id in panel_by_id and entry.panel_id not in mapped_narrations:
                         mapped_narrations[entry.panel_id] = entry.narration.strip()[:360]
 
+        # Enforce Devanagari Hindi output: free LLMs occasionally drift into English when OCR is English
+        if eff_lang == "hi":
+            non_hi_items = [
+                {"panel_id": pid, "narration": txt}
+                for pid, txt in mapped_narrations.items()
+                if pid in expected_ids and txt.strip() and not contains_devanagari(txt)
+            ]
+            if non_hi_items:
+                hi_rewrite_prompt = (
+                    "CRITICAL FIX: The narration lines below MUST be in natural, dramatic spoken Hindi "
+                    "using Unicode Devanagari script (हिन्दी), NOT English or Roman letters. "
+                    "Translate and polish every line below into spoken Hindi while keeping the exact panel_id values. "
+                    'Return strictly JSON: {"items":[{"panel_id":"...","narration":"..."}]}.\n'
+                    f"Lines to convert: {json.dumps(non_hi_items, ensure_ascii=False)}"
+                )
+                hi_res = _call_script_llm(
+                    sys_prompt=_lang_directive("hi"),
+                    user_prompt=hi_rewrite_prompt,
+                    settings=cfg,
+                    schema_cls=_RawPickerNarrationList,
+                )
+                if hi_res is not None:
+                    for entry in hi_res[0].items:
+                        clean_hi = entry.narration.strip()[:360]
+                        if entry.panel_id in panel_by_id and contains_devanagari(clean_hi):
+                            mapped_narrations[entry.panel_id] = clean_hi
+
     for idx, it in enumerate(sel.items):
         if target_panel_id is not None and it.panel_id != target_panel_id:
             continue
@@ -534,6 +562,8 @@ def generate_selection_narration(
         it.audio_duration_s = 0.0
         it.word_timings = []
 
+    job.settings.language = eff_lang
+    save_studio3_job(job, cfg)
     return save_selection(job_id, sel, cfg)
 
 

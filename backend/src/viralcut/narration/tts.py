@@ -462,8 +462,17 @@ def _synthesize_kokoro_onnx(
 
     resolved_lang = "hi" if (language == "hi" or contains_devanagari(text)) else "en"
     if resolved_lang == "hi":
-        hi_candidates = (
-            ("hm_omega", "hm_psi") if profile.gender.lower() == "male" else ("hf_alpha", "hf_beta")
+        hi_voice_map: dict[str, tuple[str, ...]] = {
+            "am_onyx": ("hm_omega", "hm_psi"),
+            "am_fenrir": ("hm_psi", "hm_omega"),
+            "am_michael": ("hm_psi", "hm_omega"),
+            "bm_george": ("hm_omega", "hm_psi"),
+            "af_bella": ("hf_alpha", "hf_beta"),
+            "af_heart": ("hf_beta", "hf_alpha"),
+        }
+        hi_candidates = hi_voice_map.get(
+            profile.kokoro_voice,
+            ("hm_omega", "hm_psi") if profile.gender.lower() == "male" else ("hf_alpha", "hf_beta"),
         )
         voice_key = next((v for v in hi_candidates if v in kokoro.voices), None)
         if not voice_key:
@@ -983,7 +992,7 @@ def synthesize_speech_with_timings(
                         "speed": round(clamped_speed, 3),
                         "sr": 48000,
                         "ch": 2,
-                        "ver": "tts-v4-orchestrated",
+                        "ver": "tts-v5-hi-voices",
                     }
                 ),
                 length=16,
@@ -1162,7 +1171,7 @@ def synthesize_speech_with_timings(
                                     "speed": round(clamped_speed, 3),
                                     "sr": 48000,
                                     "ch": 2,
-                                    "ver": "tts-v4-orchestrated",
+                                    "ver": "tts-v5-hi-voices",
                                 }
                             ),
                             length=16,
