@@ -217,17 +217,20 @@ def _call_script_llm(
     or_key = settings.resolved_openrouter_api_key()
 
     endpoints: list[tuple[str, str, str, dict[str, str]]] = []
-    if groq_key:
-        gq_base = (settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
-        for gm in _GROQ_SCRIPT_MODELS:
-            endpoints.append((f"{gq_base}/chat/completions", groq_key, gm, {}))
     if or_key:
         or_base = (settings.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
         or_headers = {"HTTP-Referer": "http://localhost:3000", "X-Title": "ClipCat Studio 3"}
-        pref_model = settings.openrouter_model or "nvidia/nemotron-3.5-super-vl:free"
-        endpoints.append((f"{or_base}/chat/completions", or_key, pref_model, or_headers))
+        # 1st priority: Prime Intellect INTELLECT-4 (free)
+        endpoints.append((f"{or_base}/chat/completions", or_key, "prime-intellect/intellect-4:free", or_headers))
+        # 2nd priority: Nemotron (or configured OpenRouter model)
+        pref_model = (settings.openrouter_model or "nvidia/nemotron-3.5-super-vl:free").strip()
         if pref_model != "prime-intellect/intellect-4:free":
-            endpoints.append((f"{or_base}/chat/completions", or_key, "prime-intellect/intellect-4:free", or_headers))
+            endpoints.append((f"{or_base}/chat/completions", or_key, pref_model, or_headers))
+    if groq_key:
+        # 3rd priority: Groq fast models
+        gq_base = (settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
+        for gm in _GROQ_SCRIPT_MODELS:
+            endpoints.append((f"{gq_base}/chat/completions", groq_key, gm, {}))
 
     for url, key, model_id, extra_hdrs in endpoints:
         headers = {"Authorization": f"Bearer {key}", **extra_hdrs}
