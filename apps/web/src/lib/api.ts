@@ -134,14 +134,38 @@ export async function testRemoteBackend(cfg: RemoteBackendConfig): Promise<Provi
   if (!url || !token) {
     throw new Error("Both Colab Tunnel URL and Access Token are required.");
   }
-  const res = await fetch(`${url}/api/v1/providers/status`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      ...tunnelBypassHeaders(url),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${url}/api/v1/providers/status`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+        ...tunnelBypassHeaders(url),
+      },
+    });
+  } catch (err) {
+    // Browser masks ERR_NGROK_3200 / missing CORS as generic "Failed to fetch"; ask our server probe for the real cause
+    try {
+      const checkRes = await fetch("/api/tunnel-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, token }),
+        cache: "no-store",
+      });
+      if (checkRes.ok) {
+        const diag = (await checkRes.json()) as { reason?: string; ok?: boolean };
+        if (diag.reason && !diag.ok) {
+          throw new Error(diag.reason);
+        }
+      }
+    } catch (diagErr) {
+      if (diagErr instanceof Error && diagErr.message && !diagErr.message.includes("Failed to fetch")) {
+        throw diagErr;
+      }
+    }
+    throw err instanceof Error ? err : new Error("Could not reach GPU tunnel.");
+  }
   if (!res.ok) {
     let detail = `Connection failed (${res.status})`;
     try {
@@ -1611,6 +1635,8 @@ export const api = {
       avoid_repeats: boolean;
       use_vision_rerank: boolean;
       auto_randomize_fx: boolean;
+      auto_generate_cover?: boolean;
+      custom_prompt?: string;
       focus: "balanced" | "characters" | "action" | "artwork";
     }
   ) =>
@@ -1624,14 +1650,48 @@ export const api = {
         scanned_windows: number;
         qualified_windows: number;
         vision_rerank_used: boolean;
+        cover_path?: string | null;
         focus: string;
         avoid_repeats: boolean;
-        picks: { panel_id: string; y_start: number; y_end: number; score: number; reason: string }[];
+        picks: {
+          panel_id: string;
+          y_start: number;
+          y_end: number;
+          score: number;
+          reason: string;
+          runner_ups?: { y_start: number; y_end: number; score: number; reason: string }[];
+        }[];
       };
     }>(`/studio3/jobs/${jobId}/strip/auto-pick`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }),
+
+  swapStudio3StripPanel: (jobId: string, panelId: string, yStart: number, yEnd: number) =>
+    request<{
+      captured_panel: import("@/types").Studio3PanelRecord;
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/strip/swap-panel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panel_id: panelId,
+        y_start: Math.round(yStart),
+        y_end: Math.round(yEnd),
+      }),
+    }),
+
+  autoCastStudio3Voices: (jobId: string) =>
+    request<{
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+      assignments: Record<string, string>;
+    }>(`/studio3/jobs/${jobId}/selection/auto-cast`, {
+      method: "POST",
     }),
 
   bulkPatchStudio3SelectionItems: (

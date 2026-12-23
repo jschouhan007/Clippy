@@ -874,7 +874,17 @@ class StripAutoPickRequest(BaseModel):
     avoid_repeats: bool = True
     use_vision_rerank: bool = False
     auto_randomize_fx: bool = False
+    auto_generate_cover: bool = True
+    custom_prompt: str = ""
     focus: Literal["balanced", "characters", "action", "artwork"] = "balanced"
+
+
+class StripSwapPanelRequest(BaseModel):
+    """Swap an existing selected strip crop with a runner-up [y_start, y_end] view."""
+
+    panel_id: str
+    y_start: int = Field(ge=0)
+    y_end: int = Field(gt=0)
 
 
 class PickerNarrationRequest(BaseModel):

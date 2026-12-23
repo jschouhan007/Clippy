@@ -55,8 +55,10 @@ from viralcut.studio3.panels import (
 from viralcut.studio3.picker import (
     PickerCancelledError,
     PickerError,
+    auto_cast_selection_voices,
     auto_pick_best_strip_panels,
     build_continuous_strip,
+    swap_strip_panel,
     capture_free_slices,
     capture_strip_viewport,
     compute_selection_timeline_math,
@@ -90,6 +92,7 @@ from viralcut.studio3.schemas import (
     StripAutoPickRequest,
     StripCaptureRequest,
     StripSnapRequest,
+    StripSwapPanelRequest,
     Studio3AutoFrameRequest,
     Studio3BatchAddRequest,
     Studio3CoverRequest,
@@ -2004,6 +2007,8 @@ def auto_pick_strip_panels_route(
             avoid_repeats=body.avoid_repeats,
             use_vision_rerank=body.use_vision_rerank,
             auto_randomize_fx=body.auto_randomize_fx,
+            auto_generate_cover=body.auto_generate_cover,
+            custom_prompt=body.custom_prompt,
             focus=body.focus,
             settings=settings,
         )
@@ -2015,6 +2020,49 @@ def auto_pick_strip_panels_route(
         "estimated_duration_s": total_s,
         "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
         "summary": summary,
+    }
+
+
+@router.post("/jobs/{job_id}/strip/swap-panel")
+def swap_strip_panel_route(
+    job_id: str,
+    body: StripSwapPanelRequest,
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Swap an AI-picked panel in-place with a runner-up crop from the continuous strip."""
+    try:
+        rec, sel, slots, total_s = swap_strip_panel(
+            job_id,
+            panel_id=body.panel_id,
+            y_start=body.y_start,
+            y_end=body.y_end,
+            settings=settings,
+        )
+    except PickerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "captured_panel": rec.model_dump(mode="json"),
+        "selection": sel.model_dump(mode="json"),
+        "estimated_duration_s": total_s,
+        "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
+    }
+
+
+@router.post("/jobs/{job_id}/selection/auto-cast")
+def auto_cast_selection_voices_route(
+    job_id: str,
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Auto-assign distinct character voices (Narrator / Hero / Female / Villain) across selected panels."""
+    try:
+        sel, slots, total_s, assignments = auto_cast_selection_voices(job_id, settings=settings)
+    except PickerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "selection": sel.model_dump(mode="json"),
+        "estimated_duration_s": total_s,
+        "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
+        "assignments": assignments,
     }
 
 

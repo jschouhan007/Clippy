@@ -93,8 +93,10 @@ from viralcut.studio3.voice import synthesize
 __all__ = [
     "PickerCancelledError",
     "PickerError",
+    "auto_cast_selection_voices",
     "auto_pick_best_strip_panels",
     "build_continuous_strip",
+    "swap_strip_panel",
     "capture_free_slices",
     "capture_strip_viewport",
     "clean_ocr_text_lines",
@@ -935,6 +937,31 @@ def render_selection_reel(
         video_codec="h264",
         prefer_cpu_quality=False,
     )
+    cpu_enc_args = get_hw_encoder_args(
+        "libx264",
+        24 if preview_mode else 18,
+        "veryfast",
+        video_codec="h264",
+        prefer_cpu_quality=False,
+    )
+    used_encoder = hw_enc
+
+    def _run_enc_with_cpu_fallback(cmd_prefix: list[str], cmd_suffix: list[str], use_interm: bool = False) -> None:
+        nonlocal used_encoder
+        cur_enc = interm_enc_args if (use_interm and used_encoder == hw_enc) else (enc_args if used_encoder == hw_enc else cpu_enc_args)
+        try:
+            run_ffmpeg([*cmd_prefix, *cur_enc, *cmd_suffix])
+        except Exception as enc_exc:
+            if used_encoder == "libx264" or is_studio3_cancelled(job_id):
+                raise
+            _logger.warning(
+                "GPU encoder %s failed for Studio 3 picker render %s (%s); auto-falling back to libx264 CPU.",
+                used_encoder,
+                job_id,
+                enc_exc,
+            )
+            used_encoder = "libx264"
+            run_ffmpeg([*cmd_prefix, *cpu_enc_args, *cmd_suffix])
 
     t_render_start = time.monotonic()
     update_studio3_job_status(
@@ -1270,7 +1297,7 @@ def render_selection_reel(
                 os.close(fd)
                 tmp_mp4 = Path(tmp_out)
                 try:
-                    run_ffmpeg(
+                    _run_enc_with_cpu_fallback(
                         [
                             "-hide_banner", "-loglevel", "error", "-y",
                             "-threads", str(ff_threads),
@@ -1278,13 +1305,14 @@ def render_selection_reel(
                             "-filter_complex", ";".join(filters_c),
                             "-map", "[vout]",
                             "-map", "[aout]",
-                            *enc_args,
+                        ],
+                        [
                             "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
                             "-t", f"{total_dur:.3f}",
                             *get_clean_mp4_metadata_args(with_audio=True, bitexact=True),
                             "-movflags", "+faststart",
                             str(tmp_mp4),
-                        ]
+                        ],
                     )
                     os.replace(tmp_mp4, target_mp4)
                 except Exception:
@@ -1300,17 +1328,19 @@ def render_selection_reel(
                     sub_indices = list(range(c_start, min(len(prepped), c_start + chunk_size)))
                     inputs_c, filters_c, v_joined = _build_chunk_graph(sub_indices)
                     chunk_out = work_dir / f"pchunk_{len(chunk_mp4s):02d}.mp4"
-                    run_ffmpeg(
+                    _run_enc_with_cpu_fallback(
                         [
                             "-hide_banner", "-loglevel", "error", "-y",
                             "-threads", str(ff_threads),
                             *inputs_c,
                             "-filter_complex", ";".join(filters_c),
                             "-map", f"[{v_joined}]",
-                            *interm_enc_args,
+                        ],
+                        [
                             "-an",
                             str(chunk_out),
-                        ]
+                        ],
+                        use_interm=True,
                     )
                     chunk_mp4s.append(chunk_out)
                     done_frac = (c_idx + 1) / float(max(1, total_chunks))
@@ -1378,7 +1408,7 @@ def render_selection_reel(
                 os.close(fd)
                 tmp_mp4 = Path(tmp_out)
                 try:
-                    run_ffmpeg(
+                    _run_enc_with_cpu_fallback(
                         [
                             "-hide_banner", "-loglevel", "error", "-y",
                             "-threads", str(ff_threads),
@@ -1386,13 +1416,14 @@ def render_selection_reel(
                             "-filter_complex", ";".join(comp),
                             "-map", "[vout]",
                             "-map", "[aout]",
-                            *enc_args,
+                        ],
+                        [
                             "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
                             "-t", f"{total_dur:.3f}",
                             *get_clean_mp4_metadata_args(with_audio=True, bitexact=True),
                             "-movflags", "+faststart",
                             str(tmp_mp4),
-                        ]
+                        ],
                     )
                     os.replace(tmp_mp4, target_mp4)
                 except Exception:
@@ -1414,7 +1445,7 @@ def render_selection_reel(
         prev_out.width = out_w
         prev_out.height = out_h
         prev_out.fps = eff_fps
-        prev_out.encoder = hw_enc
+        prev_out.encoder = used_encoder
         prev_out.rendered_at = utcnow_iso()
 
         refreshed = load_studio3_job(job_id, cfg) or job
@@ -2116,6 +2147,7 @@ def _vision_rerank_strip_candidates(
     *,
     target_count: int,
     focus: str,
+    custom_prompt: str = "",
     settings: Settings,
 ) -> list[int] | None:
     """Optional free OpenRouter Vision AI re-rank of top CV candidates (safe fallback to None)."""
@@ -2130,6 +2162,7 @@ def _vision_rerank_strip_candidates(
         return None
 
     shortlist = candidates[: min(12, len(candidates))]
+    extra_hint = f" Extra user preference: {custom_prompt.strip()[:160]}." if custom_prompt.strip() else ""
     content: list[dict[str, Any]] = [
         {
             "type": "text",
@@ -2137,7 +2170,7 @@ def _vision_rerank_strip_candidates(
                 f"You are a viral Manhwa Shorts editor. Pick the {min(target_count, len(shortlist))} "
                 f"BEST, most visually striking, NON-REPEATING 9:16 panels for focus='{focus}' "
                 "(prioritize gorgeous character art, dramatic faces, action VFX, and artwork; "
-                "avoid blank space, credits, or duplicate scenes). "
+                f"avoid blank space, credits, or duplicate scenes).{extra_hint} "
                 "Return ONLY a JSON object like {\"picked_indices\": [0, 2, 4]}."
             ),
         }
@@ -2210,6 +2243,8 @@ def auto_pick_best_strip_panels(
     avoid_repeats: bool = True,
     use_vision_rerank: bool = False,
     auto_randomize_fx: bool = False,
+    auto_generate_cover: bool = True,
+    custom_prompt: str = "",
     focus: str = "balanced",
     settings: Settings | None = None,
 ) -> tuple[list[PanelRecord], PanelSelectionDocument, list[tuple[float, float]], float, dict[str, Any]]:
@@ -2293,6 +2328,27 @@ def auto_pick_best_strip_panels(
             if score <= 0.0:
                 continue
 
+            # Gentle keyword boost when user enters a custom AI focus prompt (e.g. "fight scenes", "skip flashback")
+            clean_prompt = (custom_prompt or "").strip().lower()
+            if clean_prompt:
+                window_ocr_parts = []
+                for sl_o in manifest.raw_slices:
+                    if sl_o.y_end <= y0 or sl_o.y_start >= y1:
+                        continue
+                    if (sl_o.ocr_text or "").strip():
+                        window_ocr_parts.append(sl_o.ocr_text.lower())
+                win_txt = " ".join(window_ocr_parts)
+                for kw in [w for w in re.split(r"[^a-z0-9]+", clean_prompt) if len(w) >= 3]:
+                    if kw in win_txt:
+                        score = round(score + 1.1, 3)
+                        if "Prompt Match" not in reason:
+                            reason = f"Prompt Match · {reason}"
+                if "skip" in clean_prompt or "no " in clean_prompt:
+                    if "flashback" in clean_prompt and "flashback" in win_txt:
+                        score -= 3.0
+                    if "text" in clean_prompt and meta.get("empty_frac", 0) > 0.55:
+                        score -= 2.5
+
             dhash = _compute_dhash64(band)
             thumb = (
                 cv2.resize(band, (240, max(120, round(band.shape[0] * (240.0 / band.shape[1])))), interpolation=cv2.INTER_AREA)
@@ -2323,6 +2379,7 @@ def auto_pick_best_strip_panels(
             candidates,
             target_count=target_count,
             focus=focus,
+            custom_prompt=custom_prompt,
             settings=cfg,
         )
         if picked_rel:
@@ -2540,8 +2597,36 @@ def auto_pick_best_strip_panels(
                 "y_end": y1,
                 "score": float(win["score"]),
                 "reason": str(win["reason"]),
+                "runner_ups": [
+                    {
+                        "y_start": int(ru["y_start"]),
+                        "y_end": int(ru["y_end"]),
+                        "score": float(ru["score"]),
+                        "reason": str(ru["reason"]),
+                    }
+                    for ru in candidates
+                    if abs(int(ru["y_start"]) - y0) > round(win_h * 0.25)
+                    and not any(
+                        min(int(ru["y_end"]), int(w2["y_end"])) - max(int(ru["y_start"]), int(w2["y_start"]))
+                        > round(win_h * 0.20)
+                        for w2 in winners
+                    )
+                ][:2],
             }
         )
+
+    # Auto-set highest-scoring artwork/face crop as cover.jpg thumbnail if requested
+    cover_saved_path: str | None = None
+    if auto_generate_cover and captured_records:
+        best_rec = max(captured_records, key=lambda r: float(r.visual_score or 0.0))
+        best_img = _read_raw_panel_bgr(best_rec)
+        if best_img is not None and best_img.size > 0:
+            cover_path = dirs.output_dir / "cover.jpg"
+            cv2.imwrite(str(cover_path), best_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            cover_saved_path = str(cover_path)
+            prev_out_dict = dict(job.render_outputs or {})
+            prev_out_dict["cover_path"] = cover_saved_path
+            job.render_outputs = prev_out_dict
 
     save_studio3_job(job, cfg)
     if replace_existing:
@@ -2559,8 +2644,191 @@ def auto_pick_best_strip_panels(
         "scanned_windows": len(starts),
         "qualified_windows": len(candidates),
         "vision_rerank_used": vision_used,
+        "cover_path": cover_saved_path,
         "focus": focus,
         "avoid_repeats": avoid_repeats,
         "picks": reasons_summary,
     }
     return captured_records, saved_sel, slots, total_s, summary
+
+
+def swap_strip_panel(
+    job_id: str,
+    *,
+    panel_id: str,
+    y_start: int,
+    y_end: int,
+    settings: Settings | None = None,
+) -> tuple[PanelRecord, PanelSelectionDocument, list[tuple[float, float]], float]:
+    """Replace an existing selected panel in-place with a runner-up [y_start, y_end] strip crop."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    sel = get_or_init_selection(job_id, cfg)
+    item = next((it for it in sel.items if it.panel_id == panel_id), None)
+    if item is None:
+        raise PickerError(f"Selected panel {panel_id!r} not found in selection.")
+
+    manifest = load_or_build_continuous_strip(job_id, settings=cfg)
+    y0 = max(0, min(manifest.total_height - 40, int(y_start)))
+    y1 = max(y0 + 40, min(manifest.total_height, int(y_end)))
+    by_pid = {p.id: p for p in job.panels}
+
+    chunks: list[np.ndarray] = []
+    source_ids: list[str] = []
+    ocr_parts: list[str] = []
+    used_subregion_bbox = False
+    for sl in manifest.raw_slices:
+        if sl.y_end <= y0 or sl.y_start >= y1:
+            continue
+        pan = by_pid.get(sl.panel_id)
+        if pan is None:
+            continue
+        im = _read_raw_panel_bgr(pan)
+        if im is None or im.size == 0:
+            continue
+        ih, iw = im.shape[:2]
+        scale_y = 1.0
+        if iw != manifest.canonical_width:
+            scale_y = manifest.canonical_width / float(max(1, iw))
+            im = cv2.resize(
+                im,
+                (manifest.canonical_width, max(1, round(ih * scale_y))),
+                interpolation=cv2.INTER_LANCZOS4 if manifest.canonical_width > iw else cv2.INTER_AREA,
+            )
+        loc0 = max(0, y0 - sl.y_start)
+        loc1 = min(im.shape[0], y1 - sl.y_start)
+        if loc1 > loc0:
+            chunks.append(im[loc0:loc1, :])
+            source_ids.append(pan.id)
+            blocks = [b for b in pan.ocr_blocks if len(b.bbox) >= 4 and b.bbox[3] > 0]
+            if blocks:
+                used_subregion_bbox = True
+                for blk in blocks:
+                    by0 = blk.bbox[1] * scale_y
+                    by1 = (blk.bbox[1] + blk.bbox[3]) * scale_y
+                    if by1 > loc0 + 6 and by0 < loc1 - 6:
+                        txt_clean, _ = clean_ocr_text_lines([blk.text], keep_sfx=False)
+                        if txt_clean:
+                            ocr_parts.append(txt_clean)
+            elif (pan.ocr_text or "").strip():
+                ocr_parts.append(pan.ocr_text.strip())
+
+    if not chunks:
+        raise PickerError("Runner-up strip range contained no readable panel pixels.")
+
+    cropped = np.vstack(chunks) if len(chunks) > 1 else chunks[0]
+    new_id = f"auto_{uuid.uuid4().hex[:6]}"
+    new_fname = f"{new_id}.png"
+    new_path = dirs.panels_dir / new_fname
+    cv2.imwrite(str(new_path), cropped)
+    metrics = _compute_panel_metrics(cropped)
+    merged_ocr = " ".join(dict.fromkeys(ocr_parts)).strip()
+    if not used_subregion_bbox and not merged_ocr:
+        try:
+            raw_ocr, _, _ = run_rapidocr_on_image(cropped, slot=0)
+            merged_ocr, _ = clean_ocr_text_lines(
+                [ln.strip() for ln in (raw_ocr or "").split("|") if ln.strip()], keep_sfx=False
+            )
+        except Exception:
+            pass
+    ch, cw = cropped.shape[:2]
+    rec = PanelRecord(
+        id=new_id,
+        order=len(job.panels),
+        filename=new_fname,
+        raw_path=str(new_path),
+        panel_path=str(new_path),
+        width=int(cw),
+        height=int(ch),
+        file_size_bytes=new_path.stat().st_size if new_path.is_file() else 0,
+        sha256=hash_bytes(new_path.read_bytes()),
+        kept=True,
+        is_hero=bool(metrics.get("has_faces")),
+        is_tall=(ch > cw * 1.95),
+        focal_x=float(metrics["focal_x"]),
+        focal_y=float(metrics["focal_y"]),
+        face_boxes=list(metrics["face_boxes"]),
+        ocr_text=merged_ocr,
+        ocr_status="done",
+        visual_score=float(metrics["visual_score"]),
+        has_clear_faces=bool(metrics.get("has_faces")),
+        is_blank_or_cut=False,
+        is_strip_capture=True,
+        strip_y_start=y0,
+        strip_y_end=y1,
+        source_panel_ids=source_ids,
+    )
+    job.panels.append(rec)
+    save_studio3_job(job, cfg)
+
+    item.panel_id = new_id
+    item.audio_path = None
+    item.audio_duration_s = 0.0
+    item.word_timings = []
+    saved_sel = save_selection(job_id, sel, cfg)
+    slots, total_s = compute_selection_timeline_math(saved_sel.items)
+    return rec, saved_sel, slots, total_s
+
+
+def auto_cast_selection_voices(
+    job_id: str,
+    *,
+    settings: Settings | None = None,
+) -> tuple[PanelSelectionDocument, list[tuple[float, float]], float, dict[str, str]]:
+    """Assign distinct voice_override roles (Narrator / Female / Villain / MC) across selected panels."""
+    cfg = settings or get_settings()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    sel = get_or_init_selection(job_id, cfg)
+    if not sel.items:
+        raise PickerError("Select panels before auto-casting voices.")
+
+    by_pid = {p.id: p for p in job.panels}
+    base_voice = sel.voice_id or "male_deep"
+    female_re = re.compile(
+        r"\b(she|her|girl|princess|queen|sister|lady|woman|mother|mom|noona|unnie|wife|maiden|miss)\b|वो बोली|उसने कहा\s*दीदी|लड़की|रानी|राजकुमारी",
+        re.IGNORECASE,
+    )
+    villain_re = re.compile(
+        r"\b(fool|die|kill|pathetic|weakling|kneel|ha+\s*ha+|monster|demon|lord|bastard|destroy|dare you)\b|मर जा|कमजोर|राक्षस|शैतान|खत्म कर",
+        re.IGNORECASE,
+    )
+    hero_re = re.compile(
+        r"(\"|“|”|\b(i'll|i will|my turn|watch me|let's go|never|stop)\b|मैं|मेरी बारी|रुक जा|अब देख)",
+        re.IGNORECASE,
+    )
+
+    assignments: dict[str, str] = {}
+    for it in sel.items:
+        if it.is_silent:
+            continue
+        pan = by_pid.get(it.panel_id)
+        txt = f"{it.narration_text or ''} {(pan.ocr_text if pan else '') or ''}".strip()
+        if villain_re.search(txt):
+            vo = "male_epic"
+            em = "angry"
+        elif female_re.search(txt):
+            vo = "female_warm"
+            em = "neutral"
+        elif hero_re.search(txt):
+            vo = "male_youth" if base_voice != "male_youth" else "male_deep"
+            em = "hype"
+        else:
+            vo = ""  # Use global narrator voice
+            em = "neutral"
+
+        if (it.voice_override or "") != vo:
+            it.voice_override = vo or None
+            it.audio_path = None
+            it.audio_duration_s = 0.0
+            it.word_timings = []
+        it.emotion = em
+        assignments[it.panel_id] = vo or base_voice
+
+    saved_sel = save_selection(job_id, sel, cfg)
+    slots, total_s = compute_selection_timeline_math(saved_sel.items)
+    return saved_sel, slots, total_s, assignments

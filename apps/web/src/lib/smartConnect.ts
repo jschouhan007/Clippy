@@ -145,10 +145,27 @@ export async function probeTunnelHealth(timeoutMs = 15000): Promise<TunnelHealth
       latencyMs,
     };
   } catch (err) {
-    const msg =
+    let msg =
       err instanceof DOMException && err.name === "AbortError"
         ? "Tunnel timed out (busy)"
         : "Tunnel unreachable";
+    // Diagnose real tunnel error (e.g. ERR_NGROK_3200 offline vs CORS) server-side
+    try {
+      const checkRes = await fetch("/api/tunnel-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: remote.url, token: remote.token }),
+        cache: "no-store",
+      });
+      if (checkRes.ok) {
+        const diag = (await checkRes.json()) as { reason?: string; errorCode?: string | null };
+        if (diag.reason && diag.errorCode) {
+          msg = diag.reason;
+        }
+      }
+    } catch {
+      // Keep original fallback message
+    }
     return { online: false, latencyMs: null, error: msg };
   } finally {
     window.clearTimeout(timer);

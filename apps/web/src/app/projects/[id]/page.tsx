@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { TunnelVideo } from "@/components/ui/TunnelMedia";
+import { AndroidCaptionPreview } from "@/components/studio3/AndroidCaptionPreview";
 import { useProgressEta } from "@/lib/eta";
 import {
   CAPTION_STYLE_OPTIONS,
@@ -1865,10 +1866,7 @@ function ProjectStudioContent() {
                 {(() => {
                   const previewMeta = getCaptionStyleMeta(captionStyle);
                   if (!previewMeta) return null;
-                  const words = previewMeta.sample.split(" ");
-                  const hiIdx = Math.min(1, Math.max(0, words.length - 1));
                   const effectiveSize = captionFontSize ?? previewMeta.defaultFontSize;
-                  const previewFontPx = Math.max(10, Math.min(28, Math.round(effectiveSize * 0.31)));
                   const quickSizes: { label: string; value: number | null }[] = [
                     { label: "Auto", value: null },
                     { label: "S 38", value: 38 },
@@ -1885,40 +1883,20 @@ function ProjectStudioContent() {
                         </span>
                       </div>
 
-                      <div className="min-h-[60px] px-2.5 py-3 rounded-md bg-gradient-to-b from-neutral-900 to-black border border-cf-border/60 flex items-center justify-center overflow-hidden">
-                        <div
-                          className={`px-2.5 py-1 rounded text-center font-extrabold tracking-tight leading-tight transition-all duration-150 ${
-                            previewMeta.italic ? "italic" : ""
-                          } ${previewMeta.mono ? "font-mono" : ""} ${
-                            previewMeta.serif ? "font-serif font-semibold" : ""
-                          }`}
-                          style={{
-                            fontSize: `${previewFontPx}px`,
-                            backgroundColor: previewMeta.boxBg || "transparent",
-                            color: previewMeta.primaryHex,
-                            textShadow: previewMeta.glowHex
-                              ? `0 0 8px ${previewMeta.glowHex}, 0 1px 2px #000`
-                              : "0 1px 2px rgba(0,0,0,0.95)",
-                          }}
-                        >
-                          {words.map((w, i) => (
-                            <span
-                              key={i}
-                              className="inline-block mx-0.5"
-                              style={
-                                i === hiIdx
-                                  ? {
-                                      color: previewMeta.accentHex,
-                                      transform: "scale(1.08)",
-                                    }
-                                  : undefined
-                              }
-                            >
-                              {previewMeta.uppercase ? w.toUpperCase() : w}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
+                      <AndroidCaptionPreview
+                        sampleText={previewMeta.sample}
+                        fontName="Arial Black"
+                        fontSizePx={effectiveSize}
+                        position="bottom_safe"
+                        primaryColor={previewMeta.primaryHex}
+                        highlightColor={previewMeta.accentHex}
+                        boxBg={previewMeta.boxBg}
+                        glowHex={previewMeta.glowHex}
+                        uppercase={previewMeta.uppercase}
+                        italic={previewMeta.italic}
+                        mono={previewMeta.mono}
+                        serif={previewMeta.serif}
+                      />
 
                       <div className="space-y-1.5 pt-1 border-t border-cf-border/50">
                         <div className="flex items-center justify-between text-[11px]">

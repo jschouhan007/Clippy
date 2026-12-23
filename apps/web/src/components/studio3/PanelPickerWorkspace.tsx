@@ -198,8 +198,21 @@ export function PanelPickerWorkspace({
   const [autoPickNoRepeat, setAutoPickNoRepeat] = useState(true);
   const [autoPickVision, setAutoPickVision] = useState(false);
   const [autoPickRandFx, setAutoPickRandFx] = useState(false);
+  const [autoPickCover, setAutoPickCover] = useState(true);
+  const [autoPickPrompt, setAutoPickPrompt] = useState("");
   const [autoPicking, setAutoPicking] = useState(false);
-  const [autoPickReasons, setAutoPickReasons] = useState<Record<string, { score: number; reason: string }>>({});
+  const [swappingPid, setSwappingPid] = useState<string | null>(null);
+  const [autoCasting, setAutoCasting] = useState(false);
+  const [autoPickReasons, setAutoPickReasons] = useState<
+    Record<
+      string,
+      {
+        score: number;
+        reason: string;
+        runner_ups?: { y_start: number; y_end: number; score: number; reason: string }[];
+      }
+    >
+  >({});
 
   // Bulk Apply Filter / Effect / Transition / Duration to multiple selected panels
   const [showBulkPanel, setShowBulkPanel] = useState(false);
@@ -974,6 +987,8 @@ export function PanelPickerWorkspace({
         avoid_repeats: autoPickNoRepeat,
         use_vision_rerank: autoPickVision,
         auto_randomize_fx: autoPickRandFx,
+        auto_generate_cover: autoPickCover,
+        custom_prompt: autoPickPrompt.trim(),
         focus: autoPickFocus,
       });
       setPanels((prev) => {
@@ -984,11 +999,48 @@ export function PanelPickerWorkspace({
       setSelection(res.selection);
       setSlots(res.slots || []);
       setEstimatedDur(res.estimated_duration_s || 0);
-      const reasonMap: Record<string, { score: number; reason: string }> = {};
+      const reasonMap: Record<
+        string,
+        {
+          score: number;
+          reason: string;
+          runner_ups?: { y_start: number; y_end: number; score: number; reason: string }[];
+        }
+      > = {};
       for (const pk of res.summary.picks || []) {
-        reasonMap[pk.panel_id] = { score: pk.score, reason: pk.reason };
+        reasonMap[pk.panel_id] = {
+          score: pk.score,
+          reason: pk.reason,
+          runner_ups: pk.runner_ups || [],
+        };
       }
       setAutoPickReasons((prev) => (autoPickReplace ? reasonMap : { ...prev, ...reasonMap }));
+      if (res.summary.cover_path) {
+        onJobUpdate({
+          ...job,
+          render_outputs: {
+            ...(job.render_outputs || {
+              preview_mp4: null,
+              final_mp4: null,
+              hook_variants: [],
+              cover_path: null,
+              post_txt_path: null,
+              ass_path: null,
+              srt_path: null,
+              post_pack: null,
+              retention_warnings: [],
+              duration: 0,
+              width: 1080,
+              height: 1920,
+              fps: 30,
+              encoder: "libx264",
+              audio_lufs_target: -14,
+              rendered_at: "",
+            }),
+            cover_path: res.summary.cover_path,
+          },
+        });
+      }
       if (res.selection.items.length > 0) {
         setActiveItemPanelId(res.selection.items[0].panel_id);
       }
@@ -997,12 +1049,61 @@ export function PanelPickerWorkspace({
       toast.success(
         `AI picked ${res.summary.picked_count} unique best panels (scanned ${res.summary.scanned_windows} views${
           res.summary.vision_rerank_used ? " · Vision AI boosted" : ""
-        })!`
+        }${res.summary.cover_path ? " · Cover set!" : ""})!`
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "AI Auto-Pick failed");
     } finally {
       setAutoPicking(false);
+    }
+  };
+
+  const handleSwapRunnerUp = async (panelId: string) => {
+    const info = autoPickReasons[panelId];
+    const ru = info?.runner_ups?.[0];
+    if (!ru || swappingPid) return;
+    setSwappingPid(panelId);
+    try {
+      const res = await api.swapStudio3StripPanel(job.job_id, panelId, ru.y_start, ru.y_end);
+      setPanels((prev) => [...prev, res.captured_panel]);
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+      setAutoPickReasons((prev) => {
+        const next = { ...prev };
+        delete next[panelId];
+        next[res.captured_panel.id] = {
+          score: ru.score,
+          reason: `Swapped · ${ru.reason}`,
+          runner_ups: (info.runner_ups || []).slice(1),
+        };
+        return next;
+      });
+      if (activeItemPanelId === panelId) {
+        setActiveItemPanelId(res.captured_panel.id);
+      }
+      toast.success(`Swapped panel with runner-up (${ru.reason})!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not swap runner-up panel");
+    } finally {
+      setSwappingPid(null);
+    }
+  };
+
+  const handleAutoCastVoices = async () => {
+    if (!selection || selection.items.length === 0 || autoCasting) return;
+    setAutoCasting(true);
+    try {
+      const res = await api.autoCastStudio3Voices(job.job_id);
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+      const uniqueVoices = new Set(Object.values(res.assignments || {})).size;
+      toast.success(`Auto-cast ${uniqueVoices} distinct character voice(s) across ${selection.items.length} panels!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Auto-cast failed");
+    } finally {
+      setAutoCasting(false);
     }
   };
 
@@ -1409,7 +1510,26 @@ export function PanelPickerWorkspace({
                 />
                 <span>Auto Random FX &amp; Transitions</span>
               </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-cf-text">
+                <input
+                  type="checkbox"
+                  checked={autoPickCover}
+                  onChange={(e) => setAutoPickCover(e.target.checked)}
+                  className="accent-[#c1fb79]"
+                />
+                <span>Auto-Set Best Cover Thumbnail</span>
+              </label>
             </div>
+          </div>
+
+          <div>
+            <input
+              type="text"
+              value={autoPickPrompt}
+              onChange={(e) => setAutoPickPrompt(e.target.value)}
+              placeholder='Optional AI focus prompt (e.g. "fight scenes only, skip flashbacks")'
+              className="cf-input py-1.5 text-xs"
+            />
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
@@ -1913,6 +2033,21 @@ export function PanelPickerWorkspace({
                             )}
                           </div>
                           <div className="absolute top-2 right-2 flex items-center gap-1">
+                            {autoPickReasons[it.panel_id]?.runner_ups?.length ? (
+                              <button
+                                type="button"
+                                title="Swap with #2 runner-up scene from the continuous strip"
+                                disabled={swappingPid === it.panel_id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSwapRunnerUp(it.panel_id);
+                                }}
+                                className="px-2 py-0.5 rounded-full bg-sky-500/85 hover:bg-sky-400 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Shuffle className="w-2.5 h-2.5" />
+                                {swappingPid === it.panel_id ? "..." : "Swap"}
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               title="View full size"
@@ -2314,16 +2449,27 @@ export function PanelPickerWorkspace({
                     className="w-full accent-[#c1fb79] mt-2"
                   />
                 </div>
-                <div className="flex items-end">
+                <div className="flex items-end gap-1.5">
                   <Button
                     size="sm"
                     variant="secondary"
                     disabled={previewingVoice}
                     onClick={handleTestVoice}
-                    className="w-full"
+                    className="flex-1"
                   >
                     {previewingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5 text-cf-accent" />}
-                    Test Voice Sample
+                    Test Voice
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={autoCasting || selectedCount === 0}
+                    onClick={handleAutoCastVoices}
+                    title="Auto-assign distinct character voices (Narrator / Hero / Female / Villain)"
+                    className="flex-1"
+                  >
+                    {autoCasting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5 text-cf-accent" />}
+                    Auto-Cast
                   </Button>
                 </div>
               </div>
