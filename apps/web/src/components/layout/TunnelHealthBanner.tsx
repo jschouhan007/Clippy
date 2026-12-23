@@ -15,6 +15,7 @@ import {
 import {
   getRemoteBackendConfig,
   setRemoteBackendConfig,
+  setUnauthorizedSyncHandler,
   testRemoteBackend,
 } from "@/lib/api";
 import {
@@ -50,12 +51,15 @@ export const TunnelHealthBanner: React.FC<{
   const lastCloudPullRef = useRef<number>(0);
 
   const tryAutoPullFromCloud = useCallback(
-    async (reasonOffline: boolean) => {
+    async (reasonOffline: boolean, bypassCooldown = false) => {
       if (!getSavedSyncSecret()) return false;
       const now = Date.now();
-      if (now - lastCloudPullRef.current < 15000) return false;
+      if (!bypassCooldown && now - lastCloudPullRef.current < 15000) return false;
       lastCloudPullRef.current = now;
-      const res = await pullTunnelFromCloud({ currentOffline: reasonOffline });
+      const res = await pullTunnelFromCloud({
+        currentOffline: reasonOffline,
+        force: bypassCooldown,
+      });
       if (res.ok && res.updatedTunnel) {
         failCountRef.current = 0;
         wasOfflineRef.current = false;
@@ -67,6 +71,12 @@ export const TunnelHealthBanner: React.FC<{
     },
     [toast]
   );
+
+  // Silently heal any 401 token mismatch by pulling the latest token pushed by PC/Colab/Kaggle
+  useEffect(() => {
+    setUnauthorizedSyncHandler(async () => tryAutoPullFromCloud(true, true));
+    return () => setUnauthorizedSyncHandler(null);
+  }, [tryAutoPullFromCloud]);
 
   const checkNow = useCallback(
     async (opts?: { manual?: boolean; silent?: boolean }) => {
@@ -109,8 +119,8 @@ export const TunnelHealthBanner: React.FC<{
         return;
       }
 
-      // Check Vercel cloud sync in case PC (or Colab Cell 5) pushed a newer URL + token!
-      if (await tryAutoPullFromCloud(true)) {
+      // Check Vercel cloud sync in case PC (or Colab/Kaggle Cell 5) pushed a newer URL + token!
+      if (await tryAutoPullFromCloud(true, res.error === "Token rejected")) {
         return;
       }
 

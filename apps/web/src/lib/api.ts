@@ -190,7 +190,23 @@ async function throwIfNotOk(res: Response): Promise<void> {
   throw new ApiError(errorMsg, res.status, errCode, errRedirect);
 }
 
-async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
+let unauthorizedSyncHandler: (() => Promise<boolean>) | null = null;
+let inflightSyncHeal: Promise<boolean> | null = null;
+
+export function setUnauthorizedSyncHandler(handler: (() => Promise<boolean>) | null): void {
+  unauthorizedSyncHandler = handler;
+}
+
+async function tryHealUnauthorized(): Promise<boolean> {
+  if (!unauthorizedSyncHandler) return false;
+  if (inflightSyncHeal) return inflightSyncHeal;
+  inflightSyncHeal = unauthorizedSyncHandler().finally(() => {
+    inflightSyncHeal = null;
+  });
+  return inflightSyncHeal;
+}
+
+async function request<T>(endpoint: string, options?: RequestInit, _retried = false): Promise<T> {
   const url = apiUrl(endpoint);
   const res = await fetch(url, {
     ...options,
@@ -200,6 +216,13 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
       ...options?.headers,
     },
   });
+
+  if (res.status === 401 && !_retried && getRemoteBackendConfig()) {
+    const healed = await tryHealUnauthorized().catch(() => false);
+    if (healed) {
+      return request<T>(endpoint, options, true);
+    }
+  }
 
   await throwIfNotOk(res);
   if (res.status === 204) {

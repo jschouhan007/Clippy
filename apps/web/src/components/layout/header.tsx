@@ -160,7 +160,14 @@ export const Header: React.FC = () => {
     const onSyncMeta = () => setSyncMeta(getCloudSyncMeta());
     window.addEventListener("clipcat:sync-meta-changed", onSyncMeta);
     refreshSystemStatus();
-    const onChanged = () => refreshSystemStatus();
+    const onChanged = () => {
+      const latest = getRemoteBackendConfig();
+      if (latest) {
+        setColabUrl(latest.url);
+        setColabToken(latest.token);
+      }
+      refreshSystemStatus();
+    };
     const onA11yChanged = () => {
       const next = getA11yPrefs();
       setHighContrast(next.highContrast);
@@ -348,7 +355,17 @@ export const Header: React.FC = () => {
         return;
       }
       const curRemote = getRemoteBackendConfig();
+      let localAlive = false;
       if (curRemote?.url && curRemote?.token) {
+        try {
+          await testRemoteBackend({ url: curRemote.url, token: curRemote.token });
+          localAlive = true;
+        } catch {
+          localAlive = false;
+        }
+      }
+
+      if (localAlive && curRemote?.url && curRemote?.token) {
         const pushRes = await pushTunnelToCloud({
           url: curRemote.url,
           token: curRemote.token,
@@ -361,7 +378,7 @@ export const Header: React.FC = () => {
         }
         setSyncStatusMsg({
           kind: "ok",
-          text: "Active URL, token & notebook links pushed to Vercel! Your phone will auto-sync.",
+          text: "Verified live URL, token & notebook links pushed to Vercel! Your phone will auto-sync.",
         });
       } else {
         const pullRes = await pullTunnelFromCloud({ force: true, secretOverride: clean });
@@ -369,16 +386,18 @@ export const Header: React.FC = () => {
           setSyncStatusMsg({ kind: "err", text: pullRes.error || "Sync pull failed." });
           return;
         }
-        if (pullRes.updatedTunnel) {
+        if (pullRes.updatedTunnel && pullRes.state?.url && pullRes.state?.token) {
+          setColabUrl(pullRes.state.url);
+          setColabToken(pullRes.state.token);
           refreshSystemStatus();
           setSyncStatusMsg({
             kind: "ok",
-            text: "Pulled latest GPU URL & token from Vercel! Connected automatically.",
+            text: "Pulled live GPU URL & token from Vercel (replaced stale local token)! Connected automatically.",
           });
         } else {
           setSyncStatusMsg({
             kind: "ok",
-            text: "Sync connected! Paste & connect a URL on PC once and this device will receive it automatically.",
+            text: "Sync connected! Run Cell 5 or paste & connect a live URL to auto-sync both devices.",
           });
         }
       }

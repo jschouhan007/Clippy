@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { list, put } from "@vercel/blob";
+import { del, list, put } from "@vercel/blob";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -101,7 +101,12 @@ function deriveKey(secret: string): Buffer {
   return crypto.createHash("sha256").update(`clipcat-tunnel-sync:${secret}`).digest();
 }
 
-function blobPathForSecret(secret: string): string {
+function blobPrefixForSecret(secret: string): string {
+  const slot = crypto.createHash("sha256").update(secret).digest("hex").slice(0, 16);
+  return `clipcat-sync/${slot}/`;
+}
+
+function legacyBlobPathForSecret(secret: string): string {
   const slot = crypto.createHash("sha256").update(secret).digest("hex").slice(0, 16);
   return `clipcat-sync/${slot}.enc.json`;
 }
@@ -141,13 +146,25 @@ function decryptState(env: EncryptedEnvelope, secret: string): SyncState | null 
 }
 
 async function readCurrentState(secret: string, blobToken: string): Promise<SyncState | null> {
-  const pathname = blobPathForSecret(secret);
-  const listed = await list({ prefix: pathname, limit: 5, token: blobToken });
-  const match = listed.blobs.find((b) => b.pathname === pathname) || listed.blobs[0];
+  const prefix = blobPrefixForSecret(secret);
+  const listed = await list({ prefix, limit: 20, token: blobToken });
+  let match = listed.blobs
+    .slice()
+    .sort((a, b) => b.pathname.localeCompare(a.pathname))[0];
+
+  // Fallback to legacy single-path blob so existing synced state keeps working seamlessly
+  if (!match?.url) {
+    const legacyPath = legacyBlobPathForSecret(secret);
+    const legacy = await list({ prefix: legacyPath, limit: 5, token: blobToken });
+    match = legacy.blobs.find((b) => b.pathname === legacyPath) || legacy.blobs[0];
+  }
   if (!match?.url) return null;
 
   const sep = match.url.includes("?") ? "&" : "?";
-  const res = await fetch(`${match.url}${sep}t=${Date.now()}`, { cache: "no-store" });
+  const res = await fetch(`${match.url}${sep}t=${Date.now()}`, {
+    cache: "no-store",
+    headers: { "Cache-Control": "no-cache" },
+  });
   if (!res.ok) return null;
   const envelope = (await res.json()) as EncryptedEnvelope;
   if (envelope?.v !== 1 || envelope?.alg !== "aes-256-gcm") return null;
@@ -271,7 +288,9 @@ export async function POST(req: Request) {
     };
 
     const envelope = encryptState(nextState, secret);
-    const pathname = blobPathForSecret(secret);
+    const prefix = blobPrefixForSecret(secret);
+    const stamp = String(Date.now()).padStart(15, "0");
+    const pathname = `${prefix}${stamp}.enc.json`;
     await put(pathname, JSON.stringify(envelope), {
       access: "public",
       addRandomSuffix: false,
@@ -280,6 +299,23 @@ export async function POST(req: Request) {
       cacheControlMaxAge: 60,
       token: blobToken,
     });
+
+    // Best-effort cleanup of older versioned blobs + legacy blob so only 1 tiny JSON remains
+    try {
+      const [oldVersioned, oldLegacy] = await Promise.all([
+        list({ prefix, limit: 50, token: blobToken }),
+        list({ prefix: legacyBlobPathForSecret(secret), limit: 5, token: blobToken }),
+      ]);
+      const toDelete = [
+        ...oldVersioned.blobs.filter((b) => b.pathname !== pathname).map((b) => b.url),
+        ...oldLegacy.blobs.map((b) => b.url),
+      ];
+      if (toDelete.length > 0) {
+        await del(toDelete, { token: blobToken });
+      }
+    } catch {
+      // Non-fatal cleanup
+    }
 
     return NextResponse.json({ ok: true, state: nextState });
   } catch (err) {
