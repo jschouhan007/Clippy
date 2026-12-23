@@ -58,6 +58,7 @@ from viralcut.studio3.renderer import (
 from viralcut.studio3.schemas import (
     CaptionRenderConfig,
     NarrationScript,
+    FreeSliceSpec,
     OcrBlockRecord,
     PanelRecord,
     PanelSelectionDocument,
@@ -91,6 +92,7 @@ __all__ = [
     "PickerCancelledError",
     "PickerError",
     "build_continuous_strip",
+    "capture_free_slices",
     "capture_strip_viewport",
     "clean_ocr_text_lines",
     "compute_selection_timeline_math",
@@ -1350,7 +1352,7 @@ def render_selection_reel(
 # Continuous Lossless Vertical Strip + Exact Seamless Viewport Capture
 # ---------------------------------------------------------------------------
 
-_STRIP_TILE_MAX_H = 5600
+_STRIP_TILE_MAX_H = 3600
 
 
 def _read_raw_panel_bgr(pan: PanelRecord) -> np.ndarray | None:
@@ -1395,7 +1397,7 @@ def build_continuous_strip(
                 for p in raw_panels
             ]
             if (
-                existing.strip_version >= 2
+                existing.strip_version >= 3
                 and len(existing.raw_slices) == len(raw_panels)
                 and all(
                     s.panel_id == p.id
@@ -1438,8 +1440,8 @@ def build_continuous_strip(
         if not tile_buf:
             return
         stitched = np.vstack(tile_buf) if len(tile_buf) > 1 else tile_buf[0]
-        fname = f"tile_{len(tiles):03d}.png"
-        cv2.imwrite(str(tiles_dir / fname), stitched)
+        fname = f"tile_{len(tiles):03d}.jpg"
+        cv2.imwrite(str(tiles_dir / fname), stitched, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
         tiles.append(
             StripTileInfo(
                 filename=fname,
@@ -1486,7 +1488,7 @@ def build_continuous_strip(
 
     manifest = StripManifest(
         job_id=job_id,
-        strip_version=2,
+        strip_version=3,
         canonical_width=canonical_w,
         total_height=cur_y,
         raw_slices=raw_slices,
@@ -1619,6 +1621,146 @@ def capture_strip_viewport(
         is_strip_capture=True,
         strip_y_start=y0,
         strip_y_end=y1,
+        source_panel_ids=source_ids,
+    )
+    job.panels.append(rec)
+    save_studio3_job(job, cfg)
+
+    sel = get_or_init_selection(job_id, cfg)
+    fit_mode: PickerFitMode = "pan_down" if rec.is_tall else "cover"
+    sel.items.append(
+        PanelSelectionItem(
+            panel_id=cap_id,
+            order=len(sel.items),
+            fit_mode=fit_mode,
+            effect="none",
+            transition_in="cut" if len(sel.items) == 0 else "fade",
+            min_duration_s=1.6,
+            is_silent=False,
+            narration_text="",
+            audio_path=None,
+            audio_duration_s=0.0,
+            word_timings=[],
+        )
+    )
+    saved_sel = save_selection(job_id, sel, cfg)
+    slots, total_s = compute_selection_timeline_math(saved_sel.items)
+    return rec, saved_sel, slots, total_s
+
+
+def capture_free_slices(
+    job_id: str,
+    slices: list[FreeSliceSpec],
+    *,
+    settings: Settings | None = None,
+) -> tuple[PanelRecord, PanelSelectionDocument, list[tuple[float, float]], float]:
+    """Fast on-demand stitch: reads & merges ONLY the 1–N visible panel slices (zero full-chapter stitching)."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+    if not slices:
+        raise PickerError("No panel slices provided to capture.")
+
+    by_pid = {p.id: p for p in job.panels}
+    loaded_slices: list[tuple[PanelRecord, np.ndarray, float, float]] = []
+    max_w = 0
+
+    for spec in slices:
+        pan = by_pid.get(spec.panel_id)
+        if pan is None:
+            continue
+        im = _read_raw_panel_bgr(pan)
+        if im is None or im.size == 0:
+            continue
+        ih, iw = im.shape[:2]
+        y0r = max(0.0, min(0.99, float(spec.y0_ratio)))
+        y1r = max(y0r + 0.01, min(1.0, float(spec.y1_ratio)))
+        px0 = max(0, min(ih - 1, int(round(ih * y0r))))
+        px1 = max(px0 + 1, min(ih, int(round(ih * y1r))))
+        crop = im[px0:px1, :]
+        if crop.shape[0] < 8 or crop.shape[1] < 8:
+            continue
+        max_w = max(max_w, crop.shape[1])
+        loaded_slices.append((pan, crop, float(px0), float(px1)))
+
+    if not loaded_slices or max_w <= 0:
+        raise PickerError("Requested free-crop slices did not match any readable panel pixels.")
+
+    chunks: list[np.ndarray] = []
+    source_ids: list[str] = []
+    ocr_parts: list[str] = []
+    used_subregion_bbox = False
+
+    for pan, crop, px0, px1 in loaded_slices:
+        ch_s, cw_s = crop.shape[:2]
+        scale_y = 1.0
+        if cw_s != max_w:
+            scale_y = max_w / float(max(1, cw_s))
+            new_h = max(1, int(round(ch_s * scale_y)))
+            interp = cv2.INTER_LANCZOS4 if max_w > cw_s else cv2.INTER_AREA
+            crop = cv2.resize(crop, (max_w, new_h), interpolation=interp)
+        chunks.append(crop)
+        source_ids.append(pan.id)
+
+        blocks_with_box = [b for b in pan.ocr_blocks if len(b.bbox) >= 4 and b.bbox[3] > 0]
+        if blocks_with_box:
+            used_subregion_bbox = True
+            for blk in blocks_with_box:
+                by0 = float(blk.bbox[1])
+                by1 = float(blk.bbox[1] + blk.bbox[3])
+                if by1 > px0 + 6 and by0 < px1 - 6:
+                    txt_clean, _ = clean_ocr_text_lines([blk.text], keep_sfx=False)
+                    if txt_clean:
+                        ocr_parts.append(txt_clean)
+        elif (pan.ocr_text or "").strip():
+            ocr_parts.append(pan.ocr_text.strip())
+
+    cropped = np.vstack(chunks) if len(chunks) > 1 else chunks[0]
+    cap_id = f"cap_{uuid.uuid4().hex[:6]}"
+    cap_fname = f"{cap_id}.jpg"
+    cap_path = dirs.panels_dir / cap_fname
+    cv2.imwrite(str(cap_path), cropped, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+
+    metrics = _compute_panel_metrics(cropped)
+    merged_ocr = " ".join(dict.fromkeys(ocr_parts)).strip()
+    if not used_subregion_bbox and not merged_ocr:
+        try:
+            raw_ocr, _, _ = run_rapidocr_on_image(cropped, slot=0)
+            lines = [ln.strip() for ln in (raw_ocr or "").split("|") if ln.strip()]
+            merged_ocr, _ = clean_ocr_text_lines(lines, keep_sfx=False)
+        except Exception:
+            pass
+    ch, cw = cropped.shape[:2]
+
+    rec = PanelRecord(
+        id=cap_id,
+        order=len(job.panels),
+        filename=cap_fname,
+        raw_path=str(cap_path),
+        panel_path=str(cap_path),
+        width=int(cw),
+        height=int(ch),
+        file_size_bytes=cap_path.stat().st_size if cap_path.is_file() else 0,
+        sha256=hash_bytes(cap_path.read_bytes()),
+        kept=True,
+        is_hero=False,
+        is_tall=(ch > cw * 1.95),
+        focal_x=float(metrics["focal_x"]),
+        focal_y=float(metrics["focal_y"]),
+        face_boxes=list(metrics["face_boxes"]),
+        ocr_text=merged_ocr,
+        ocr_status="done",
+        visual_score=float(metrics["visual_score"]),
+        panel_category=(
+            "face_closeup"
+            if metrics.get("has_faces")
+            else ("high_graphic" if float(metrics.get("visual_score", 0.0)) >= 6.8 else "dialogue")
+        ),
+        has_clear_faces=bool(metrics.get("has_faces")),
+        is_blank_or_cut=False,
+        is_strip_capture=True,
         source_panel_ids=source_ids,
     )
     job.panels.append(rec)

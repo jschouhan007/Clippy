@@ -914,6 +914,20 @@ class StripCaptureRequest(BaseModel):
     y_end: int = Field(gt=0)
 
 
+class FreeSliceSpec(BaseModel):
+    """Exact vertical fraction [y0_ratio, y1_ratio] of a single panel visible inside the 9:16 viewport."""
+
+    panel_id: str
+    y0_ratio: float = Field(ge=0.0, le=1.0)
+    y1_ratio: float = Field(gt=0.0, le=1.0)
+
+
+class FreeSliceCaptureRequest(BaseModel):
+    """Capture & stitch ONLY the 1–N panel slices overlapping the current Free Crop viewport."""
+
+    slices: list[FreeSliceSpec] = Field(min_length=1, max_length=12)
+
+
 class StripSnapRequest(BaseModel):
     y_start: int = Field(ge=0)
     y_end: int = Field(gt=0)

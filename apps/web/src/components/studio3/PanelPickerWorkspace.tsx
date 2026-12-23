@@ -148,10 +148,12 @@ export function PanelPickerWorkspace({
   const [slots, setSlots] = useState<{ start_s: number; duration_s: number }[]>([]);
   const [estimatedDur, setEstimatedDur] = useState(0);
 
-  const [pickerViewMode, setPickerViewMode] = useState<"strip" | "panels" | "selected">("strip");
+  const [pickerViewMode, setPickerViewMode] = useState<"free" | "strip" | "panels" | "selected">("free");
   const [selectedModalIdx, setSelectedModalIdx] = useState<number | null>(null);
   const [stripManifest, setStripManifest] = useState<StripManifest | null>(null);
   const [loadingStrip, setLoadingStrip] = useState(false);
+  const [tileRetryMap, setTileRetryMap] = useState<Record<string, number>>({});
+  const [freeSpanText, setFreeSpanText] = useState<string>("Scroll across any seam");
   const [stripWindow, setStripWindow] = useState<{ yStart: number; yEnd: number }>({
     yStart: 0,
     yEnd: 1422,
@@ -226,19 +228,26 @@ export function PanelPickerWorkspace({
       setSelection(res.selection);
       setSlots(res.slots || []);
       setEstimatedDur(res.estimated_duration_s || 0);
-      if (res.selection.items.length > 0 && !activeItemPanelId) {
-        setActiveItemPanelId(res.selection.items[0].panel_id);
+      if (res.selection.items.length > 0) {
+        setActiveItemPanelId((prev) => prev || res.selection.items[0].panel_id);
       }
     } catch {
-      // Initial fallback from job manifest
-      setPanels(job.panels || []);
+      setPanels((prev) => (prev.length > 0 ? prev : job.panels || []));
     }
-  }, [job.job_id, job.panels, activeItemPanelId]);
+    // Intentionally scoped to job_id so clicking panels never triggers refetch loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job.job_id]);
 
   useEffect(() => {
     loadPickerState();
-    loadStrip(false);
-  }, [loadPickerState, loadStrip]);
+  }, [loadPickerState]);
+
+  // Only stitch the full Continuous Strip on-demand when the user actually opens the Continuous Strip tab
+  useEffect(() => {
+    if (pickerViewMode === "strip" && !stripManifest && !loadingStrip) {
+      loadStrip(false);
+    }
+  }, [pickerViewMode, stripManifest, loadingStrip, loadStrip]);
 
   // Poll OCR progress while background OCR is running
   useEffect(() => {
@@ -410,7 +419,102 @@ export function PanelPickerWorkspace({
     }
   }, [stripManifest, snappingStrip, job.job_id, effStripRange, toast]);
 
+  const computeFreeVisibleSlices = useCallback(() => {
+    const container = frameScrollRef.current;
+    if (!container) return [];
+    const cRect = container.getBoundingClientRect();
+    const viewTop = cRect.top + cRect.height * (trimTopPct / 100);
+    const viewBottom = cRect.bottom - cRect.height * (trimBottomPct / 100);
+    if (viewBottom <= viewTop + 4) return [];
+
+    const found: { panel_id: string; orderIdx: number; y0_ratio: number; y1_ratio: number }[] = [];
+    for (let i = 0; i < visiblePanels.length; i++) {
+      const p = visiblePanels[i];
+      const el = panelElRefs.current[p.id];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.height <= 2 || r.bottom <= viewTop + 1 || r.top >= viewBottom - 1) continue;
+      const y0_ratio = Math.max(0, Math.min(0.99, (viewTop - r.top) / r.height));
+      const y1_ratio = Math.max(y0_ratio + 0.01, Math.min(1, (viewBottom - r.top) / r.height));
+      found.push({ panel_id: p.id, orderIdx: i, y0_ratio, y1_ratio });
+    }
+    return found;
+  }, [visiblePanels, trimTopPct, trimBottomPct]);
+
+  const syncFreeScrollSpan = useCallback(() => {
+    const found = computeFreeVisibleSlices();
+    if (found.length === 0) {
+      setFreeSpanText("Scroll across any seam");
+      return;
+    }
+    const first = found[0].orderIdx + 1;
+    const last = found[found.length - 1].orderIdx + 1;
+    const label = first === last ? `Panel #${first}` : `Panels #${first}–#${last} (${found.length} slices)`;
+    setFreeSpanText(label);
+  }, [computeFreeVisibleSlices]);
+
+  useEffect(() => {
+    if (pickerViewMode === "free") {
+      syncFreeScrollSpan();
+    }
+  }, [pickerViewMode, syncFreeScrollSpan, visiblePanels.length]);
+
   const handleToggleSelectCurrent = useCallback(async () => {
+    if (pickerViewMode === "free") {
+      if (capturing) return;
+      const slices = computeFreeVisibleSlices();
+      if (slices.length === 0) {
+        toast.error("Scroll onto visible panels first before capturing.");
+        return;
+      }
+      setCapturing(true);
+      try {
+        const res = await api.captureStudio3FreeSlices(
+          job.job_id,
+          slices.map((s) => ({
+            panel_id: s.panel_id,
+            y0_ratio: s.y0_ratio,
+            y1_ratio: s.y1_ratio,
+          }))
+        );
+        setPanels((prev) => [...prev, res.captured_panel]);
+        if (autoRandomizeFx && res.selection.items.length > 0) {
+          const itemsNow = res.selection.items;
+          const prevIt = itemsNow.length >= 2 ? itemsNow[itemsNow.length - 2] : null;
+          const nextEff = pickNonRepeating(RANDOM_EFFECT_POOL, prevIt?.effect);
+          const nextTx = pickNonRepeating(RANDOM_TRANSITION_POOL, prevIt?.transition_in);
+          const patched = await api.patchStudio3PickerSelectionItem(job.job_id, res.captured_panel.id, {
+            effect: nextEff,
+            transition_in: nextTx,
+          });
+          setSelection(patched.selection);
+          setSlots(patched.slots || []);
+          setEstimatedDur(patched.estimated_duration_s || 0);
+        } else {
+          setSelection(res.selection);
+          setSlots(res.slots || []);
+          setEstimatedDur(res.estimated_duration_s || 0);
+        }
+        setActiveItemPanelId(res.captured_panel.id);
+        toast.success(
+          slices.length > 1
+            ? `Stitched ${slices.length} panel slices instantly!`
+            : `Captured panel slice instantly!`
+        );
+        if (selection?.auto_scroll_next && frameScrollRef.current) {
+          frameScrollRef.current.scrollBy({
+            top: Math.round(frameScrollRef.current.clientHeight * 0.82),
+            behavior: "smooth",
+          });
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not capture free-crop slice");
+      } finally {
+        setCapturing(false);
+      }
+      return;
+    }
+
     if (pickerViewMode === "strip") {
       if (!stripManifest || stripManifest.total_height <= 0 || capturing) return;
       setCapturing(true);
@@ -493,6 +597,7 @@ export function PanelPickerWorkspace({
     }
   }, [
     pickerViewMode,
+    computeFreeVisibleSlices,
     stripManifest,
     capturing,
     job.job_id,
@@ -548,19 +653,19 @@ export function PanelPickerWorkspace({
       const tag = (document.activeElement?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
       if (browserPlaying || pickerViewMode === "selected") return;
-      if (e.key === "Enter" || e.key === " ") {
+      if (e.key === "Enter" || e.key === " " || e.code === "Space") {
         e.preventDefault();
         handleToggleSelectCurrent();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        if (pickerViewMode === "strip" && frameScrollRef.current) {
+        if ((pickerViewMode === "strip" || pickerViewMode === "free") && frameScrollRef.current) {
           frameScrollRef.current.scrollBy({ top: 140, behavior: "smooth" });
         } else {
           scrollToPanelIndex(currentIdx + 1);
         }
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        if (pickerViewMode === "strip" && frameScrollRef.current) {
+        if ((pickerViewMode === "strip" || pickerViewMode === "free") && frameScrollRef.current) {
           frameScrollRef.current.scrollBy({ top: -140, behavior: "smooth" });
         } else {
           scrollToPanelIndex(currentIdx - 1);
@@ -891,10 +996,26 @@ export function PanelPickerWorkspace({
         <Card className="lg:col-span-5 p-4 flex flex-col items-center space-y-3">
           <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-1.5">
-              <div className="inline-flex p-0.5 rounded-lg bg-cf-deep border border-cf-border">
+              <div className="inline-flex flex-wrap p-0.5 rounded-lg bg-cf-deep border border-cf-border">
                 <button
                   type="button"
-                  onClick={() => setPickerViewMode("strip")}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setPickerViewMode("free");
+                  }}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
+                    pickerViewMode === "free" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
+                  }`}
+                  title="Fastest mode: scroll individual panels flush and stitch ONLY what you capture"
+                >
+                  Free Crop
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setPickerViewMode("strip");
+                  }}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
                     pickerViewMode === "strip" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
                   }`}
@@ -903,7 +1024,10 @@ export function PanelPickerWorkspace({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPickerViewMode("panels")}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setPickerViewMode("panels");
+                  }}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
                     pickerViewMode === "panels" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
                   }`}
@@ -912,7 +1036,10 @@ export function PanelPickerWorkspace({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPickerViewMode("selected")}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setPickerViewMode("selected");
+                  }}
                   className={`px-2 py-1 rounded-md text-[11px] font-medium transition ${
                     pickerViewMode === "selected" ? "bg-cf-raised text-cf-accent" : "text-cf-muted hover:text-cf-text"
                   }`}
@@ -958,6 +1085,44 @@ export function PanelPickerWorkspace({
               )}
             </div>
           </div>
+
+          {/* Live Free Crop readout + Trim Handles (NO full-chapter stitching required) */}
+          {pickerViewMode === "free" && (
+            <div className="w-full space-y-1.5">
+              <div className="w-full px-2.5 py-1.5 rounded-lg bg-cf-deep border border-cf-border flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-cf-accent font-medium truncate">
+                  ⚡ Fast Free Crop · {freeSpanText}
+                </span>
+                <span className="text-[10px] text-cf-dim shrink-0">
+                  Only captured slice gets stitched
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 px-1 text-[10px] text-cf-dim">
+                <label className="flex items-center gap-1.5">
+                  <span className="shrink-0">Top Cut {trimTopPct}%</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={35}
+                    value={trimTopPct}
+                    onChange={(e) => setTrimTopPct(Number(e.target.value))}
+                    className="w-full accent-[#c1fb79]"
+                  />
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <span className="shrink-0">Bottom Cut {trimBottomPct}%</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={35}
+                    value={trimBottomPct}
+                    onChange={(e) => setTrimBottomPct(Number(e.target.value))}
+                    className="w-full accent-[#c1fb79]"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* Live continuous viewport readout + Snap to Gutter + Trim Handles */}
           {pickerViewMode === "strip" && stripManifest && (
@@ -1049,6 +1214,55 @@ export function PanelPickerWorkspace({
                   Playing {playIndex + 1}/{selection?.items.length || 0} ({(slots[playIndex]?.duration_s || 1.6).toFixed(1)}s)
                 </div>
               </div>
+            ) : pickerViewMode === "free" ? (
+              <div className="relative w-full h-full">
+                <div
+                  ref={frameScrollRef}
+                  onScroll={syncFreeScrollSpan}
+                  className="w-full h-full overflow-y-auto [&::-webkit-scrollbar]:hidden p-0 m-0 leading-none"
+                  style={{ scrollbarWidth: "none" }}
+                >
+                  {visiblePanels.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-xs text-cf-dim text-center px-6">
+                      Fetch or upload a chapter first to scroll panels instantly without stitching.
+                    </div>
+                  ) : (
+                    visiblePanels.map((p, idx) => (
+                      <div
+                        key={`free_${p.id}`}
+                        ref={(el) => {
+                          panelElRefs.current[p.id] = el;
+                        }}
+                        className="relative m-0 p-0 border-0 leading-none group"
+                      >
+                        <img
+                          src={api.getStudio3PanelImageUrl(job.job_id, p.id, "original", 720, p.sha256?.slice(0, 6) || "")}
+                          alt={`Panel ${idx + 1}`}
+                          onLoad={syncFreeScrollSpan}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-auto block m-0 p-0 border-0 select-none"
+                        />
+                        <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-mono text-white">
+                          #{idx + 1}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                {trimTopPct > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-x-0 top-0 bg-black/65 border-b-2 border-dashed border-cf-accent/80"
+                    style={{ height: `${trimTopPct}%` }}
+                  />
+                )}
+                {trimBottomPct > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/65 border-t-2 border-dashed border-cf-accent/80"
+                    style={{ height: `${trimBottomPct}%` }}
+                  />
+                )}
+              </div>
             ) : pickerViewMode === "strip" ? (
               <div className="relative w-full h-full">
                 <div
@@ -1060,24 +1274,39 @@ export function PanelPickerWorkspace({
                   {loadingStrip && !stripManifest ? (
                     <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-cf-muted">
                       <Loader2 className="w-5 h-5 animate-spin text-cf-accent" />
-                      <span>Stitching lossless continuous strip...</span>
+                      <span>Building fast JPEG strip tiles...</span>
                     </div>
                   ) : !stripManifest || stripManifest.tiles.length === 0 ? (
-                    <div className="h-full flex items-center justify-center text-xs text-cf-dim text-center px-6">
-                      Fetch or upload a chapter first to scroll the seamless continuous strip.
+                    <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-cf-dim text-center px-6">
+                      <span>Could not build strip tiles. Try Free Crop mode (instant) or retry.</span>
+                      <Button size="sm" variant="secondary" onClick={() => loadStrip(true)}>
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Rebuild Strip
+                      </Button>
                     </div>
                   ) : (
-                    stripManifest.tiles.map((tile) => (
-                      <img
-                        key={tile.filename}
-                        src={api.getStudio3StripTileUrl(job.job_id, tile.filename, stripManifest.built_at)}
-                        alt={tile.filename}
-                        onLoad={syncStripScrollWindow}
-                        loading="eager"
-                        decoding="async"
-                        className="w-full h-auto block m-0 p-0 border-0 select-none"
-                      />
-                    ))
+                    stripManifest.tiles.map((tile) => {
+                      const retries = tileRetryMap[tile.filename] || 0;
+                      const ver = retries > 0 ? `${stripManifest.built_at}_${retries}` : stripManifest.built_at;
+                      return (
+                        <img
+                          key={tile.filename}
+                          src={api.getStudio3StripTileUrl(job.job_id, tile.filename, ver)}
+                          alt={tile.filename}
+                          onLoad={syncStripScrollWindow}
+                          onError={() => {
+                            if (retries < 2) {
+                              window.setTimeout(() => {
+                                setTileRetryMap((prev) => ({ ...prev, [tile.filename]: (prev[tile.filename] || 0) + 1 }));
+                              }, 700 * (retries + 1));
+                            }
+                          }}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-auto block m-0 p-0 border-0 select-none min-h-[120px] bg-black/40"
+                        />
+                      );
+                    })
                   )}
                 </div>
                 {trimTopPct > 0 && (
@@ -1235,7 +1464,7 @@ export function PanelPickerWorkspace({
                 variant="secondary"
                 disabled={pickerViewMode === "panels" && currentIdx <= 0}
                 onClick={() =>
-                  pickerViewMode === "strip" && frameScrollRef.current
+                  (pickerViewMode === "strip" || pickerViewMode === "free") && frameScrollRef.current
                     ? frameScrollRef.current.scrollBy({ top: -180, behavior: "smooth" })
                     : scrollToPanelIndex(currentIdx - 1)
                 }
@@ -1246,17 +1475,22 @@ export function PanelPickerWorkspace({
               <button
                 type="button"
                 disabled={
-                  pickerViewMode === "strip"
-                    ? !stripManifest || capturing
-                    : pickerViewMode === "selected"
-                      ? selectedCount === 0
-                      : !currentPanel
+                  pickerViewMode === "free"
+                    ? visiblePanels.length === 0 || capturing
+                    : pickerViewMode === "strip"
+                      ? !stripManifest || capturing
+                      : pickerViewMode === "selected"
+                        ? selectedCount === 0
+                        : !currentPanel
                 }
-                onClick={() =>
-                  pickerViewMode === "selected"
-                    ? setSelectedModalIdx(0)
-                    : handleToggleSelectCurrent()
-                }
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  if (pickerViewMode === "selected") {
+                    setSelectedModalIdx(0);
+                  } else {
+                    handleToggleSelectCurrent();
+                  }
+                }}
                 className={`flex-1 py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition disabled:opacity-45 ${
                   pickerViewMode === "panels" && currentPanel && selectedIdsSet.has(currentPanel.id)
                     ? "bg-cf-moss border border-cf-accent text-cf-accent hover:bg-cf-error/20 hover:border-cf-error hover:text-cf-error"
@@ -1271,15 +1505,19 @@ export function PanelPickerWorkspace({
                   <Check className="w-4 h-4" />
                 )}
                 <span>
-                  {pickerViewMode === "strip"
+                  {pickerViewMode === "free"
                     ? capturing
-                      ? "Capturing Lossless View..."
-                      : "Capture This 9:16 View (Enter)"
-                    : pickerViewMode === "selected"
-                      ? `Open Selected Gallery Viewer (${selectedCount})`
-                      : currentPanel && selectedIdsSet.has(currentPanel.id)
-                        ? "Selected ✓ (Click or Enter to Remove)"
-                        : "Select This Panel (Enter / Space)"}
+                      ? "Stitching Selected Slices..."
+                      : "Capture This 9:16 View (Enter / Space)"
+                    : pickerViewMode === "strip"
+                      ? capturing
+                        ? "Capturing Lossless View..."
+                        : "Capture This 9:16 View (Enter / Space)"
+                      : pickerViewMode === "selected"
+                        ? `Open Selected Gallery Viewer (${selectedCount})`
+                        : currentPanel && selectedIdsSet.has(currentPanel.id)
+                          ? "Selected ✓ (Enter / Space to Remove)"
+                          : "Select This Panel (Enter / Space)"}
                 </span>
               </button>
               <Button
@@ -1287,7 +1525,7 @@ export function PanelPickerWorkspace({
                 variant="secondary"
                 disabled={pickerViewMode === "panels" && currentIdx >= visiblePanels.length - 1}
                 onClick={() =>
-                  pickerViewMode === "strip" && frameScrollRef.current
+                  (pickerViewMode === "strip" || pickerViewMode === "free") && frameScrollRef.current
                     ? frameScrollRef.current.scrollBy({ top: 180, behavior: "smooth" })
                     : scrollToPanelIndex(currentIdx + 1)
                 }
@@ -1318,7 +1556,7 @@ export function PanelPickerWorkspace({
                 />
                 Auto-scroll to next panel after pick
               </label>
-              <span>Keys: ↑/↓ browse · Enter select · Esc undo</span>
+              <span>Keys: ↑/↓ scroll · Enter / Space select · Esc undo</span>
             </div>
           </div>
         </Card>

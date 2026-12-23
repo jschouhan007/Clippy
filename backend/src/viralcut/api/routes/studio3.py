@@ -56,6 +56,7 @@ from viralcut.studio3.picker import (
     PickerCancelledError,
     PickerError,
     build_continuous_strip,
+    capture_free_slices,
     capture_strip_viewport,
     compute_selection_timeline_math,
     generate_selection_narration,
@@ -83,6 +84,7 @@ from viralcut.studio3.schemas import (
     PickerSelectionUpdateRequest,
     PickerTtsRequest,
     SourceAttribution,
+    FreeSliceCaptureRequest,
     StripCaptureRequest,
     StripSnapRequest,
     Studio3AutoFrameRequest,
@@ -1843,13 +1845,42 @@ def get_strip_tile_image(
     filename: str,
     settings: Settings = Depends(get_current_settings),
 ) -> FileResponse:
-    """Serve a lossless PNG strip tile for zero-gap vertical browser scrolling."""
+    """Serve a cached JPEG/PNG strip tile for fast vertical browser scrolling."""
     safe_name = Path(filename).name
     dirs = get_studio3_job_dirs(job_id, settings)
     target = dirs.panels_dir / ".strip_tiles" / safe_name
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Strip tile not found.")
-    return FileResponse(str(target), media_type="image/png", filename=safe_name)
+    media_type = "image/jpeg" if target.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+    return FileResponse(
+        str(target),
+        media_type=media_type,
+        filename=safe_name,
+        headers={"Cache-Control": "public, max-age=86400, immutable"},
+    )
+
+
+@router.post("/jobs/{job_id}/selection/capture-slices")
+def capture_free_slices_route(
+    job_id: str,
+    body: FreeSliceCaptureRequest,
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Fast on-demand stitch of only the 1–N visible panel slices in Free Crop mode."""
+    try:
+        rec, sel, slots, total_s = capture_free_slices(
+            job_id,
+            body.slices,
+            settings=settings,
+        )
+    except PickerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "captured_panel": rec.model_dump(mode="json"),
+        "selection": sel.model_dump(mode="json"),
+        "estimated_duration_s": total_s,
+        "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
+    }
 
 
 @router.post("/jobs/{job_id}/strip/capture")

@@ -1527,6 +1527,21 @@ export const api = {
       body: JSON.stringify({ y_start: Math.round(yStart), y_end: Math.round(yEnd) }),
     }),
 
+  captureStudio3FreeSlices: (
+    jobId: string,
+    slices: { panel_id: string; y0_ratio: number; y1_ratio: number }[]
+  ) =>
+    request<{
+      captured_panel: import("@/types").Studio3PanelRecord;
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/selection/capture-slices`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slices }),
+    }),
+
   snapStudio3StripViewport: (jobId: string, yStart: number, yEnd: number, searchRadius = 140) =>
     request<{
       y_start: number;

@@ -493,7 +493,8 @@ def test_studio3_slicer_and_continuous_strip_no_first_panel_repeat(tmp_path) -> 
     assert len({p.raw_path for p in sliced_job.panels}) == 3
 
     manifest = build_continuous_strip(job_id, force=True, settings=cfg)
-    assert manifest.strip_version == 2
+    assert manifest.strip_version == 3
+    assert manifest.tiles[0].filename.endswith(".jpg")
     assert len(manifest.raw_slices) == 3
     tile_img = cv2.imread(str(dirs.panels_dir / ".strip_tiles" / manifest.tiles[0].filename))
     assert tile_img is not None
@@ -506,11 +507,66 @@ def test_studio3_slicer_and_continuous_strip_no_first_panel_repeat(tmp_path) -> 
     assert np.argmax(mid_mean) == 1  # Green
     assert np.argmax(bot_mean) == 2  # Red
 
-    # Stale v1 strip.json must automatically rebuild to strip_version == 2
-    stale_doc = manifest.model_copy(update={"strip_version": 1})
+    # Stale v2 strip.json must automatically rebuild to strip_version == 3 (JPEG tiles)
+    stale_doc = manifest.model_copy(update={"strip_version": 2})
     dirs.strip_json.write_text(stale_doc.model_dump_json(indent=2), encoding="utf-8")
     rebuilt = load_or_build_continuous_strip(job_id, settings=cfg)
-    assert rebuilt.strip_version == 2
+    assert rebuilt.strip_version == 3
+
+
+def test_studio3_free_crop_capture_slices(tmp_path) -> None:
+    import cv2
+    import numpy as np
+
+    from viralcut.core.config import Settings
+    from viralcut.studio3.picker import capture_free_slices
+    from viralcut.studio3.schemas import FreeSliceSpec, PanelRecord, Studio3Job
+    from viralcut.studio3.storage import get_studio3_job_dirs, save_studio3_job
+
+    cfg = Settings(app_data_dir=tmp_path)
+    job_id = "s3_free_crop"
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+
+    p1 = np.zeros((400, 600, 3), dtype=np.uint8)
+    p1[:] = (220, 30, 20)  # Blue
+    p2 = np.zeros((400, 600, 3), dtype=np.uint8)
+    p2[:] = (30, 220, 40)  # Green
+    p1_path = dirs.panels_dir / "p001.jpg"
+    p2_path = dirs.panels_dir / "p002.jpg"
+    cv2.imwrite(str(p1_path), p1)
+    cv2.imwrite(str(p2_path), p2)
+
+    save_studio3_job(
+        Studio3Job(
+            job_id=job_id,
+            name="Free Crop Test",
+            panels=[
+                PanelRecord(id="p001", order=0, filename="p001.jpg", raw_path=str(p1_path), panel_path=str(p1_path), width=600, height=400),
+                PanelRecord(id="p002", order=1, filename="p002.jpg", raw_path=str(p2_path), panel_path=str(p2_path), width=600, height=400),
+            ],
+        ),
+        cfg,
+    )
+
+    rec, sel, slots, total_s = capture_free_slices(
+        job_id,
+        [
+            FreeSliceSpec(panel_id="p001", y0_ratio=0.5, y1_ratio=1.0),
+            FreeSliceSpec(panel_id="p002", y0_ratio=0.0, y1_ratio=0.5),
+        ],
+        settings=cfg,
+    )
+    # ZERO full-chapter strip tiles should ever be generated!
+    assert not (dirs.panels_dir / ".strip_tiles").exists()
+    assert rec.is_strip_capture is True
+    assert rec.source_panel_ids == ["p001", "p002"]
+    assert len(sel.items) == 1 and sel.items[0].panel_id == rec.id
+    assert len(slots) == 1 and total_s > 0
+
+    stitched = cv2.imread(rec.panel_path)
+    assert stitched is not None and stitched.shape[0] == 400 and stitched.shape[1] == 600
+    assert np.argmax(stitched[50:120, 50:120].mean(axis=(0, 1))) == 0  # Blue top half
+    assert np.argmax(stitched[280:350, 50:120].mean(axis=(0, 1))) == 1  # Green bottom half
 
 
 def test_studio3_picker_caption_font_and_size_presets(tmp_path) -> None:
