@@ -71,6 +71,7 @@ export function recordYouTubeQuotaUnits(units: number): YouTubeQuotaStatus {
         YOUTUBE_QUOTA_STORAGE_KEY,
         JSON.stringify({ dayKey: cur.dayKey, unitsUsed: next })
       );
+      window.dispatchEvent(new CustomEvent("clipcat:youtube-history-changed"));
     } catch {
       // Ignore storage error
     }
@@ -96,6 +97,7 @@ export function recordYouTubeUploadHistory(item: YouTubeUploadHistoryItem): void
     const list = getYouTubeUploadHistory().filter((x) => x.id !== item.id);
     list.unshift(item);
     window.localStorage.setItem(YOUTUBE_HISTORY_STORAGE_KEY, JSON.stringify(list.slice(0, 100)));
+    window.dispatchEvent(new CustomEvent("clipcat:youtube-history-changed"));
   } catch {
     // Ignore storage error
   }
@@ -290,6 +292,7 @@ export function saveYouTubeClientId(clientId: string): void {
     } else {
       window.localStorage.setItem(YOUTUBE_CLIENT_ID_STORAGE_KEY, clean);
     }
+    window.dispatchEvent(new CustomEvent("clipcat:youtube-client-id-changed", { detail: clean }));
   } catch {
     // Ignore storage quota / privacy mode errors
   }

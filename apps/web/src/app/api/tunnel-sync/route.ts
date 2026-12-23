@@ -13,6 +13,24 @@ interface SyncState {
     colab?: string;
     kaggle?: string;
   };
+  youtubeClientId?: string;
+  youtubeHistory?: Array<{
+    id: string;
+    title: string;
+    url: string;
+    uploadedAt: string;
+    publishAt?: string | null;
+  }>;
+  youtubeQuota?: {
+    dayKey: string;
+    unitsUsed: number;
+  };
+  brandKit?: Record<string, unknown>;
+  seriesGlossaries?: Record<string, string>;
+  a11yPrefs?: {
+    highContrast?: boolean;
+    reduceMotion?: boolean;
+  };
   updatedAt: string;
   updatedBy?: string;
 }
@@ -279,10 +297,66 @@ export async function POST(req: Request) {
           : existing?.notebooks?.kaggle || "",
     };
 
+    const nextYoutubeClientId =
+      body.youtubeClientId !== undefined
+        ? String(body.youtubeClientId || "").trim()
+        : existing?.youtubeClientId || "";
+
+    // Merge YouTube history by video id (newest first, capped at 100)
+    let nextYoutubeHistory = existing?.youtubeHistory || [];
+    if (Array.isArray(body.youtubeHistory)) {
+      const byId = new Map<string, NonNullable<SyncState["youtubeHistory"]>[number]>();
+      for (const item of [...body.youtubeHistory, ...nextYoutubeHistory]) {
+        if (item && typeof item.id === "string" && item.id) {
+          if (!byId.has(item.id)) byId.set(item.id, item);
+        }
+      }
+      nextYoutubeHistory = Array.from(byId.values())
+        .sort((a, b) => (b.uploadedAt || "").localeCompare(a.uploadedAt || ""))
+        .slice(0, 100);
+    }
+
+    // Keep highest quota count for the current Pacific day
+    let nextYoutubeQuota = existing?.youtubeQuota;
+    if (body.youtubeQuota && typeof body.youtubeQuota.dayKey === "string") {
+      const inc = body.youtubeQuota;
+      if (!nextYoutubeQuota || inc.dayKey > nextYoutubeQuota.dayKey) {
+        nextYoutubeQuota = { dayKey: inc.dayKey, unitsUsed: Math.max(0, Number(inc.unitsUsed || 0)) };
+      } else if (inc.dayKey === nextYoutubeQuota.dayKey) {
+        nextYoutubeQuota = {
+          dayKey: inc.dayKey,
+          unitsUsed: Math.max(Number(nextYoutubeQuota.unitsUsed || 0), Number(inc.unitsUsed || 0)),
+        };
+      }
+    }
+
+    const nextBrandKit =
+      body.brandKit && typeof body.brandKit === "object"
+        ? { ...(existing?.brandKit || {}), ...body.brandKit }
+        : existing?.brandKit;
+
+    const nextGlossaries =
+      body.seriesGlossaries && typeof body.seriesGlossaries === "object"
+        ? { ...(existing?.seriesGlossaries || {}), ...body.seriesGlossaries }
+        : existing?.seriesGlossaries;
+
+    const nextA11yPrefs =
+      body.a11yPrefs && typeof body.a11yPrefs === "object"
+        ? { ...(existing?.a11yPrefs || {}), ...body.a11yPrefs }
+        : existing?.a11yPrefs;
+
     const nextState: SyncState = {
       ...(nextUrl ? { url: nextUrl } : {}),
       ...(nextToken ? { token: nextToken } : {}),
       ...(nextNotebooks.colab || nextNotebooks.kaggle ? { notebooks: nextNotebooks } : {}),
+      ...(nextYoutubeClientId ? { youtubeClientId: nextYoutubeClientId } : {}),
+      ...(nextYoutubeHistory.length > 0 ? { youtubeHistory: nextYoutubeHistory } : {}),
+      ...(nextYoutubeQuota ? { youtubeQuota: nextYoutubeQuota } : {}),
+      ...(nextBrandKit ? { brandKit: nextBrandKit } : {}),
+      ...(nextGlossaries && Object.keys(nextGlossaries).length > 0
+        ? { seriesGlossaries: nextGlossaries }
+        : {}),
+      ...(nextA11yPrefs ? { a11yPrefs: nextA11yPrefs } : {}),
       updatedAt: new Date().toISOString(),
       updatedBy: String(body.updatedBy || "web").slice(0, 32),
     };

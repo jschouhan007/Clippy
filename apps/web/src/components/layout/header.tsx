@@ -56,12 +56,14 @@ import {
 import {
   CloudSyncMeta,
   CloudSyncProbe,
+  collectLocalSettingsBundle,
   getCloudSyncMeta,
   getSavedSyncSecret,
   probeCloudSyncServer,
   pullTunnelFromCloud,
   pushTunnelToCloud,
   saveSyncSecret,
+  scheduleCloudSyncPush,
 } from "@/lib/cloudSync";
 import { applyA11yPrefsToDom, getA11yPrefs, saveA11yPrefs } from "@/lib/a11yPrefs";
 import { getDownloadFolderPrefs } from "@/lib/clipFolderStorage";
@@ -173,6 +175,7 @@ export const Header: React.FC = () => {
       setHighContrast(next.highContrast);
       setReduceMotion(next.reduceMotion);
       applyA11yPrefsToDom(next);
+      scheduleCloudSyncPush({ a11yPrefs: next });
     };
     const onNotebooksChanged = () => {
       const next = getSavedNotebookLinks();
@@ -180,6 +183,28 @@ export const Header: React.FC = () => {
       setColabNotebookInput(next.colab);
       setKaggleNotebookInput(next.kaggle);
       if (next.colab || next.kaggle) setEditingNotebooks(false);
+    };
+    const onBrandKitChanged = () => {
+      const next = getBrandKit();
+      setBrandKit(next);
+      scheduleCloudSyncPush({ brandKit: next });
+    };
+    const onYoutubeClientIdChanged = () => {
+      const bundle = collectLocalSettingsBundle();
+      scheduleCloudSyncPush({ youtubeClientId: bundle.youtubeClientId || "" });
+    };
+    const onYoutubeHistoryChanged = () => {
+      const bundle = collectLocalSettingsBundle();
+      scheduleCloudSyncPush({
+        youtubeHistory: bundle.youtubeHistory,
+        youtubeQuota: bundle.youtubeQuota,
+      });
+    };
+    const onGlossaryChanged = () => {
+      const bundle = collectLocalSettingsBundle();
+      if (bundle.seriesGlossaries) {
+        scheduleCloudSyncPush({ seriesGlossaries: bundle.seriesGlossaries });
+      }
     };
     const onFolderChanged = () => {
       const next = getDownloadFolderPrefs();
@@ -199,12 +224,20 @@ export const Header: React.FC = () => {
     window.addEventListener("clipcat:backend-changed", onChanged);
     window.addEventListener("clipcat:a11y-changed", onA11yChanged);
     window.addEventListener("clipcat:notebooks-changed", onNotebooksChanged);
+    window.addEventListener("clipcat:brand-kit-changed", onBrandKitChanged);
+    window.addEventListener("clipcat:youtube-client-id-changed", onYoutubeClientIdChanged);
+    window.addEventListener("clipcat:youtube-history-changed", onYoutubeHistoryChanged);
+    window.addEventListener("clipcat:glossary-changed", onGlossaryChanged);
     window.addEventListener("clipcat:folder-prefs-changed", onFolderChanged);
     window.addEventListener("keydown", onGlobalKey);
     return () => {
       window.removeEventListener("clipcat:backend-changed", onChanged);
       window.removeEventListener("clipcat:a11y-changed", onA11yChanged);
       window.removeEventListener("clipcat:notebooks-changed", onNotebooksChanged);
+      window.removeEventListener("clipcat:brand-kit-changed", onBrandKitChanged);
+      window.removeEventListener("clipcat:youtube-client-id-changed", onYoutubeClientIdChanged);
+      window.removeEventListener("clipcat:youtube-history-changed", onYoutubeHistoryChanged);
+      window.removeEventListener("clipcat:glossary-changed", onGlossaryChanged);
       window.removeEventListener("clipcat:folder-prefs-changed", onFolderChanged);
       window.removeEventListener("clipcat:sync-meta-changed", onSyncMeta);
       window.removeEventListener("keydown", onGlobalKey);
@@ -270,9 +303,13 @@ export const Header: React.FC = () => {
       setStatus(info);
       let cloudSuffix = "";
       if (saved && getSavedSyncSecret()) {
-        const pushRes = await pushTunnelToCloud({ url: saved.url, token: saved.token });
+        const pushRes = await pushTunnelToCloud({
+          url: saved.url,
+          token: saved.token,
+          includeAllLocalSettings: true,
+        });
         cloudSuffix = pushRes.ok
-          ? " · Auto-synced to Vercel & Phone!"
+          ? " · Auto-synced all settings to Vercel & Phone!"
           : ` · Cloud sync skipped: ${pushRes.error}`;
       }
       setColabMessage({
@@ -370,6 +407,7 @@ export const Header: React.FC = () => {
           url: curRemote.url,
           token: curRemote.token,
           notebooks: savedNotebooks,
+          includeAllLocalSettings: true,
           secretOverride: clean,
         });
         if (!pushRes.ok) {
@@ -378,7 +416,7 @@ export const Header: React.FC = () => {
         }
         setSyncStatusMsg({
           kind: "ok",
-          text: "Verified live URL, token & notebook links pushed to Vercel! Your phone will auto-sync.",
+          text: "Synced live URL, token, notebooks, YouTube ID, Brand Kit & glossaries to Vercel!",
         });
       } else {
         const pullRes = await pullTunnelFromCloud({ force: true, secretOverride: clean });
@@ -392,12 +430,24 @@ export const Header: React.FC = () => {
           refreshSystemStatus();
           setSyncStatusMsg({
             kind: "ok",
-            text: "Pulled live GPU URL & token from Vercel (replaced stale local token)! Connected automatically.",
+            text: `Pulled & synced (${pullRes.updatedSettings.join(", ") || "all settings"}) from Vercel!`,
           });
-        } else {
+        } else if (pullRes.updatedSettings.length > 0) {
           setSyncStatusMsg({
             kind: "ok",
-            text: "Sync connected! Run Cell 5 or paste & connect a live URL to auto-sync both devices.",
+            text: `Synced ${pullRes.updatedSettings.join(", ")} from Vercel!`,
+          });
+        } else {
+          // Push local notebooks/YouTube/BrandKit even when tunnel isn't running yet
+          const pushRes = await pushTunnelToCloud({
+            includeAllLocalSettings: true,
+            secretOverride: clean,
+          });
+          setSyncStatusMsg({
+            kind: pushRes.ok ? "ok" : "err",
+            text: pushRes.ok
+              ? "Synced notebook links, YouTube ID, Brand Kit & glossaries to Vercel!"
+              : pushRes.error || "Sync failed.",
           });
         }
       }
@@ -419,10 +469,14 @@ export const Header: React.FC = () => {
         setColabUrl(res.state.url);
         setColabToken(res.state.token);
         refreshSystemStatus();
-        setSyncStatusMsg({ kind: "ok", text: "Synced latest GPU tunnel URL & token from Vercel!" });
-      } else {
-        setSyncStatusMsg({ kind: "ok", text: "Already up to date with Vercel cloud tunnel." });
       }
+      setSyncStatusMsg({
+        kind: "ok",
+        text:
+          res.updatedSettings.length > 0
+            ? `Synced from Vercel: ${res.updatedSettings.join(", ")}.`
+            : "Already up to date across all settings & credentials.",
+      });
     } finally {
       setSyncBusy(false);
     }
@@ -840,7 +894,7 @@ export const Header: React.FC = () => {
                         Auto Sync: PC → Vercel → Phone
                       </div>
                       <div className="text-[10px] text-cf-dim">
-                        Save your Sync Passcode once per device — new URLs &amp; tokens auto-sync (AES-256 encrypted)
+                        Encrypts &amp; auto-syncs: Tunnel URL/Token · Colab &amp; Kaggle Links · YouTube Client ID &amp; History · Brand Kit · Glossaries · Display Prefs
                       </div>
                     </div>
                     {syncProbe && (

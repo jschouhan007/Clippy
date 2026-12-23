@@ -146,6 +146,13 @@ export const YouTubePostModal: React.FC<{
     const saved = getSavedYouTubeClientId();
     setClientId(saved);
     if (!saved) setShowSetupGuide(true);
+    const onYtChanged = () => {
+      const next = getSavedYouTubeClientId();
+      setClientId(next);
+      if (next) setShowSetupGuide(false);
+    };
+    window.addEventListener("clipcat:youtube-client-id-changed", onYtChanged);
+    return () => window.removeEventListener("clipcat:youtube-client-id-changed", onYtChanged);
   }, []);
 
   useEffect(() => {

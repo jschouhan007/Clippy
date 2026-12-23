@@ -36,6 +36,7 @@ export function saveSeriesGlossary(seriesTitle: string, glossaryText: string): v
       map[key] = clean;
     }
     window.localStorage.setItem(SERIES_GLOSSARY_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent("clipcat:glossary-changed", { detail: map }));
   } catch {
     // Ignore storage quota errors
   }

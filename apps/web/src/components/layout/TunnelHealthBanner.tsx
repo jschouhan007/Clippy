@@ -60,12 +60,14 @@ export const TunnelHealthBanner: React.FC<{
         currentOffline: reasonOffline,
         force: bypassCooldown,
       });
-      if (res.ok && res.updatedTunnel) {
-        failCountRef.current = 0;
-        wasOfflineRef.current = false;
-        setShowOfflineToast(false);
-        toast.success("Auto-synced new GPU tunnel URL & token from Vercel!");
-        return true;
+      if (res.ok && (res.updatedTunnel || res.updatedSettings.length > 0)) {
+        if (res.updatedTunnel) {
+          failCountRef.current = 0;
+          wasOfflineRef.current = false;
+          setShowOfflineToast(false);
+        }
+        toast.success(`Auto-synced from Vercel: ${res.updatedSettings.join(", ")}`);
+        return res.updatedTunnel;
       }
       return false;
     },
@@ -147,12 +149,13 @@ export const TunnelHealthBanner: React.FC<{
   }, []);
 
   useEffect(() => {
+    void tryAutoPullFromCloud(false, false);
     checkNow({ silent: true });
 
     // Steady warm keep-alive + health check every 40s (never lets Colab/Cloudflare go cold)
     const timer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      checkNow({ silent: true });
+      void checkNow({ silent: true });
     }, 40000);
 
     // Re-check immediately when returning from another tab/app or regaining internet
