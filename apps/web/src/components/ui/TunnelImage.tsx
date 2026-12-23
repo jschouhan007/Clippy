@@ -139,6 +139,7 @@ export interface TunnelImageProps {
   style?: React.CSSProperties;
   eager?: boolean;
   compact?: boolean;
+  fillContainer?: boolean;
   onLoad?: () => void;
   retryLabel?: string;
 }
@@ -151,6 +152,7 @@ export const TunnelImage: React.FC<TunnelImageProps> = ({
   style,
   eager = false,
   compact = false,
+  fillContainer = false,
   onLoad,
   retryLabel,
 }) => {
@@ -282,7 +284,7 @@ export const TunnelImage: React.FC<TunnelImageProps> = ({
         ref={containerRef}
         className={
           placeholderClassName ||
-          "w-full min-h-[140px] flex flex-col items-center justify-center gap-2 bg-cf-deep/90 border border-dashed border-cf-warn/45 text-cf-muted p-3 text-center"
+          `${fillContainer ? "w-full h-full" : "w-full min-h-[140px]"} flex flex-col items-center justify-center gap-2 bg-cf-deep/90 border border-dashed border-cf-warn/45 text-cf-muted p-3 text-center`
         }
       >
         <span className="text-[11px] font-medium text-cf-warn truncate max-w-full">
@@ -319,7 +321,7 @@ export const TunnelImage: React.FC<TunnelImageProps> = ({
         ref={containerRef}
         className={
           placeholderClassName ||
-          `w-full min-h-[180px] bg-gradient-to-b from-neutral-900/90 to-neutral-950/95 flex items-center justify-center text-[10px] font-mono text-cf-dim ${
+          `${fillContainer ? "w-full h-full" : "w-full min-h-[180px]"} bg-gradient-to-b from-neutral-900/90 to-neutral-950/95 flex items-center justify-center text-[10px] font-mono text-cf-dim ${
             loading ? "animate-pulse" : ""
           }`
         }

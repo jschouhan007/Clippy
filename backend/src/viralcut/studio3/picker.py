@@ -1713,7 +1713,13 @@ def capture_strip_viewport(
     save_studio3_job(job, cfg)
 
     sel = get_or_init_selection(job_id, cfg)
-    fit_mode: PickerFitMode = "pan_down" if rec.is_tall else "cover"
+    crop_ratio = float(ch) / float(max(1, cw))
+    if rec.is_tall:
+        fit_mode: PickerFitMode = "pan_down"
+    elif crop_ratio < 1.45:
+        fit_mode = "fit_width"
+    else:
+        fit_mode = "cover"
     sel.items.append(
         PanelSelectionItem(
             panel_id=cap_id,
@@ -1853,7 +1859,13 @@ def capture_free_slices(
     save_studio3_job(job, cfg)
 
     sel = get_or_init_selection(job_id, cfg)
-    fit_mode: PickerFitMode = "pan_down" if rec.is_tall else "cover"
+    crop_ratio = float(ch) / float(max(1, cw))
+    if rec.is_tall:
+        fit_mode: PickerFitMode = "pan_down"
+    elif crop_ratio < 1.45:
+        fit_mode = "fit_width"
+    else:
+        fit_mode = "cover"
     sel.items.append(
         PanelSelectionItem(
             panel_id=cap_id,

@@ -627,8 +627,8 @@ export function PanelPickerWorkspace({
         setActiveItemPanelId(res.captured_panel.id);
         toast.success(
           slices.length > 1
-            ? `Stitched ${slices.length} panel slices instantly!`
-            : `Captured panel slice instantly!`
+            ? `Cropped & stitched ${slices.length} visible slices (${res.captured_panel.width}×${res.captured_panel.height})`
+            : `Cropped visible 9:16 slice (${res.captured_panel.width}×${res.captured_panel.height})`
         );
         if (selection?.auto_scroll_next && frameScrollRef.current) {
           frameScrollRef.current.scrollBy({
@@ -697,32 +697,97 @@ export function PanelPickerWorkspace({
       if (activeItemPanelId === currentPanel.id) {
         setActiveItemPanelId(next[0]?.panel_id || null);
       }
-    } else {
-      const isTall = currentPanel.height > currentPanel.width * 1.95;
-      const lastIt = selection.items[selection.items.length - 1];
-      const newItem: PickerSelectionItem = {
-        panel_id: currentPanel.id,
-        order: selection.items.length,
-        fit_mode: isTall ? "pan_down" : "contain_blur",
-        effect: autoRandomizeFx ? pickNonRepeating(RANDOM_EFFECT_POOL, lastIt?.effect) : "none",
-        transition_in: autoRandomizeFx
-          ? pickNonRepeating(RANDOM_TRANSITION_POOL, lastIt?.transition_in)
-          : selection.items.length === 0
-            ? "cut"
-            : "fade",
-        min_duration_s: 1.6,
-        is_silent: false,
-        narration_text: "",
-        audio_path: null,
-        audio_duration_s: 0,
-        word_timings: [],
-      };
-      const next = [...selection.items, newItem];
-      await persistSelection(next);
-      setActiveItemPanelId(currentPanel.id);
-      if (selection.auto_scroll_next && currentIdx < visiblePanels.length - 1) {
-        scrollToPanelIndex(currentIdx + 1);
+      return;
+    }
+
+    // ALWAYS respect the simulated 9:16 screen bounds in Split Panels mode too:
+    // if the panel extends above or below the frame, crop strictly to the visible viewport slice!
+    const container = frameScrollRef.current;
+    const panelEl = panelElRefs.current[currentPanel.id];
+    if (container && panelEl && !capturing) {
+      const cRect = container.getBoundingClientRect();
+      const viewTop = cRect.top + cRect.height * (trimTopPct / 100);
+      const viewBottom = cRect.bottom - cRect.height * (trimBottomPct / 100);
+      const r = panelEl.getBoundingClientRect();
+      if (r.height > 2 && viewBottom > viewTop + 4) {
+        const y0_ratio = Math.max(0, Math.min(0.99, (viewTop - r.top) / r.height));
+        const y1_ratio = Math.max(y0_ratio + 0.01, Math.min(1, (viewBottom - r.top) / r.height));
+        const isClipped = y0_ratio > 0.02 || y1_ratio < 0.98;
+        if (isClipped) {
+          setCapturing(true);
+          try {
+            const res = await api.captureStudio3FreeSlices(job.job_id, [
+              {
+                panel_id: currentPanel.id,
+                y0_ratio,
+                y1_ratio,
+              },
+            ]);
+            setPanels((prev) => [...prev, res.captured_panel]);
+            if (autoRandomizeFx && res.selection.items.length > 0) {
+              const itemsNow = res.selection.items;
+              const prevIt = itemsNow.length >= 2 ? itemsNow[itemsNow.length - 2] : null;
+              const nextEff = pickNonRepeating(RANDOM_EFFECT_POOL, prevIt?.effect);
+              const nextTx = pickNonRepeating(RANDOM_TRANSITION_POOL, prevIt?.transition_in);
+              const patched = await api.patchStudio3PickerSelectionItem(job.job_id, res.captured_panel.id, {
+                effect: nextEff,
+                transition_in: nextTx,
+              });
+              setSelection(patched.selection);
+              setSlots(patched.slots || []);
+              setEstimatedDur(patched.estimated_duration_s || 0);
+            } else {
+              setSelection(res.selection);
+              setSlots(res.slots || []);
+              setEstimatedDur(res.estimated_duration_s || 0);
+            }
+            setActiveItemPanelId(res.captured_panel.id);
+            toast.success(
+              `Cropped visible portion only (${res.captured_panel.width}×${res.captured_panel.height})`
+            );
+            if (selection.auto_scroll_next && frameScrollRef.current) {
+              const step = Math.round(
+                Math.min(frameScrollRef.current.clientHeight * 0.85, Math.max(120, r.bottom - viewBottom))
+              );
+              if (r.bottom - viewBottom > 40) {
+                frameScrollRef.current.scrollBy({ top: step, behavior: "smooth" });
+              } else if (currentIdx < visiblePanels.length - 1) {
+                scrollToPanelIndex(currentIdx + 1);
+              }
+            }
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Could not crop visible panel slice");
+          } finally {
+            setCapturing(false);
+          }
+          return;
+        }
       }
+    }
+
+    const lastIt = selection.items[selection.items.length - 1];
+    const newItem: PickerSelectionItem = {
+      panel_id: currentPanel.id,
+      order: selection.items.length,
+      fit_mode: "contain_blur",
+      effect: autoRandomizeFx ? pickNonRepeating(RANDOM_EFFECT_POOL, lastIt?.effect) : "none",
+      transition_in: autoRandomizeFx
+        ? pickNonRepeating(RANDOM_TRANSITION_POOL, lastIt?.transition_in)
+        : selection.items.length === 0
+          ? "cut"
+          : "fade",
+      min_duration_s: 1.6,
+      is_silent: false,
+      narration_text: "",
+      audio_path: null,
+      audio_duration_s: 0,
+      word_timings: [],
+    };
+    const next = [...selection.items, newItem];
+    await persistSelection(next);
+    setActiveItemPanelId(currentPanel.id);
+    if (selection.auto_scroll_next && currentIdx < visiblePanels.length - 1) {
+      scrollToPanelIndex(currentIdx + 1);
     }
   }, [
     pickerViewMode,
@@ -740,6 +805,8 @@ export function PanelPickerWorkspace({
     currentIdx,
     visiblePanels.length,
     scrollToPanelIndex,
+    trimTopPct,
+    trimBottomPct,
   ]);
 
   const handleUndoPick = useCallback(async () => {
@@ -1477,15 +1544,21 @@ export function PanelPickerWorkspace({
                         ref={(el) => {
                           panelElRefs.current[p.id] = el;
                         }}
-                        className="relative m-0 p-0 border-0 leading-none group"
+                        style={
+                          p.width > 0 && p.height > 0
+                            ? { aspectRatio: `${p.width} / ${p.height}` }
+                            : undefined
+                        }
+                        className="relative w-full m-0 p-0 border-0 leading-none group overflow-hidden"
                       >
                         <TunnelImage
                           src={api.getStudio3PanelImageUrl(job.job_id, p.id, "original", 720, p.sha256?.slice(0, 6) || "")}
                           alt={`Panel ${idx + 1}`}
                           eager={idx < 3}
+                          fillContainer={p.width > 0 && p.height > 0}
                           onLoad={syncFreeScrollSpan}
                           retryLabel={`Panel #${idx + 1} failed to load`}
-                          className="w-full h-auto block m-0 p-0 border-0 select-none"
+                          className="w-full h-full object-cover block m-0 p-0 border-0 select-none"
                         />
                         <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-mono text-white">
                           #{idx + 1}
@@ -1530,15 +1603,25 @@ export function PanelPickerWorkspace({
                     </div>
                   ) : (
                     stripManifest.tiles.map((tile, tIdx) => (
-                      <TunnelImage
+                      <div
                         key={tile.filename}
-                        src={api.getStudio3StripTileUrl(job.job_id, tile.filename, stripManifest.built_at)}
-                        alt={tile.filename}
-                        eager={tIdx < 2}
-                        onLoad={syncStripScrollWindow}
-                        retryLabel={`${tile.filename} failed to load`}
-                        className="w-full h-auto block m-0 p-0 border-0 select-none min-h-[120px] bg-black/40"
-                      />
+                        style={
+                          tile.width > 0 && tile.height > 0
+                            ? { aspectRatio: `${tile.width} / ${tile.height}` }
+                            : undefined
+                        }
+                        className="w-full m-0 p-0 border-0 leading-none overflow-hidden bg-black/40"
+                      >
+                        <TunnelImage
+                          src={api.getStudio3StripTileUrl(job.job_id, tile.filename, stripManifest.built_at)}
+                          alt={tile.filename}
+                          eager={tIdx < 2}
+                          fillContainer={tile.width > 0 && tile.height > 0}
+                          onLoad={syncStripScrollWindow}
+                          retryLabel={`${tile.filename} failed to load`}
+                          className="w-full h-full object-cover block m-0 p-0 border-0 select-none"
+                        />
+                      </div>
                     ))
                   )}
                 </div>
@@ -1647,8 +1730,13 @@ export function PanelPickerWorkspace({
                           panelElRefs.current[p.id] = el;
                         }}
                         onClick={() => setCurrentIdx(idx)}
-                        style={{ scrollSnapAlign: "center" }}
-                        className={`relative rounded-xl overflow-hidden transition-all cursor-pointer ${
+                        style={{
+                          scrollSnapAlign: "center",
+                          ...(p.width > 0 && p.height > 0
+                            ? { aspectRatio: `${p.width} / ${p.height}` }
+                            : {}),
+                        }}
+                        className={`relative w-full rounded-xl overflow-hidden transition-all cursor-pointer ${
                           isCur
                             ? "ring-2 ring-cf-accent shadow-[0_0_20px_-4px_rgba(193,251,121,0.55)]"
                             : "ring-1 ring-white/10 opacity-90 hover:opacity-100"
@@ -1658,8 +1746,9 @@ export function PanelPickerWorkspace({
                           src={api.getStudio3PanelImageUrl(job.job_id, p.id, "original", 720, p.sha256?.slice(0, 6) || "")}
                           alt={`Panel ${idx + 1}`}
                           eager={idx < 3}
+                          fillContainer={p.width > 0 && p.height > 0}
                           retryLabel={`Panel #${idx + 1} failed to load`}
-                          className="w-full h-auto block select-none"
+                          className="w-full h-full object-cover block select-none"
                         />
                         {showOcrOrder &&
                           p.ocr_blocks &&
@@ -1779,7 +1868,9 @@ export function PanelPickerWorkspace({
                         ? `Open Selected Gallery Viewer (${selectedCount})`
                         : currentPanel && selectedIdsSet.has(currentPanel.id)
                           ? "Selected ✓ (Enter / Space to Remove)"
-                          : "Select This Panel (Enter / Space)"}
+                          : currentPanel && currentPanel.width > 0 && currentPanel.height > currentPanel.width * 1.78
+                            ? "Crop & Select Visible View Only (Enter / Space)"
+                            : "Select This Panel (Enter / Space)"}
                 </span>
               </button>
               <Button
