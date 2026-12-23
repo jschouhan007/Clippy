@@ -1753,7 +1753,7 @@ def capture_strip_viewport(
         face_boxes=list(metrics["face_boxes"]),
         ocr_text=merged_ocr,
         ocr_status="done",
-        visual_score=float(metrics["visual_score"]),
+        visual_score=round(min(10.0, max(0.0, float(metrics["visual_score"]))), 3),
         panel_category=(
             "face_closeup"
             if metrics.get("has_faces")
@@ -1901,7 +1901,7 @@ def capture_free_slices(
         face_boxes=list(metrics["face_boxes"]),
         ocr_text=merged_ocr,
         ocr_status="done",
-        visual_score=float(metrics["visual_score"]),
+        visual_score=round(min(10.0, max(0.0, float(metrics["visual_score"]))), 3),
         panel_category=(
             "face_closeup"
             if metrics.get("has_faces")
@@ -2484,6 +2484,7 @@ def auto_pick_best_strip_panels(
 
     # Losslessly crop each winning window directly from original raw panels + map exact OCR text
     captured_records: list[PanelRecord] = []
+    captured_raw_scores: list[float] = []
     new_items: list[PanelSelectionItem] = []
     import random as _rnd
 
@@ -2571,7 +2572,7 @@ def auto_pick_best_strip_panels(
             face_boxes=list(metrics["face_boxes"]),
             ocr_text=merged_ocr,
             ocr_status="done",
-            visual_score=float(win["score"]),
+            visual_score=round(min(10.0, max(0.0, float(win["score"]))), 3),
             panel_category=(
                 "face_closeup"
                 if metrics.get("has_faces")
@@ -2586,6 +2587,7 @@ def auto_pick_best_strip_panels(
         )
         job.panels.append(rec)
         captured_records.append(rec)
+        captured_raw_scores.append(float(win["score"]))
 
         crop_ratio = float(ch) / float(max(1, cw))
         fit_mode: PickerFitMode = "pan_down" if rec.is_tall else ("fit_width" if crop_ratio < 1.45 else "cover")
@@ -2644,7 +2646,8 @@ def auto_pick_best_strip_panels(
     # Auto-set highest-scoring artwork/face crop as cover.jpg thumbnail if requested
     cover_saved_path: str | None = None
     if auto_generate_cover and captured_records:
-        best_rec = max(captured_records, key=lambda r: float(r.visual_score or 0.0))
+        best_idx = max(range(len(captured_records)), key=lambda i: captured_raw_scores[i])
+        best_rec = captured_records[best_idx]
         best_img = _read_raw_panel_bgr(best_rec)
         if best_img is not None and best_img.size > 0:
             cover_path = dirs.output_dir / "cover.jpg"
@@ -2779,7 +2782,7 @@ def swap_strip_panel(
         face_boxes=list(metrics["face_boxes"]),
         ocr_text=merged_ocr,
         ocr_status="done",
-        visual_score=float(metrics["visual_score"]),
+        visual_score=round(min(10.0, max(0.0, float(metrics["visual_score"]))), 3),
         has_clear_faces=bool(metrics.get("has_faces")),
         is_blank_or_cut=False,
         is_strip_capture=True,
