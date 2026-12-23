@@ -33,8 +33,8 @@ from viralcut.core.logging import get_logger
 from viralcut.core.resources import get_cpu_thread_budget, low_priority_worker_context
 from viralcut.core.schemas import TranscriptWord
 from viralcut.narration.schemas import NarratorVoiceId
+from viralcut.narration.providers.base import FISH_VOICE_PERSONAS, HEYGEN_FREE_VOICES
 from viralcut.narration.tts import (
-    NARRATOR_VOICES,
     list_narrator_voices,
     probe_wav_duration,
     synthesize_speech_with_timings,
@@ -122,7 +122,7 @@ _VOICE_TONE_HINTS: dict[str, dict[str, str]] = {
 
 
 def list_voices_for_language(language: Studio3Language = "en") -> list[dict[str, Any]]:
-    """Return voices that support ``language``, keeping Studio 2's voice picker metadata."""
+    """Return built-in neural voices PLUS all live HeyGen Free & Fish Audio OpenRouter voices."""
     out: list[dict[str, Any]] = []
     for spec in list_narrator_voices():
         supported = _VOICE_LANG_SUPPORT.get(spec.id, ("en",))
@@ -130,8 +130,43 @@ def list_voices_for_language(language: Studio3Language = "en") -> list[dict[str,
             continue
         item = spec.model_dump(mode="json")
         item["supported_languages"] = list(supported)
+        item["provider_hint"] = "auto"
         item["tone_hint"] = _VOICE_TONE_HINTS.get(spec.id, {}).get(language, spec.tagline)
         out.append(item)
+
+    # All 10 verified free HeyGen Voice Turbo voices on OpenRouter
+    for vid, label, gender, tag in HEYGEN_FREE_VOICES:
+        out.append(
+            {
+                "id": f"heygen:{vid}",
+                "name": label,
+                "gender": gender,
+                "tagline": f"{tag} · heygen/heygen-voice-1-turbo:free",
+                "sample_text": "Wait until you see what happens in the very next panel!",
+                "sample_text_hi": "रुकिए, अगले ही पैनल में जो हुआ वो किसी ने नहीं सोचा था!",
+                "available": True,
+                "provider_hint": "heygen_openrouter",
+                "supported_languages": ["en", "hi", "hinglish"],
+                "tone_hint": f"HeyGen Free · {tag}",
+            }
+        )
+
+    # All Fish Audio S3 Pro / S2.1 Pro style personas on OpenRouter
+    for pid, label, gender, tag, _instr in FISH_VOICE_PERSONAS:
+        out.append(
+            {
+                "id": f"fish:{pid}",
+                "name": label,
+                "gender": gender,
+                "tagline": f"{tag} · fish-audio/s3-pro:free",
+                "sample_text": "Wait until you see what happens in the very next panel!",
+                "sample_text_hi": "रुकिए, अगले ही पैनल में जो हुआ वो किसी ने नहीं सोचा था!",
+                "available": True,
+                "provider_hint": "fish_audio",
+                "supported_languages": ["en", "hi", "hinglish"],
+                "tone_hint": f"Fish S3 Pro Free · {tag}",
+            }
+        )
     return out
 
 
@@ -318,7 +353,12 @@ def synthesize(
     eff_pitch = max(-6.0, min(6.0, float(pitch_semitones)))
     # Use Hindi TTS whenever Hindi is selected OR text contains Devanagari characters
     tts_lang = "hi" if (language == "hi" or contains_devanagari(spoken_text)) else "en"
-    pref_prov = None if (not preferred_provider or preferred_provider == "auto") else preferred_provider
+    if isinstance(eff_voice, str) and eff_voice.startswith("heygen:"):
+        pref_prov: str | None = "heygen_openrouter"
+    elif isinstance(eff_voice, str) and eff_voice.startswith("fish:"):
+        pref_prov = "fish_audio"
+    else:
+        pref_prov = None if (not preferred_provider or preferred_provider == "auto") else preferred_provider
 
     # Line-level Studio 3 WAV + JSON cache (includes pitch + pronunciation + engine)
     cache_key = short_hash(

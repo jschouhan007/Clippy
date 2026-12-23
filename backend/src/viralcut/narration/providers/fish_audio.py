@@ -11,13 +11,13 @@ Supports:
 from __future__ import annotations
 
 import base64
-import time
 from typing import Any
 
 from viralcut.core.config import Settings
 from viralcut.core.logging import get_logger, redact_secrets
 from viralcut.core.schemas import TranscriptWord
 from viralcut.narration.providers.base import (
+    FISH_PERSONA_MAP,
     CancelCheckFn,
     ProviderAudioResult,
     parse_retry_after,
@@ -249,11 +249,22 @@ class FishAudioTTSProvider:
 
         url = f"{(settings.openrouter_base_url or 'https://openrouter.ai/api/v1').rstrip('/')}/audio/speech"
         voice_ref = resolve_provider_voice(self.provider_id, voice_id, settings=settings, direct_mode=False) or "default"
-        tone_hint = (
-            "Speak naturally in crisp conversational Hindi (हिन्दी) with engaging storyteller pacing."
-            if language == "hi"
-            else "Speak clearly with natural, engaging short-form storytelling pacing."
+        persona_key = (
+            voice_id.split(":", 1)[1].strip().lower()
+            if isinstance(voice_id, str) and voice_id.startswith("fish:")
+            else ""
         )
+        persona_entry = FISH_PERSONA_MAP.get(persona_key)
+        if persona_entry:
+            tone_hint = persona_entry[3]
+            if language == "hi" and "hindi" not in persona_key.lower():
+                tone_hint = f"{tone_hint} Speak in crisp natural Hindi (हिन्दी)."
+        else:
+            tone_hint = (
+                "Speak naturally in crisp conversational Hindi (हिन्दी) with engaging storyteller pacing."
+                if language == "hi"
+                else "Speak clearly with natural, engaging short-form storytelling pacing."
+            )
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",

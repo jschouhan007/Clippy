@@ -95,7 +95,9 @@ __all__ = [
     "PickerError",
     "auto_cast_selection_voices",
     "auto_pick_best_strip_panels",
+    "auto_prune_job_temp_and_unused_slices",
     "build_continuous_strip",
+    "preview_strip_crop_jpeg",
     "swap_strip_panel",
     "capture_free_slices",
     "capture_strip_viewport",
@@ -874,6 +876,8 @@ def render_selection_reel(
     enable_sfx: bool | None = None,
     speed_lines: bool | None = None,
     hook_text: str | None = None,
+    watermark_text: str | None = None,
+    progress_bar: bool | None = None,
     settings: Settings | None = None,
 ) -> Studio3RenderOutputs:
     """Render synced 9:16 MP4 (single-pass for <=8 panels, AMF GPU + SFX/Color/ASS)."""
@@ -913,6 +917,12 @@ def render_selection_reel(
     eff_sfx = bool(sel.enable_sfx if enable_sfx is None else enable_sfx)
     eff_speed_lines = bool(sel.speed_lines if speed_lines is None else speed_lines)
     eff_hook = (hook_text if hook_text is not None else (sel.hook_text or "")).strip()
+    eff_watermark = (
+        watermark_text if watermark_text is not None else (getattr(sel, "watermark_text", "") or "")
+    ).strip()
+    eff_progress_bar = bool(
+        getattr(sel, "progress_bar", True) if progress_bar is None else progress_bar
+    )
 
     slots, total_dur = compute_selection_timeline_math(sel.items)
     out_w, out_h = (540, 960) if preview_mode else (1080, 1920)
@@ -1177,6 +1187,20 @@ def render_selection_reel(
                     f"drawtext=text='{safe_outro}':fontcolor=#C1FB79:fontsize={o_sz}:"
                     f"box=1:boxcolor=black@0.72:boxborderw=16:"
                     f"x=(w-text_w)/2:y=(h-text_h)/2:enable='gte(t,{o_start:.2f})'"
+                )
+            if eff_watermark:
+                safe_wm = eff_watermark.replace("'", "").replace(":", " ").replace("\\", " ")[:40]
+                wm_sz = max(18, round(out_w * 0.026))
+                v_tail.append(
+                    f"drawtext=text='{safe_wm}':fontcolor=white@0.68:fontsize={wm_sz}:"
+                    f"shadowcolor=black@0.75:shadowx=2:shadowy=2:"
+                    f"x=w-text_w-{round(out_w * 0.04)}:y={round(out_h * 0.045)}"
+                )
+            if eff_progress_bar and total_dur > 0.5:
+                bar_h = max(4, round(out_h * 0.0048))
+                v_tail.append(
+                    f"drawbox=x=0:y=ih-{bar_h}:w='iw*min(1,t/{total_dur:.3f})':h={bar_h}:"
+                    "color=#C1FB79@0.90:t=fill"
                 )
             v_tail.append("format=yuv420p")
             comp_f.append(f"{cur_v}" + ",".join(v_tail) + "[vout]")
@@ -1460,6 +1484,8 @@ def render_selection_reel(
         )
         refreshed.error = None
         save_studio3_job(refreshed, cfg)
+        if not preview_mode:
+            auto_prune_job_temp_and_unused_slices(job_id, settings=cfg)
         return prev_out
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -2789,6 +2815,14 @@ def auto_cast_selection_voices(
 
     by_pid = {p.id: p for p in job.panels}
     base_voice = sel.voice_id or "male_deep"
+    eng = (getattr(sel, "voice_engine", "") or "").lower()
+    if base_voice.startswith("heygen:") or eng == "heygen_openrouter":
+        v_villain, v_female, v_hero = "heygen:lucian", "heygen:nadine", "heygen:weston"
+    elif base_voice.startswith("fish:") or eng == "fish_audio":
+        v_villain, v_female, v_hero = "fish:villain_dark", "fish:female_story", "fish:anime_mc"
+    else:
+        v_villain, v_female, v_hero = "male_deep", "female_story", "male_hype"
+
     female_re = re.compile(
         r"\b(she|her|girl|princess|queen|sister|lady|woman|mother|mom|noona|unnie|wife|maiden|miss)\b|वो बोली|उसने कहा\s*दीदी|लड़की|रानी|राजकुमारी",
         re.IGNORECASE,
@@ -2809,13 +2843,13 @@ def auto_cast_selection_voices(
         pan = by_pid.get(it.panel_id)
         txt = f"{it.narration_text or ''} {(pan.ocr_text if pan else '') or ''}".strip()
         if villain_re.search(txt):
-            vo = "male_epic"
+            vo = v_villain
             em = "angry"
         elif female_re.search(txt):
-            vo = "female_warm"
+            vo = v_female
             em = "neutral"
         elif hero_re.search(txt):
-            vo = "male_youth" if base_voice != "male_youth" else "male_deep"
+            vo = v_hero if base_voice != v_hero else v_villain
             em = "hype"
         else:
             vo = ""  # Use global narrator voice
@@ -2832,3 +2866,107 @@ def auto_cast_selection_voices(
     saved_sel = save_selection(job_id, sel, cfg)
     slots, total_s = compute_selection_timeline_math(saved_sel.items)
     return saved_sel, slots, total_s, assignments
+
+
+def preview_strip_crop_jpeg(
+    job_id: str,
+    *,
+    y_start: int,
+    y_end: int,
+    width: int = 220,
+    settings: Settings | None = None,
+) -> bytes:
+    """Fast JPEG thumbnail preview of a [y_start, y_end] band on the continuous strip (for Swap picker)."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg)
+    manifest = load_or_build_continuous_strip(job_id, settings=cfg)
+    tiles_dir = dirs.panels_dir / ".strip_tiles"
+    y0 = max(0, min(manifest.total_height - 20, int(y_start)))
+    y1 = max(y0 + 20, min(manifest.total_height, int(y_end)))
+    band = _read_strip_band_bgr(manifest, tiles_dir, y0, y1)
+    if band is None or band.size == 0:
+        raise PickerError("Preview range contained no readable strip pixels.")
+    tw = max(80, min(540, int(width)))
+    th = max(80, round(band.shape[0] * (tw / float(max(1, band.shape[1])))))
+    thumb = cv2.resize(band, (tw, th), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+    if not ok:
+        raise PickerError("Could not encode strip preview thumbnail.")
+    return buf.tobytes()
+
+
+def auto_prune_job_temp_and_unused_slices(
+    job_id: str,
+    *,
+    settings: Settings | None = None,
+    min_free_bytes: int = 2_500_000_000,
+) -> dict[str, int]:
+    """Colab/Kaggle disk-space guard: prune orphaned auto_*/cap_* slices & stale prep cache when disk gets tight."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg)
+    job = load_studio3_job(job_id, cfg)
+    sel = load_selection(job_id, cfg)
+    removed_files = 0
+    freed_bytes = 0
+
+    active_ids = {it.panel_id for it in (sel.items if sel else [])}
+    # Always remove orphaned auto_*/cap_* images no longer referenced in selection
+    if job is not None and dirs.panels_dir.is_dir():
+        kept_panels: list[PanelRecord] = []
+        changed = False
+        for pan in job.panels:
+            if (
+                pan.is_strip_capture
+                and (pan.id.startswith("auto_") or pan.id.startswith("cap_"))
+                and pan.id not in active_ids
+            ):
+                p = Path(pan.panel_path)
+                if p.is_file():
+                    try:
+                        freed_bytes += p.stat().st_size
+                        p.unlink(missing_ok=True)
+                        removed_files += 1
+                    except OSError:
+                        pass
+                changed = True
+            else:
+                kept_panels.append(pan)
+        if changed:
+            job.panels = kept_panels
+            save_studio3_job(job, cfg)
+
+    # Check free disk space; if low (<2.5 GB), also trim stale prep cache & strip tiles
+    try:
+        usage = shutil.disk_usage(str(dirs.panels_dir))
+        if usage.free < min_free_bytes:
+            prep_dir = _get_picker_prep_cache_dir(cfg)
+            if prep_dir.is_dir():
+                for fp in prep_dir.glob("*"):
+                    if fp.is_file():
+                        try:
+                            freed_bytes += fp.stat().st_size
+                            fp.unlink(missing_ok=True)
+                            removed_files += 1
+                        except OSError:
+                            pass
+            tiles_dir = dirs.panels_dir / ".strip_tiles"
+            if tiles_dir.is_dir():
+                for fp in tiles_dir.glob("*"):
+                    if fp.is_file():
+                        try:
+                            freed_bytes += fp.stat().st_size
+                            fp.unlink(missing_ok=True)
+                            removed_files += 1
+                        except OSError:
+                            pass
+    except Exception:
+        pass
+
+    if removed_files > 0:
+        _logger.info(
+            "Studio 3 disk guard pruned %d stale files (%.1f MB freed) for job %s.",
+            removed_files,
+            freed_bytes / (1024 * 1024),
+            job_id,
+        )
+    return {"removed_files": removed_files, "freed_bytes": freed_bytes}

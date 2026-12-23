@@ -65,6 +65,7 @@ from viralcut.studio3.picker import (
     generate_selection_narration,
     get_or_init_selection,
     load_or_build_continuous_strip,
+    preview_strip_crop_jpeg,
     render_selection_reel,
     run_background_ocr_all_panels,
     snap_strip_window,
@@ -91,6 +92,7 @@ from viralcut.studio3.schemas import (
     FreeSliceCaptureRequest,
     StripAutoPickRequest,
     StripCaptureRequest,
+    StripCropPreviewRequest,
     StripSnapRequest,
     StripSwapPanelRequest,
     Studio3AutoFrameRequest,
@@ -1570,6 +1572,8 @@ def put_selection_route(
         "enable_sfx",
         "speed_lines",
         "hook_text",
+        "watermark_text",
+        "progress_bar",
         "auto_scroll_next",
     ):
         val = getattr(body, fld)
@@ -1822,6 +1826,8 @@ def _launch_picker_render_job(job_id: str, body: PickerRenderRequest, settings: 
                     enable_sfx=body.enable_sfx,
                     speed_lines=body.speed_lines,
                     hook_text=body.hook_text,
+                    watermark_text=body.watermark_text,
+                    progress_bar=body.progress_bar,
                     settings=settings,
                 )
         except (FFmpegCancelledError, PickerCancelledError) as exc:
@@ -2064,6 +2070,26 @@ def auto_cast_selection_voices_route(
         "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
         "assignments": assignments,
     }
+
+
+@router.post("/jobs/{job_id}/strip/preview-crop")
+def preview_strip_crop_route(
+    job_id: str,
+    body: StripCropPreviewRequest,
+    settings: Settings = Depends(get_current_settings),
+) -> Response:
+    """Fast JPEG preview thumbnail of any [y_start, y_end] band on the continuous strip."""
+    try:
+        jpg = preview_strip_crop_jpeg(
+            job_id,
+            y_start=body.y_start,
+            y_end=body.y_end,
+            width=body.width,
+            settings=settings,
+        )
+    except PickerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(content=jpg, media_type="image/jpeg")
 
 
 @router.post("/jobs/{job_id}/strip/snap")

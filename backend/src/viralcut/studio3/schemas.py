@@ -803,6 +803,8 @@ class PanelSelectionDocument(BaseModel):
     enable_sfx: bool = True
     speed_lines: bool = False
     hook_text: str = ""
+    watermark_text: str = ""
+    progress_bar: bool = True
     auto_scroll_next: bool = True
     items: list[PanelSelectionItem] = Field(default_factory=list)
     updated_at: str = Field(default_factory=utcnow_iso)
@@ -837,6 +839,8 @@ class PickerSelectionUpdateRequest(BaseModel):
     enable_sfx: bool | None = None
     speed_lines: bool | None = None
     hook_text: str | None = None
+    watermark_text: str | None = None
+    progress_bar: bool | None = None
     auto_scroll_next: bool | None = None
     items: list[PanelSelectionItem] | None = None
 
@@ -919,6 +923,14 @@ class PickerRenderRequest(BaseModel):
     enable_sfx: bool | None = None
     speed_lines: bool | None = None
     hook_text: str | None = None
+    watermark_text: str | None = None
+    progress_bar: bool | None = None
+
+
+class StripCropPreviewRequest(BaseModel):
+    y_start: int = Field(ge=0)
+    y_end: int = Field(gt=0)
+    width: int = Field(default=220, ge=80, le=540)
 
 
 class StripRawSlice(BaseModel):

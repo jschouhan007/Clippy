@@ -1541,6 +1541,8 @@ export const api = {
       enable_sfx?: boolean;
       speed_lines?: boolean;
       hook_text?: string;
+      watermark_text?: string;
+      progress_bar?: boolean;
     }
   ) =>
     request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/selection/preview`, {
@@ -1562,6 +1564,8 @@ export const api = {
       enable_sfx?: boolean;
       speed_lines?: boolean;
       hook_text?: string;
+      watermark_text?: string;
+      progress_bar?: boolean;
     }
   ) =>
     request<import("@/types").Studio3Job>(`/studio3/jobs/${jobId}/selection/render`, {
@@ -1693,6 +1697,29 @@ export const api = {
     }>(`/studio3/jobs/${jobId}/selection/auto-cast`, {
       method: "POST",
     }),
+
+  fetchStudio3StripCropPreviewBlob: async (
+    jobId: string,
+    yStart: number,
+    yEnd: number,
+    width = 220
+  ): Promise<string> => {
+    const res = await fetch(apiUrl(`/studio3/jobs/${jobId}/strip/preview-crop`), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({
+        y_start: Math.round(yStart),
+        y_end: Math.round(yEnd),
+        width: Math.round(width),
+      }),
+    });
+    if (!res.ok) throw new Error(`Preview failed (${res.status})`);
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  },
 
   bulkPatchStudio3SelectionItems: (
     jobId: string,

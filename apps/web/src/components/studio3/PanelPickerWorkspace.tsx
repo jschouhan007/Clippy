@@ -202,6 +202,9 @@ export function PanelPickerWorkspace({
   const [autoPickPrompt, setAutoPickPrompt] = useState("");
   const [autoPicking, setAutoPicking] = useState(false);
   const [swappingPid, setSwappingPid] = useState<string | null>(null);
+  const [swapPickerPid, setSwapPickerPid] = useState<string | null>(null);
+  const [swapPreviewUrls, setSwapPreviewUrls] = useState<Record<string, string>>({});
+  const [loadingSwapPreviews, setLoadingSwapPreviews] = useState(false);
   const [autoCasting, setAutoCasting] = useState(false);
   const [autoPickReasons, setAutoPickReasons] = useState<
     Record<
@@ -1058,11 +1061,47 @@ export function PanelPickerWorkspace({
     }
   };
 
-  const handleSwapRunnerUp = async (panelId: string) => {
+  const handleOpenSwapPicker = async (panelId: string) => {
+    if (swapPickerPid === panelId) {
+      setSwapPickerPid(null);
+      return;
+    }
     const info = autoPickReasons[panelId];
-    const ru = info?.runner_ups?.[0];
+    const rus = info?.runner_ups || [];
+    if (rus.length === 0) return;
+    setSwapPickerPid(panelId);
+    setLoadingSwapPreviews(true);
+    try {
+      const entries = await Promise.all(
+        rus.map(async (ru) => {
+          const key = `${ru.y_start}_${ru.y_end}`;
+          if (swapPreviewUrls[key]) return [key, swapPreviewUrls[key]] as const;
+          try {
+            const url = await api.fetchStudio3StripCropPreviewBlob(job.job_id, ru.y_start, ru.y_end, 220);
+            return [key, url] as const;
+          } catch {
+            return [key, ""] as const;
+          }
+        })
+      );
+      setSwapPreviewUrls((prev) => {
+        const next = { ...prev };
+        for (const [k, u] of entries) {
+          if (u) next[k] = u;
+        }
+        return next;
+      });
+    } finally {
+      setLoadingSwapPreviews(false);
+    }
+  };
+
+  const handleSwapRunnerUp = async (panelId: string, runnerIdx = 0) => {
+    const info = autoPickReasons[panelId];
+    const ru = info?.runner_ups?.[runnerIdx];
     if (!ru || swappingPid) return;
     setSwappingPid(panelId);
+    setSwapPickerPid(null);
     try {
       const res = await api.swapStudio3StripPanel(job.job_id, panelId, ru.y_start, ru.y_end);
       setPanels((prev) => [...prev, res.captured_panel]);
@@ -1075,7 +1114,7 @@ export function PanelPickerWorkspace({
         next[res.captured_panel.id] = {
           score: ru.score,
           reason: `Swapped · ${ru.reason}`,
-          runner_ups: (info.runner_ups || []).slice(1),
+          runner_ups: (info.runner_ups || []).filter((_, i) => i !== runnerIdx),
         };
         return next;
       });
@@ -1266,6 +1305,8 @@ export function PanelPickerWorkspace({
             enable_sfx: selection.enable_sfx,
             speed_lines: selection.speed_lines,
             hook_text: selection.hook_text,
+            watermark_text: selection.watermark_text ?? getBrandKit().watermarkHandle ?? "",
+            progress_bar: selection.progress_bar ?? true,
           })
         : await api.renderStudio3PickerReel(job.job_id, {
             burn_captions: burnCaps,
@@ -1278,6 +1319,8 @@ export function PanelPickerWorkspace({
             enable_sfx: selection.enable_sfx,
             speed_lines: selection.speed_lines,
             hook_text: selection.hook_text,
+            watermark_text: selection.watermark_text ?? getBrandKit().watermarkHandle ?? "",
+            progress_bar: selection.progress_bar ?? true,
           });
       onJobUpdate(updated);
       toast.success(previewMode ? "Started 540×960 fast preview" : "Started 1080×1920 synced reel export");
@@ -2036,11 +2079,11 @@ export function PanelPickerWorkspace({
                             {autoPickReasons[it.panel_id]?.runner_ups?.length ? (
                               <button
                                 type="button"
-                                title="Swap with #2 runner-up scene from the continuous strip"
+                                title="Preview & swap with runner-up scenes from the continuous strip"
                                 disabled={swappingPid === it.panel_id}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleSwapRunnerUp(it.panel_id);
+                                  void handleOpenSwapPicker(it.panel_id);
                                 }}
                                 className="px-2 py-0.5 rounded-full bg-sky-500/85 hover:bg-sky-400 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                               >
@@ -2072,6 +2115,52 @@ export function PanelPickerWorkspace({
                             </button>
                           </div>
                         </div>
+                        {swapPickerPid === it.panel_id && autoPickReasons[it.panel_id]?.runner_ups?.length ? (
+                          <div
+                            className="p-2 bg-cf-panel border-t border-sky-500/45 space-y-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-between text-[10px] text-sky-300 font-semibold">
+                              <span>Pick Runner-Up to Swap In</span>
+                              <button
+                                type="button"
+                                onClick={() => setSwapPickerPid(null)}
+                                className="text-cf-muted hover:text-white cursor-pointer"
+                              >
+                                Close
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {(autoPickReasons[it.panel_id].runner_ups || []).map((ru, ruIdx) => {
+                                const key = `${ru.y_start}_${ru.y_end}`;
+                                const thumbSrc = swapPreviewUrls[key];
+                                return (
+                                  <button
+                                    key={key}
+                                    type="button"
+                                    onClick={() => void handleSwapRunnerUp(it.panel_id, ruIdx)}
+                                    className="rounded-lg overflow-hidden border border-cf-border hover:border-cf-accent bg-black text-left cursor-pointer transition"
+                                  >
+                                    {thumbSrc ? (
+                                      <img
+                                        src={thumbSrc}
+                                        alt={`Runner-up ${ruIdx + 2}`}
+                                        className="w-full aspect-[9/16] max-h-28 object-cover block"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-20 flex items-center justify-center text-[10px] text-cf-dim">
+                                        {loadingSwapPreviews ? "Loading..." : `#${ruIdx + 2}`}
+                                      </div>
+                                    )}
+                                    <div className="px-1.5 py-1 text-[9px] text-cf-text truncate">
+                                      #{ruIdx + 2} · {ru.reason} ({ru.score.toFixed(1)})
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : null}
                         {it.narration_text && (
                           <div className="px-2.5 py-1.5 text-[11px] text-cf-text bg-black/50 border-t border-cf-border/60 line-clamp-2">
                             {it.narration_text}
@@ -2398,11 +2487,35 @@ export function PanelPickerWorkspace({
                     {voices.length === 0 ? (
                       <option value={selection.voice_id}>{selection.voice_id}</option>
                     ) : (
-                      voices.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name} {v.tone_hint ? `· ${v.tone_hint}` : `(${v.gender})`}
-                        </option>
-                      ))
+                      <>
+                        <optgroup label="Built-In Neural Voices (Auto / Kokoro)">
+                          {voices
+                            .filter((v) => !v.id.startsWith("heygen:") && !v.id.startsWith("fish:"))
+                            .map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.name} {v.tone_hint ? `· ${v.tone_hint}` : `(${v.gender})`}
+                              </option>
+                            ))}
+                        </optgroup>
+                        <optgroup label="HeyGen Voice Turbo (Free · OpenRouter)">
+                          {voices
+                            .filter((v) => v.id.startsWith("heygen:"))
+                            .map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.name} · {v.gender}
+                              </option>
+                            ))}
+                        </optgroup>
+                        <optgroup label="Fish Audio S3 Pro (Free · OpenRouter)">
+                          {voices
+                            .filter((v) => v.id.startsWith("fish:"))
+                            .map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.name} · {v.gender}
+                              </option>
+                            ))}
+                        </optgroup>
+                      </>
                     )}
                   </select>
                 </div>
@@ -3305,11 +3418,33 @@ export function PanelPickerWorkspace({
                       className="cf-input py-1 text-[11px] mt-0.5"
                     >
                       <option value="">Narrator Default</option>
-                      {voices.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name}
-                        </option>
-                      ))}
+                      <optgroup label="Built-In Neural">
+                        {voices
+                          .filter((v) => !v.id.startsWith("heygen:") && !v.id.startsWith("fish:"))
+                          .map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                      <optgroup label="HeyGen Free (10 Voices)">
+                        {voices
+                          .filter((v) => v.id.startsWith("heygen:"))
+                          .map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                      <optgroup label="Fish Audio Free (10 Personas)">
+                        {voices
+                          .filter((v) => v.id.startsWith("fish:"))
+                          .map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                            </option>
+                          ))}
+                      </optgroup>
                     </select>
                   </div>
                   <div>
@@ -3716,6 +3851,35 @@ export function PanelPickerWorkspace({
                     className="accent-[#c1fb79]"
                   />
                   Anime Speed Lines Overlay
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs items-center">
+                <div>
+                  <label className="text-[11px] text-cf-dim">Channel Watermark (auto-uses Brand Kit)</label>
+                  <input
+                    type="text"
+                    value={selection.watermark_text ?? getBrandKit().watermarkHandle ?? ""}
+                    onChange={(e) =>
+                      setSelection({ ...selection, watermark_text: e.target.value })
+                    }
+                    onBlur={(e) =>
+                      persistSelection(selection.items, { watermark_text: e.target.value.trim() })
+                    }
+                    placeholder="@YourChannel"
+                    className="cf-input py-1.5 text-xs mt-0.5"
+                  />
+                </div>
+                <label className="flex items-center gap-1.5 cursor-pointer text-cf-muted pt-3">
+                  <input
+                    type="checkbox"
+                    checked={selection.progress_bar ?? true}
+                    onChange={(e) =>
+                      persistSelection(selection.items, { progress_bar: e.target.checked })
+                    }
+                    className="accent-[#c1fb79]"
+                  />
+                  Shorts Retention Progress Bar
                 </label>
               </div>
 

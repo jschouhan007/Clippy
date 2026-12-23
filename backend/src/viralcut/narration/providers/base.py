@@ -27,6 +27,39 @@ CancelCheckFn = Callable[[], bool]
 # Documented public preset defaults (never invent unknown IDs).
 # OpenRouter catalogue / custom voice reference mappings can be supplied via
 # VIRALCUT_TTS_VOICE_MAP_JSON='{"fish_audio":{"male_deep":"..."}, "heygen_openrouter":{"female_story":"nadine"}}'.
+# Verified live OpenRouter HeyGen Voice Turbo FREE enum:
+# https://openrouter.ai/api/v1/audio/speech/models -> heygen/heygen-voice-1-turbo:free
+HEYGEN_FREE_VOICES: tuple[tuple[str, str, str, str], ...] = (
+    ("nadine", "Nadine (HeyGen Free)", "female", "Warm expressive female narrator"),
+    ("tabitha", "Tabitha (HeyGen Free)", "female", "Crisp bright female storyteller"),
+    ("noelle", "Noelle (HeyGen Free)", "female", "Smooth cinematic female lead"),
+    ("meredith", "Meredith (HeyGen Free)", "female", "Clear poised documentary female"),
+    ("sabrina", "Sabrina (HeyGen Free)", "female", "Friendly conversational female"),
+    ("bram", "Bram (HeyGen Free)", "male", "Deep commanding dramatic male"),
+    ("gareth", "Gareth (HeyGen Free)", "male", "Refined poised male narrator"),
+    ("lucian", "Lucian (HeyGen Free)", "male", "Dark smooth villain/mystery male"),
+    ("weston", "Weston (HeyGen Free)", "male", "Energetic punchy hype male"),
+    ("vincent", "Vincent (HeyGen Free)", "male", "Natural casual male host"),
+)
+HEYGEN_FREE_VOICE_IDS: set[str] = {vid for vid, _, _, _ in HEYGEN_FREE_VOICES}
+
+# Fish Audio S3 Pro / S2.1 Pro (Free) accept open-ended style instructions on OpenRouter
+FISH_VOICE_PERSONAS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("default", "Fish Default (Auto)", "male", "Balanced natural storyteller", "Speak clearly with natural, engaging short-form storytelling pacing."),
+    ("deep_narrator", "Fish Deep Dramatic", "male", "Deep intense movie-trailer male", "Speak with a deep, dramatic, gripping documentary voice full of suspense."),
+    ("hype_action", "Fish Hype Action", "male", "High-energy viral shonen recap", "Speak with high energy, punchy emphasis, and fast exciting action-recap pacing."),
+    ("villain_dark", "Fish Dark Villain", "male", "Cold menacing antagonist tone", "Speak slowly with a cold, menacing, low-pitched villainous tone and subtle tension."),
+    ("anime_mc", "Fish Anime MC", "male", "Young determined hero voice", "Speak with youthful determination, confident energy, and expressive anime protagonist emotion."),
+    ("calm_doc", "Fish Calm Host", "male", "Smooth relaxed commentary male", "Speak calmly, warmly, and clearly like a thoughtful video essay host."),
+    ("female_story", "Fish Female Story", "female", "Expressive dramatic female narrator", "Speak with an expressive, captivating female storyteller voice full of natural emotion."),
+    ("female_warm", "Fish Female Warm", "female", "Warm soothing female lead", "Speak gently and warmly with clear, natural conversational female delivery."),
+    ("female_sharp", "Fish Female Lead", "female", "Bold energetic female hero", "Speak with confident, sharp, spirited young female protagonist energy."),
+    ("hindi_story", "Fish Hindi Storyteller", "male", "Natural Hindi (हिन्दी) narrator", "Speak naturally in crisp conversational Hindi (हिन्दी) with engaging storyteller pacing and emotion."),
+)
+FISH_PERSONA_MAP: dict[str, tuple[str, str, str, str]] = {
+    pid: (label, gender, tag, instr) for pid, label, gender, tag, instr in FISH_VOICE_PERSONAS
+}
+
 _DEFAULT_FISH_DIRECT_VOICES: dict[NarratorVoiceId, str] = {}
 _DEFAULT_FISH_OPENROUTER_VOICES: dict[NarratorVoiceId, str] = {
     "male_deep": "default",
@@ -37,8 +70,6 @@ _DEFAULT_FISH_OPENROUTER_VOICES: dict[NarratorVoiceId, str] = {
     "female_warm": "default",
 }
 _DEFAULT_HEYGEN_VOICES: dict[NarratorVoiceId, str] = {
-    # Verified live OpenRouter HeyGen Voice Turbo enum:
-    # ["nadine", "tabitha", "bram", "gareth", "noelle", "meredith", "sabrina", "lucian", "weston", "vincent"]
     "male_deep": "bram",
     "male_hype": "weston",
     "male_natural": "vincent",
@@ -210,12 +241,19 @@ def resolve_provider_voice(
             _logger.debug("Ignoring malformed VIRALCUT_TTS_VOICE_MAP_JSON override")
 
     if provider_id == "fish_audio":
+        if isinstance(voice_id, str) and voice_id.startswith("fish:"):
+            # OpenRouter Fish uses "default" voice + persona instructions
+            return "default"
         if direct_mode:
             return _DEFAULT_FISH_DIRECT_VOICES.get(voice_id)
         return _DEFAULT_FISH_OPENROUTER_VOICES.get(voice_id, "default")
 
     if provider_id == "heygen_openrouter":
-        default_pick = _DEFAULT_HEYGEN_VOICES.get(voice_id, "default")
+        if isinstance(voice_id, str) and voice_id.startswith("heygen:"):
+            raw_name = voice_id.split(":", 1)[1].strip().lower()
+            if raw_name in HEYGEN_FREE_VOICE_IDS:
+                return raw_name
+        default_pick = _DEFAULT_HEYGEN_VOICES.get(voice_id, "nadine")
         # If OpenRouter key & non-local mode allow, validate against cached voice catalogue
         if settings and not settings.local_only:
             or_key = settings.resolved_openrouter_api_key()

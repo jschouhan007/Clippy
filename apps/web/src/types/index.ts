@@ -1658,6 +1658,8 @@ export interface PickerSelectionDocument {
   enable_sfx: boolean;
   speed_lines: boolean;
   hook_text: string;
+  watermark_text?: string;
+  progress_bar?: boolean;
   auto_scroll_next: boolean;
   items: PickerSelectionItem[];
   updated_at: string;
