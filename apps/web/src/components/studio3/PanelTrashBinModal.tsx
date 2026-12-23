@@ -5,6 +5,7 @@ import { RotateCcw, Trash2, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { Studio3TrashedPanelRecord } from "@/types";
 import { Button } from "@/components/ui/button";
+import { TunnelImage } from "@/components/ui/TunnelImage";
 
 interface PanelTrashBinModalProps {
   open: boolean;
@@ -97,11 +98,10 @@ export function PanelTrashBinModal({
                   className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-cf-border bg-cf-deep/75"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <img
+                    <TunnelImage
                       src={thumbUrl}
                       alt={p.id}
-                      loading="lazy"
-                      decoding="async"
+                      compact
                       className="w-12 h-16 object-cover rounded-lg border border-cf-border bg-cf-panel shrink-0"
                     />
                     <div className="min-w-0 space-y-0.5">

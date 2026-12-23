@@ -18,6 +18,7 @@ import {
 import { api } from "@/lib/api";
 import { Studio3PanelRecord } from "@/types";
 import { Button } from "@/components/ui/button";
+import { TunnelImage, prefetchTunnelImage } from "@/components/ui/TunnelImage";
 
 interface PanelGalleryModalProps {
   open: boolean;
@@ -129,13 +130,14 @@ export function PanelGalleryModal({
       Boolean
     ) as Studio3PanelRecord[];
     for (const np of neighbors) {
-      const pre = new window.Image();
-      pre.src = api.getStudio3PanelImageUrl(
-        jobId,
-        np.id,
-        np.cleaned_path ? "cleaned" : "original",
-        900,
-        np.sha256 ? np.sha256.slice(0, 8) : ""
+      prefetchTunnelImage(
+        api.getStudio3PanelImageUrl(
+          jobId,
+          np.id,
+          np.cleaned_path ? "cleaned" : "original",
+          900,
+          np.sha256 ? np.sha256.slice(0, 8) : ""
+        )
       );
     }
   }, [open, jobId, visiblePanels, activeVisIdx]);
@@ -240,11 +242,12 @@ export function PanelGalleryModal({
         {activePanel ? (
           fillShorts ? (
             <div className="h-full max-h-[calc(100vh-215px)] aspect-[9/16] rounded-2xl overflow-hidden border border-cf-border bg-cf-deep shadow-2xl">
-              <img
+              <TunnelImage
                 key={`${activePanel.id}-fill-${activePanel.sha256}`}
                 src={mainUrl}
                 alt={activePanel.id}
-                decoding="async"
+                eager
+                retryLabel={`${activePanel.id} failed to load`}
                 className="w-full h-full object-cover"
                 style={{
                   objectPosition: `${Math.round((activePanel.focal_x ?? 0.5) * 100)}% ${Math.round(
@@ -254,11 +257,12 @@ export function PanelGalleryModal({
               />
             </div>
           ) : (
-            <img
+            <TunnelImage
               key={`${activePanel.id}-fit-${activePanel.sha256}`}
               src={mainUrl}
               alt={activePanel.id}
-              decoding="async"
+              eager
+              retryLabel={`${activePanel.id} failed to load`}
               className="max-w-full max-h-[calc(100vh-215px)] w-auto h-auto object-contain rounded-xl border border-cf-border shadow-2xl"
             />
           )
@@ -426,10 +430,11 @@ export function PanelGalleryModal({
                   }`}
                   title={`#${visIdx + 1} (${panel.id})`}
                 >
-                  <img
+                  <TunnelImage
                     src={thumbUrl}
                     alt={panel.id}
-                    decoding="async"
+                    compact
+                    eager
                     className="w-full h-full object-cover"
                   />
                 </button>

@@ -43,6 +43,7 @@ import {
 import { api } from "@/lib/api";
 import { PanelGalleryModal } from "@/components/studio3/PanelGalleryModal";
 import { PanelPickerWorkspace } from "@/components/studio3/PanelPickerWorkspace";
+import { TunnelImage } from "@/components/ui/TunnelImage";
 import { PanelTrashBinModal } from "@/components/studio3/PanelTrashBinModal";
 import { RenderEffectsPanel } from "@/components/studio3/RenderEffectsPanel";
 import { ScriptVoicePanel } from "@/components/studio3/ScriptVoicePanel";
@@ -239,11 +240,10 @@ const TrayPanelRow = React.memo<TrayPanelRowProps>(
         } ${!panel.kept ? "opacity-45" : ""}`}
       >
         <GripVertical className="w-3.5 h-3.5 text-cf-dim shrink-0 cursor-grab" />
-        <img
+        <TunnelImage
           src={thumbUrl}
           alt={panel.id}
-          loading="lazy"
-          decoding="async"
+          compact
           className="w-12 h-16 object-cover rounded-lg border border-cf-border shrink-0 bg-black"
         />
         <div className="min-w-0 flex-1 space-y-1">
@@ -1524,7 +1524,7 @@ export default function Studio3WorkspacePage() {
             >
               {selectedPanel ? (
                 <>
-                  <img
+                  <TunnelImage
                     src={api.getStudio3PanelImageUrl(
                       job.job_id,
                       selectedPanel.id,
@@ -1533,7 +1533,8 @@ export default function Studio3WorkspacePage() {
                       selectedPanel.sha256 ? selectedPanel.sha256.slice(0, 8) : ""
                     )}
                     alt={selectedPanel.id}
-                    decoding="async"
+                    eager
+                    retryLabel={`${selectedPanel.id} failed to load`}
                     className={fillFrame ? "w-full h-full object-cover" : "w-full h-full object-contain"}
                     style={
                       fillFrame

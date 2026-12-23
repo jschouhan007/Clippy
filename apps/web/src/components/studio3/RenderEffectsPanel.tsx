@@ -33,6 +33,7 @@ import {
   Studio3TimelineEdit,
 } from "@/types";
 import { Button } from "@/components/ui/button";
+import { TunnelImage } from "@/components/ui/TunnelImage";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { useStudio } from "@/components/providers/StudioProvider";
 
@@ -953,7 +954,7 @@ export function RenderEffectsPanel({
             </div>
             {coverUrl && (
               <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-cf-deep border border-cf-border">
-                <img src={coverUrl} alt="Cover" className="w-9 h-14 object-cover rounded border border-cf-border" />
+                <TunnelImage src={coverUrl} alt="Cover" compact eager className="w-9 h-14 object-cover rounded border border-cf-border" />
                 <a
                   href={coverUrl}
                   download="cover.jpg"

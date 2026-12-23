@@ -37,6 +37,7 @@ import { getBrandKit } from "@/lib/brandKit";
 import { CACHE_KEYS, cacheGet, cacheSet } from "@/lib/workspaceCache";
 import { shareVideoNative } from "@/lib/youtubeUpload";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
+import { TunnelImage } from "@/components/ui/TunnelImage";
 import {
   clearStudio3Draft,
   loadSeriesGlossary,
@@ -168,7 +169,6 @@ export function PanelPickerWorkspace({
   const [selectedModalIdx, setSelectedModalIdx] = useState<number | null>(null);
   const [stripManifest, setStripManifest] = useState<StripManifest | null>(null);
   const [loadingStrip, setLoadingStrip] = useState(false);
-  const [tileRetryMap, setTileRetryMap] = useState<Record<string, number>>({});
   const [freeSpanText, setFreeSpanText] = useState<string>("Scroll across any seam");
   const [stripWindow, setStripWindow] = useState<{ yStart: number; yEnd: number }>({
     yStart: 0,
@@ -1427,10 +1427,11 @@ export function PanelPickerWorkspace({
             {browserPlaying && playingPanel ? (
               <div className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden">
                 <style>{`@keyframes cfPanDown { 0% { object-position: 50% 0%; } 100% { object-position: 50% 100%; } }`}</style>
-                <img
+                <TunnelImage
                   key={`${playingPanel.id}_${playIndex}`}
                   src={api.getStudio3PanelImageUrl(job.job_id, playingPanel.id, "original", 900)}
                   alt={playingPanel.id}
+                  eager
                   style={
                     playingItem?.fit_mode === "pan_down"
                       ? {
@@ -1476,12 +1477,12 @@ export function PanelPickerWorkspace({
                         }}
                         className="relative m-0 p-0 border-0 leading-none group"
                       >
-                        <img
+                        <TunnelImage
                           src={api.getStudio3PanelImageUrl(job.job_id, p.id, "original", 720, p.sha256?.slice(0, 6) || "")}
                           alt={`Panel ${idx + 1}`}
+                          eager={idx < 3}
                           onLoad={syncFreeScrollSpan}
-                          loading="lazy"
-                          decoding="async"
+                          retryLabel={`Panel #${idx + 1} failed to load`}
                           className="w-full h-auto block m-0 p-0 border-0 select-none"
                         />
                         <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-mono text-white">
@@ -1526,28 +1527,17 @@ export function PanelPickerWorkspace({
                       </Button>
                     </div>
                   ) : (
-                    stripManifest.tiles.map((tile) => {
-                      const retries = tileRetryMap[tile.filename] || 0;
-                      const ver = retries > 0 ? `${stripManifest.built_at}_${retries}` : stripManifest.built_at;
-                      return (
-                        <img
-                          key={tile.filename}
-                          src={api.getStudio3StripTileUrl(job.job_id, tile.filename, ver)}
-                          alt={tile.filename}
-                          onLoad={syncStripScrollWindow}
-                          onError={() => {
-                            if (retries < 2) {
-                              window.setTimeout(() => {
-                                setTileRetryMap((prev) => ({ ...prev, [tile.filename]: (prev[tile.filename] || 0) + 1 }));
-                              }, 700 * (retries + 1));
-                            }
-                          }}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-auto block m-0 p-0 border-0 select-none min-h-[120px] bg-black/40"
-                        />
-                      );
-                    })
+                    stripManifest.tiles.map((tile, tIdx) => (
+                      <TunnelImage
+                        key={tile.filename}
+                        src={api.getStudio3StripTileUrl(job.job_id, tile.filename, stripManifest.built_at)}
+                        alt={tile.filename}
+                        eager={tIdx < 2}
+                        onLoad={syncStripScrollWindow}
+                        retryLabel={`${tile.filename} failed to load`}
+                        className="w-full h-auto block m-0 p-0 border-0 select-none min-h-[120px] bg-black/40"
+                      />
+                    ))
                   )}
                 </div>
                 {trimTopPct > 0 && (
@@ -1583,10 +1573,11 @@ export function PanelPickerWorkspace({
                         }`}
                       >
                         <div className="relative">
-                          <img
+                          <TunnelImage
                             src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 720)}
                             alt={it.panel_id}
-                            loading="lazy"
+                            eager={idx < 3}
+                            retryLabel={`Selected #${idx + 1} failed to load`}
                             className="w-full h-auto block"
                           />
                           <div className="absolute top-2 left-2 flex items-center gap-1.5">
@@ -1661,11 +1652,11 @@ export function PanelPickerWorkspace({
                             : "ring-1 ring-white/10 opacity-90 hover:opacity-100"
                         }`}
                       >
-                        <img
+                        <TunnelImage
                           src={api.getStudio3PanelImageUrl(job.job_id, p.id, "original", 720, p.sha256?.slice(0, 6) || "")}
                           alt={`Panel ${idx + 1}`}
-                          loading="lazy"
-                          decoding="async"
+                          eager={idx < 3}
+                          retryLabel={`Panel #${idx + 1} failed to load`}
                           className="w-full h-auto block select-none"
                         />
                         {showOcrOrder &&
@@ -2218,9 +2209,10 @@ export function PanelPickerWorkspace({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <img
+                              <TunnelImage
                                 src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 100)}
                                 alt={it.panel_id}
+                                compact
                                 className="w-7 h-9 object-cover rounded border border-cf-border bg-black shrink-0"
                               />
                               <span className="font-mono font-semibold text-cf-text">
@@ -2346,9 +2338,11 @@ export function PanelPickerWorkspace({
             <div className="p-3.5 rounded-xl bg-cf-deep/90 border border-cf-border space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <img
+                  <TunnelImage
                     src={api.getStudio3PanelImageUrl(job.job_id, activeItem.panel_id, "original", 120, activePanelObj.sha256?.slice(0, 6) || "")}
                     alt={activeItem.panel_id}
+                    compact
+                    eager
                     className="w-8 h-11 object-cover rounded border border-cf-border shrink-0 bg-black"
                   />
                   <div className="min-w-0">
@@ -3032,14 +3026,18 @@ export function PanelPickerWorkspace({
                       <span className="text-cf-accent">After ({selection.color_look})</span>
                     </div>
                     <div className="relative h-32 rounded-lg overflow-hidden bg-black select-none">
-                      <img
+                      <TunnelImage
                         src={sampleUrl}
                         alt="Original"
+                        compact
+                        eager
                         className="absolute inset-0 w-full h-full object-cover"
                       />
-                      <img
+                      <TunnelImage
                         src={sampleUrl}
                         alt="Graded"
+                        compact
+                        eager
                         className="absolute inset-0 w-full h-full object-cover"
                         style={{
                           filter: filterCss,
@@ -3407,9 +3405,10 @@ export function PanelPickerWorkspace({
                       </button>
                     </div>
                   </div>
-                  <img
+                  <TunnelImage
                     src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 180)}
                     alt={it.panel_id}
+                    compact
                     className="w-full h-24 object-cover rounded-lg bg-black border border-cf-border"
                   />
                   <div className="mt-1 flex items-center justify-between text-[10px] text-cf-muted tabular-nums">
@@ -3485,9 +3484,11 @@ export function PanelPickerWorkspace({
               </div>
 
               <div className="relative flex-1 min-h-0 bg-[#080a0d] border border-cf-border rounded-2xl flex items-center justify-center p-3 overflow-hidden">
-                <img
+                <TunnelImage
                   src={api.getStudio3PanelImageUrl(job.job_id, curItem.panel_id, "original", 1400)}
                   alt={curItem.panel_id}
+                  eager
+                  retryLabel={`${curItem.panel_id} failed to load`}
                   className="max-h-full max-w-full object-contain rounded-lg"
                 />
                 {selection.items.length > 1 && (
