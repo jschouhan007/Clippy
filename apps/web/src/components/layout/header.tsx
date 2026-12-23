@@ -53,6 +53,16 @@ import {
   SavedNotebookLinks,
   saveNotebookLinks,
 } from "@/lib/smartConnect";
+import {
+  CloudSyncMeta,
+  CloudSyncProbe,
+  getCloudSyncMeta,
+  getSavedSyncSecret,
+  probeCloudSyncServer,
+  pullTunnelFromCloud,
+  pushTunnelToCloud,
+  saveSyncSecret,
+} from "@/lib/cloudSync";
 import { applyA11yPrefsToDom, getA11yPrefs, saveA11yPrefs } from "@/lib/a11yPrefs";
 import { getDownloadFolderPrefs } from "@/lib/clipFolderStorage";
 import {
@@ -98,6 +108,12 @@ export const Header: React.FC = () => {
   const [syncIncludeToken, setSyncIncludeToken] = useState(false);
   const [showSyncQr, setShowSyncQr] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const [syncSecretInput, setSyncSecretInput] = useState("");
+  const [syncSavedSecret, setSyncSavedSecret] = useState("");
+  const [syncMeta, setSyncMeta] = useState<CloudSyncMeta | null>(null);
+  const [syncProbe, setSyncProbe] = useState<CloudSyncProbe | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncStatusMsg, setSyncStatusMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [highContrast, setHighContrast] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
   const [folderLabel, setFolderLabel] = useState<string | null>(null);
@@ -136,6 +152,13 @@ export const Header: React.FC = () => {
     applyA11yPrefsToDom(a11y);
     const fPrefs = getDownloadFolderPrefs();
     setFolderLabel(fPrefs?.configured ? `${fPrefs.rootFolderName} (Studio 1/2/3)` : null);
+    const savedSec = getSavedSyncSecret();
+    setSyncSavedSecret(savedSec);
+    setSyncSecretInput(savedSec);
+    setSyncMeta(getCloudSyncMeta());
+    void probeCloudSyncServer().then(setSyncProbe);
+    const onSyncMeta = () => setSyncMeta(getCloudSyncMeta());
+    window.addEventListener("clipcat:sync-meta-changed", onSyncMeta);
     refreshSystemStatus();
     const onChanged = () => refreshSystemStatus();
     const onA11yChanged = () => {
@@ -176,6 +199,7 @@ export const Header: React.FC = () => {
       window.removeEventListener("clipcat:a11y-changed", onA11yChanged);
       window.removeEventListener("clipcat:notebooks-changed", onNotebooksChanged);
       window.removeEventListener("clipcat:folder-prefs-changed", onFolderChanged);
+      window.removeEventListener("clipcat:sync-meta-changed", onSyncMeta);
       window.removeEventListener("keydown", onGlobalKey);
     };
   }, []);
@@ -237,9 +261,16 @@ export const Header: React.FC = () => {
       const saved = setRemoteBackendConfig({ url: colabUrl, token: colabToken });
       setRemoteConfigState(saved);
       setStatus(info);
+      let cloudSuffix = "";
+      if (saved && getSavedSyncSecret()) {
+        const pushRes = await pushTunnelToCloud({ url: saved.url, token: saved.token });
+        cloudSuffix = pushRes.ok
+          ? " · Auto-synced to Vercel & Phone!"
+          : ` · Cloud sync skipped: ${pushRes.error}`;
+      }
       setColabMessage({
         kind: "ok",
-        text: `Colab T4 connected (${info.hw_encoder || "GPU"})! Your studio edits & cached data stayed intact.`,
+        text: `Colab T4 connected (${info.hw_encoder || "GPU"})! Your studio edits & cached data stayed intact.${cloudSuffix}`,
       });
       // Notify open studios to re-sync seamlessly WITHOUT wiping state via full page reload
       window.dispatchEvent(new CustomEvent("clipcat:backend-reconnected"));
@@ -285,10 +316,97 @@ export const Header: React.FC = () => {
     setColabNotebookInput(colab);
     setKaggleNotebookInput(kaggle);
     setEditingNotebooks(!(colab || kaggle));
+    if (getSavedSyncSecret()) {
+      void pushTunnelToCloud({ notebooks: next });
+    }
     setNotebookFeedback({
       kind: "ok",
       text: colab || kaggle ? "Notebook links saved permanently in this browser." : "Cleared saved notebook links.",
     });
+  };
+
+  const handleSaveAndSyncNow = async () => {
+    const clean = syncSecretInput.trim();
+    saveSyncSecret(clean);
+    setSyncSavedSecret(clean);
+    setSyncStatusMsg(null);
+    if (!clean) {
+      setSyncStatusMsg({ kind: "ok", text: "Auto cloud sync disabled on this device." });
+      return;
+    }
+    setSyncBusy(true);
+    try {
+      const probe = await probeCloudSyncServer();
+      setSyncProbe(probe);
+      if (!probe.configured) {
+        setSyncStatusMsg({
+          kind: "err",
+          text: !probe.secretConfigured
+            ? "Vercel needs CLIPCAT_SYNC_SECRET (or SEND_TO_PHONE_SECRET) env var."
+            : "Connect a free Vercel Blob store to this project (Vercel → Storage → Blob → Connect).",
+        });
+        return;
+      }
+      const curRemote = getRemoteBackendConfig();
+      if (curRemote?.url && curRemote?.token) {
+        const pushRes = await pushTunnelToCloud({
+          url: curRemote.url,
+          token: curRemote.token,
+          notebooks: savedNotebooks,
+          secretOverride: clean,
+        });
+        if (!pushRes.ok) {
+          setSyncStatusMsg({ kind: "err", text: pushRes.error || "Sync push failed." });
+          return;
+        }
+        setSyncStatusMsg({
+          kind: "ok",
+          text: "Active URL, token & notebook links pushed to Vercel! Your phone will auto-sync.",
+        });
+      } else {
+        const pullRes = await pullTunnelFromCloud({ force: true, secretOverride: clean });
+        if (!pullRes.ok) {
+          setSyncStatusMsg({ kind: "err", text: pullRes.error || "Sync pull failed." });
+          return;
+        }
+        if (pullRes.updatedTunnel) {
+          refreshSystemStatus();
+          setSyncStatusMsg({
+            kind: "ok",
+            text: "Pulled latest GPU URL & token from Vercel! Connected automatically.",
+          });
+        } else {
+          setSyncStatusMsg({
+            kind: "ok",
+            text: "Sync connected! Paste & connect a URL on PC once and this device will receive it automatically.",
+          });
+        }
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handlePullCloudNow = async () => {
+    setSyncBusy(true);
+    setSyncStatusMsg(null);
+    try {
+      const res = await pullTunnelFromCloud({ force: true });
+      if (!res.ok) {
+        setSyncStatusMsg({ kind: "err", text: res.error || "Sync pull failed." });
+        return;
+      }
+      if (res.updatedTunnel && res.state?.url && res.state?.token) {
+        setColabUrl(res.state.url);
+        setColabToken(res.state.token);
+        refreshSystemStatus();
+        setSyncStatusMsg({ kind: "ok", text: "Synced latest GPU tunnel URL & token from Vercel!" });
+      } else {
+        setSyncStatusMsg({ kind: "ok", text: "Already up to date with Vercel cloud tunnel." });
+      }
+    } finally {
+      setSyncBusy(false);
+    }
   };
 
   const handleSmartPasteApply = (raw: string) => {
@@ -691,6 +809,87 @@ export const Header: React.FC = () => {
                     >
                       <RotateCcw className="w-3 h-3" /> Use 100% Local
                     </button>
+                  )}
+                </div>
+
+                {/* Encrypted Auto Cloud Sync (PC <-> Vercel <-> Phone) */}
+                <div className="pt-3 mt-1 border-t border-cf-border/75 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] font-semibold text-cf-text flex items-center gap-1.5">
+                        <Cloud className="w-3.5 h-3.5 text-cf-accent" />
+                        Auto Sync: PC → Vercel → Phone
+                      </div>
+                      <div className="text-[10px] text-cf-dim">
+                        Save your Sync Passcode once per device — new URLs &amp; tokens auto-sync (AES-256 encrypted)
+                      </div>
+                    </div>
+                    {syncProbe && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9px] font-mono border ${
+                          syncProbe.configured
+                            ? "bg-cf-moss/50 border-cf-accent/35 text-cf-accent"
+                            : "bg-cf-warn/10 border-cf-warn/35 text-cf-warn"
+                        }`}
+                      >
+                        {syncProbe.configured
+                          ? syncSavedSecret
+                            ? "Sync Ready"
+                            : "Set Passcode"
+                          : !syncProbe.blobConfigured
+                          ? "Needs Blob Store"
+                          : "Needs Secret"}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      value={syncSecretInput}
+                      onChange={(e) => setSyncSecretInput(e.target.value)}
+                      placeholder="Sync passcode (same as SEND_TO_PHONE_SECRET)"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-cf-panel border border-cf-border text-cf-text font-mono text-[11px] focus:outline-none focus:border-cf-accent"
+                    />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={syncBusy}
+                        onClick={handleSaveAndSyncNow}
+                        className="px-2.5 py-1.5 rounded-lg bg-cf-accent hover:bg-cf-accent/90 disabled:opacity-50 text-cf-accent-ink font-semibold text-[11px] cursor-pointer"
+                      >
+                        {syncBusy ? "Syncing..." : "Save & Sync"}
+                      </button>
+                      {syncSavedSecret && (
+                        <button
+                          type="button"
+                          disabled={syncBusy}
+                          onClick={handlePullCloudNow}
+                          className="px-2.5 py-1.5 rounded-lg bg-cf-panel hover:bg-cf-raised disabled:opacity-50 text-cf-text border border-cf-border font-medium text-[11px] cursor-pointer"
+                        >
+                          Pull Latest
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {syncMeta && (
+                    <div className="text-[10px] font-mono text-cf-dim">
+                      Last {syncMeta.lastDirection} ({syncMeta.updatedBy || "web"}):{" "}
+                      {new Date(syncMeta.lastSyncedAt).toLocaleString()}
+                    </div>
+                  )}
+
+                  {syncStatusMsg && (
+                    <div
+                      className={`px-2.5 py-1.5 rounded-lg font-mono text-[10px] border ${
+                        syncStatusMsg.kind === "ok"
+                          ? "bg-cf-moss/50 border-cf-accent/35 text-cf-accent"
+                          : "bg-cf-warn/10 border-cf-warn/40 text-cf-warn"
+                      }`}
+                    >
+                      {syncStatusMsg.text}
+                    </div>
                   )}
                 </div>
 

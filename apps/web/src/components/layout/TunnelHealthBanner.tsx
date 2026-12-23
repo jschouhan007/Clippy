@@ -26,6 +26,7 @@ import {
   probeTunnelHealth,
   TunnelHealthResult,
 } from "@/lib/smartConnect";
+import { getSavedSyncSecret, pullTunnelFromCloud, pushTunnelToCloud } from "@/lib/cloudSync";
 import { useStudio } from "@/components/providers/StudioProvider";
 
 const MAX_FAILS_BEFORE_OFFLINE = 3;
@@ -46,11 +47,41 @@ export const TunnelHealthBanner: React.FC<{
 
   const failCountRef = useRef<number>(0);
   const wasOfflineRef = useRef<boolean>(false);
+  const lastCloudPullRef = useRef<number>(0);
+
+  const tryAutoPullFromCloud = useCallback(
+    async (reasonOffline: boolean) => {
+      if (!getSavedSyncSecret()) return false;
+      const now = Date.now();
+      if (now - lastCloudPullRef.current < 15000) return false;
+      lastCloudPullRef.current = now;
+      const res = await pullTunnelFromCloud({ currentOffline: reasonOffline });
+      if (res.ok && res.updatedTunnel) {
+        failCountRef.current = 0;
+        wasOfflineRef.current = false;
+        setShowOfflineToast(false);
+        toast.success("Auto-synced new GPU tunnel URL & token from Vercel!");
+        return true;
+      }
+      return false;
+    },
+    [toast]
+  );
 
   const checkNow = useCallback(
     async (opts?: { manual?: boolean; silent?: boolean }) => {
       const cfg = getRemoteBackendConfig();
       if (!cfg) {
+        // Even with no tunnel saved on this phone yet, auto-pull from Vercel cloud sync once!
+        if (getSavedSyncSecret()) {
+          const pulled = await tryAutoPullFromCloud(true);
+          if (!pulled) {
+            setHasRemote(false);
+            setHealth(null);
+            setShowOfflineToast(false);
+          }
+          return;
+        }
         setHasRemote(false);
         setHealth(null);
         setShowOfflineToast(false);
@@ -78,6 +109,11 @@ export const TunnelHealthBanner: React.FC<{
         return;
       }
 
+      // Check Vercel cloud sync in case PC (or Colab Cell 5) pushed a newer URL + token!
+      if (await tryAutoPullFromCloud(true)) {
+        return;
+      }
+
       // Token rejected fails immediately — transient timeouts require 3 consecutive misses
       const immediate = res.error === "Token rejected" || opts?.manual;
       failCountRef.current += 1;
@@ -89,7 +125,7 @@ export const TunnelHealthBanner: React.FC<{
         }
       }
     },
-    [dismissedAt, toast]
+    [dismissedAt, toast, tryAutoPullFromCloud]
   );
 
   // Detect PC -> Phone #clipcat-sync=... hash config transfer on load
@@ -112,8 +148,11 @@ export const TunnelHealthBanner: React.FC<{
     // Re-check immediately when returning from another tab/app or regaining internet
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        // Give mobile browser network stack 600ms to wake up cleanly before pinging
-        window.setTimeout(() => checkNow({ silent: true }), 600);
+        // Give mobile browser network stack 600ms to wake up cleanly, check cloud sync + tunnel
+        window.setTimeout(async () => {
+          await tryAutoPullFromCloud(wasOfflineRef.current);
+          await checkNow({ silent: true });
+        }, 600);
       }
     };
     const onOnline = () => {
@@ -165,6 +204,9 @@ export const TunnelHealthBanner: React.FC<{
     try {
       const info = await testRemoteBackend({ url, token });
       setRemoteBackendConfig({ url, token });
+      if (getSavedSyncSecret()) {
+        void pushTunnelToCloud({ url, token });
+      }
       failCountRef.current = 0;
       wasOfflineRef.current = false;
       setPasteInput("");
