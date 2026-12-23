@@ -189,6 +189,27 @@ export function PanelPickerWorkspace({
   const [undoHistory, setUndoHistory] = useState<PickerSelectionItem[][]>([]);
   const [autoRandomizeFx, setAutoRandomizeFx] = useState<boolean>(false);
 
+  // AI Auto-Pick Best Panels (Continuous Strip) state
+  const [showAutoPick, setShowAutoPick] = useState(false);
+  const [autoPickCount, setAutoPickCount] = useState(8);
+  const [autoPickFocus, setAutoPickFocus] = useState<"balanced" | "characters" | "action" | "artwork">("balanced");
+  const [autoPickReplace, setAutoPickReplace] = useState(true);
+  const [autoPickNoRepeat, setAutoPickNoRepeat] = useState(true);
+  const [autoPickVision, setAutoPickVision] = useState(false);
+  const [autoPickRandFx, setAutoPickRandFx] = useState(false);
+  const [autoPicking, setAutoPicking] = useState(false);
+  const [autoPickReasons, setAutoPickReasons] = useState<Record<string, { score: number; reason: string }>>({});
+
+  // Bulk Apply Filter / Effect / Transition / Duration to multiple selected panels
+  const [showBulkPanel, setShowBulkPanel] = useState(false);
+  const [bulkTargets, setBulkTargets] = useState<string[]>([]);
+  const [bulkFit, setBulkFit] = useState<"" | PickerFitMode>("");
+  const [bulkEffect, setBulkEffect] = useState<"" | PickerEffectMode>("");
+  const [bulkTransition, setBulkTransition] = useState<"" | Studio3TransitionEffect>("");
+  const [bulkDuration, setBulkDuration] = useState<string>("");
+  const [bulkEmotion, setBulkEmotion] = useState<string>("");
+  const [bulkApplying, setBulkApplying] = useState(false);
+
   const [narrating, setNarrating] = useState(false);
   const [regenPid, setRegenPid] = useState<string | null>(null);
   const [lineHints, setLineHints] = useState<Record<string, string>>({});
@@ -942,6 +963,90 @@ export function PanelPickerWorkspace({
     toast.success(`Randomized unique effects & transitions across ${randomized.length} selected panels!`);
   };
 
+  const handleRunAutoPick = async () => {
+    if (autoPicking) return;
+    setAutoPicking(true);
+    try {
+      const res = await api.autoPickStudio3StripPanels(job.job_id, {
+        target_count: autoPickCount,
+        replace_existing: autoPickReplace,
+        avoid_repeats: autoPickNoRepeat,
+        use_vision_rerank: autoPickVision,
+        auto_randomize_fx: autoPickRandFx,
+        focus: autoPickFocus,
+      });
+      setPanels((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const added = res.captured_panels.filter((p) => !seen.has(p.id));
+        return [...prev, ...added];
+      });
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+      const reasonMap: Record<string, { score: number; reason: string }> = {};
+      for (const pk of res.summary.picks || []) {
+        reasonMap[pk.panel_id] = { score: pk.score, reason: pk.reason };
+      }
+      setAutoPickReasons((prev) => (autoPickReplace ? reasonMap : { ...prev, ...reasonMap }));
+      if (res.selection.items.length > 0) {
+        setActiveItemPanelId(res.selection.items[0].panel_id);
+      }
+      setPickerViewMode("selected");
+      setShowAutoPick(false);
+      toast.success(
+        `AI picked ${res.summary.picked_count} unique best panels (scanned ${res.summary.scanned_windows} views${
+          res.summary.vision_rerank_used ? " · Vision AI boosted" : ""
+        })!`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "AI Auto-Pick failed");
+    } finally {
+      setAutoPicking(false);
+    }
+  };
+
+  const handleApplyBulkPatch = async (
+    targetIds: string[],
+    patch: {
+      fit_mode?: PickerFitMode;
+      effect?: PickerEffectMode;
+      transition_in?: Studio3TransitionEffect;
+      min_duration_s?: number;
+      emotion?: string;
+    }
+  ) => {
+    if (!selection || targetIds.length === 0) {
+      toast.error("Select at least one target panel first.");
+      return;
+    }
+    if (
+      patch.fit_mode === undefined &&
+      patch.effect === undefined &&
+      patch.transition_in === undefined &&
+      patch.min_duration_s === undefined &&
+      patch.emotion === undefined
+    ) {
+      toast.error("Choose at least one setting (Fit, Effect, Transition, Duration, or Emotion) to apply.");
+      return;
+    }
+    setBulkApplying(true);
+    try {
+      setUndoHistory((h) => [...h.slice(-14), selection.items]);
+      const res = await api.bulkPatchStudio3SelectionItems(job.job_id, {
+        panel_ids: targetIds,
+        ...patch,
+      });
+      setSelection(res.selection);
+      setSlots(res.slots || []);
+      setEstimatedDur(res.estimated_duration_s || 0);
+      toast.success(`Applied settings to ${res.updated_count} selected panel(s)!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Bulk update failed");
+    } finally {
+      setBulkApplying(false);
+    }
+  };
+
   const handlePatchItem = async (
     panelId: string,
     patch: Partial<{
@@ -1175,7 +1280,20 @@ export function PanelPickerWorkspace({
           </label>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            disabled={visiblePanels.length === 0 || autoPicking}
+            onClick={() => setShowAutoPick((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#c1fb79] to-[#72f5a8] text-[#08130c] font-bold text-xs shadow-[0_0_20px_-6px_rgba(193,251,121,0.75)] hover:brightness-105 disabled:opacity-45 cursor-pointer transition"
+          >
+            {autoPicking ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            {autoPicking ? "AI Scanning Strip..." : "AI Auto-Pick Best Panels"}
+          </button>
           <span
             className={`px-3 py-1 rounded-full border font-medium tabular-nums ${
               estimatedDur > 90
@@ -1195,6 +1313,121 @@ export function PanelPickerWorkspace({
           )}
         </div>
       </Card>
+
+      {/* AI Auto-Pick Best Panels Control Drawer (Continuous Strip Intelligence) */}
+      {showAutoPick && (
+        <Card className="p-4 border-cf-accent/55 bg-gradient-to-br from-cf-moss/25 via-cf-panel to-cf-deep space-y-3 text-xs cf-animate-enter">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-cf-text flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-cf-accent" />
+                AI Auto-Pick Best 9:16 Panels (From Continuous Strip)
+              </h3>
+              <p className="text-[11px] text-cf-muted mt-0.5">
+                Automatically scans the stitched chapter strip, snaps cleanly to gutters, picks the sharpest artwork, character portraits &amp; action spreads across the whole story with <strong>zero repeats</strong> (spatial + dHash deduplication). Then you customize voice, captions &amp; FX manually!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAutoPick(false)}
+              className="p-1 rounded-lg text-cf-muted hover:text-cf-text cursor-pointer"
+              aria-label="Close AI Auto-Pick"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-cf-text">
+                Panels to Pick: <strong className="text-cf-accent">{autoPickCount}</strong>
+              </span>
+              <input
+                type="range"
+                min={3}
+                max={20}
+                value={autoPickCount}
+                onChange={(e) => setAutoPickCount(Number(e.target.value))}
+                className="w-full accent-[#c1fb79]"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-cf-text">AI Focus Priority</span>
+              <select
+                value={autoPickFocus}
+                onChange={(e) =>
+                  setAutoPickFocus(e.target.value as "balanced" | "characters" | "action" | "artwork")
+                }
+                className="cf-input py-1.5 text-xs"
+              >
+                <option value="balanced">Balanced (Characters + Art + Action)</option>
+                <option value="characters">Characters &amp; Faces First</option>
+                <option value="artwork">Vibrant Artwork &amp; Scenery</option>
+                <option value="action">Action, VFX &amp; High Detail</option>
+              </select>
+            </label>
+
+            <div className="space-y-1.5 pt-0.5">
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-cf-text">
+                <input
+                  type="checkbox"
+                  checked={autoPickNoRepeat}
+                  onChange={(e) => setAutoPickNoRepeat(e.target.checked)}
+                  className="accent-[#c1fb79]"
+                />
+                <span>Strict No-Repeat Panels (dHash)</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-cf-text">
+                <input
+                  type="checkbox"
+                  checked={autoPickReplace}
+                  onChange={(e) => setAutoPickReplace(e.target.checked)}
+                  className="accent-[#c1fb79]"
+                />
+                <span>Replace Existing Selection</span>
+              </label>
+            </div>
+
+            <div className="space-y-1.5 pt-0.5">
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-cf-text">
+                <input
+                  type="checkbox"
+                  checked={autoPickVision}
+                  onChange={(e) => setAutoPickVision(e.target.checked)}
+                  className="accent-[#c1fb79]"
+                />
+                <span>Vision AI Re-Rank (Free OpenRouter VL)</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-cf-text">
+                <input
+                  type="checkbox"
+                  checked={autoPickRandFx}
+                  onChange={(e) => setAutoPickRandFx(e.target.checked)}
+                  className="accent-[#c1fb79]"
+                />
+                <span>Auto Random FX &amp; Transitions</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <Button size="sm" variant="secondary" onClick={() => setShowAutoPick(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" disabled={autoPicking} onClick={handleRunAutoPick}>
+              {autoPicking ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {autoPicking
+                ? "Scanning Strip & Picking Best Panels..."
+                : `Run AI Auto-Pick (${autoPickCount} Panels)`}
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {/* Main Picker Grid: Fixed 9:16 Picker Frame (Left/Center) + Narration/Inspector (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -1672,6 +1905,11 @@ export function PanelPickerWorkspace({
                             <span className="px-2 py-0.5 rounded-full bg-black/75 text-white text-[10px]">
                               {it.fit_mode}
                             </span>
+                            {autoPickReasons[it.panel_id] && (
+                              <span className="px-2 py-0.5 rounded-full bg-sky-500/85 text-white text-[10px] font-semibold">
+                                ✨ {autoPickReasons[it.panel_id].reason}
+                              </span>
+                            )}
                           </div>
                           <div className="absolute top-2 right-2 flex items-center gap-1">
                             <button
@@ -2491,22 +2729,246 @@ export function PanelPickerWorkspace({
                   />
                   <span>Randomize Effects &amp; Transitions (No Consecutive Repeats)</span>
                 </label>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={selItems.length === 0}
-                  onClick={handleRandomizeFx}
-                  title="Re-roll non-repeating effects and transitions for all selected panels"
-                  className="h-7 px-2.5 text-[11px]"
-                >
-                  <Shuffle className="w-3 h-3 text-cf-accent" />
-                  Shuffle All ({selItems.length})
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={selItems.length === 0}
+                    onClick={() => {
+                      setShowBulkPanel((v) => {
+                        const next = !v;
+                        if (next && bulkTargets.length === 0) {
+                          setBulkTargets(selItems.map((it) => it.panel_id));
+                        }
+                        return next;
+                      });
+                    }}
+                    title="Apply one filter, effect, transition, fit mode, or duration to multiple selected panels at once"
+                    className={`h-7 px-2.5 text-[11px] ${showBulkPanel ? "border-cf-accent text-cf-accent" : ""}`}
+                  >
+                    <Wand2 className="w-3 h-3 text-cf-accent" />
+                    Apply to Multiple
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={selItems.length === 0}
+                    onClick={handleRandomizeFx}
+                    title="Re-roll non-repeating effects and transitions for all selected panels"
+                    className="h-7 px-2.5 text-[11px]"
+                  >
+                    <Shuffle className="w-3 h-3 text-cf-accent" />
+                    Shuffle All ({selItems.length})
+                  </Button>
+                </div>
               </div>
+
+              {/* Bulk Apply Effects / Transitions / Fit / Duration to Multiple Selected Panels */}
+              {showBulkPanel && (
+                <div className="p-3 rounded-xl bg-cf-panel/90 border border-cf-accent/45 space-y-2.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-cf-text">
+                      Bulk Apply to Multiple Panels ({bulkTargets.filter((id) => selItems.some((s) => s.panel_id === id)).length}/{selItems.length} checked)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setBulkTargets(selItems.map((it) => it.panel_id))}
+                        className="px-2 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-text hover:border-cf-accent cursor-pointer"
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkTargets(selItems.filter((_, i) => i % 2 === 0).map((it) => it.panel_id))
+                        }
+                        className="px-2 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-text hover:border-cf-accent cursor-pointer"
+                      >
+                        Odd
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkTargets(selItems.filter((_, i) => i % 2 === 1).map((it) => it.panel_id))
+                        }
+                        className="px-2 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-text hover:border-cf-accent cursor-pointer"
+                      >
+                        Even
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkTargets(
+                            selItems.slice(0, Math.ceil(selItems.length / 2)).map((it) => it.panel_id)
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-text hover:border-cf-accent cursor-pointer"
+                      >
+                        1st Half
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBulkTargets(
+                            selItems.slice(Math.ceil(selItems.length / 2)).map((it) => it.panel_id)
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-text hover:border-cf-accent cursor-pointer"
+                      >
+                        2nd Half
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkTargets([])}
+                        className="px-2 py-0.5 rounded bg-cf-deep border border-cf-border text-cf-muted hover:text-cf-error cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Clickable panel selector chips */}
+                  <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                    {selItems.map((it, i) => {
+                      const checked = bulkTargets.includes(it.panel_id);
+                      return (
+                        <button
+                          key={`bulk_chk_${it.panel_id}`}
+                          type="button"
+                          onClick={() =>
+                            setBulkTargets((prev) =>
+                              prev.includes(it.panel_id)
+                                ? prev.filter((id) => id !== it.panel_id)
+                                : [...prev, it.panel_id]
+                            )
+                          }
+                          className={`px-2 py-0.5 rounded-md border font-mono text-[10px] cursor-pointer transition ${
+                            checked
+                              ? "bg-cf-moss border-cf-accent text-cf-accent font-bold"
+                              : "bg-cf-deep border-cf-border text-cf-muted hover:border-cf-accent/50"
+                          }`}
+                        >
+                          {checked ? "✓ " : ""}#{i + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <select
+                      value={bulkFit}
+                      onChange={(e) => setBulkFit(e.target.value as "" | PickerFitMode)}
+                      className="cf-input py-1 text-[11px]"
+                    >
+                      <option value="">Fit: Keep</option>
+                      {FIT_MODES.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={bulkEffect}
+                      onChange={(e) => setBulkEffect(e.target.value as "" | PickerEffectMode)}
+                      className="cf-input py-1 text-[11px]"
+                    >
+                      <option value="">Effect: Keep</option>
+                      {PICKER_EFFECTS.map((ef) => (
+                        <option key={ef.id} value={ef.id}>
+                          {ef.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={bulkTransition}
+                      onChange={(e) => setBulkTransition(e.target.value as "" | Studio3TransitionEffect)}
+                      className="cf-input py-1 text-[11px]"
+                    >
+                      <option value="">Transition: Keep</option>
+                      {PICKER_TRANSITIONS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={15}
+                      step={0.1}
+                      value={bulkDuration}
+                      onChange={(e) => setBulkDuration(e.target.value)}
+                      placeholder="Dur (s)"
+                      className="cf-input py-1 text-[11px]"
+                    />
+                    <select
+                      value={bulkEmotion}
+                      onChange={(e) => setBulkEmotion(e.target.value)}
+                      className="cf-input py-1 text-[11px]"
+                    >
+                      <option value="">Tone: Keep</option>
+                      <option value="neutral">Neutral</option>
+                      <option value="hype">Hype</option>
+                      <option value="dramatic">Dramatic</option>
+                      <option value="whisper">Whisper</option>
+                      <option value="sad">Sad</option>
+                      <option value="angry">Angry</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2">
+                    <Button
+                      size="sm"
+                      disabled={
+                        bulkApplying ||
+                        bulkTargets.filter((id) => selItems.some((s) => s.panel_id === id)).length === 0
+                      }
+                      onClick={() => {
+                        const validIds = bulkTargets.filter((id) =>
+                          selItems.some((s) => s.panel_id === id)
+                        );
+                        handleApplyBulkPatch(validIds, {
+                          ...(bulkFit ? { fit_mode: bulkFit } : {}),
+                          ...(bulkEffect ? { effect: bulkEffect } : {}),
+                          ...(bulkTransition ? { transition_in: bulkTransition } : {}),
+                          ...(bulkDuration.trim() && Number(bulkDuration) >= 0.5
+                            ? { min_duration_s: Number(bulkDuration) }
+                            : {}),
+                          ...(bulkEmotion ? { emotion: bulkEmotion } : {}),
+                        });
+                      }}
+                    >
+                      {bulkApplying ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Check className="w-3 h-3" />
+                      )}
+                      Apply to {bulkTargets.filter((id) => selItems.some((s) => s.panel_id === id)).length} Panel(s)
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div>
-                  <label className="text-[11px] text-cf-dim">Fit Mode</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] text-cf-dim">Fit Mode</label>
+                    <button
+                      type="button"
+                      disabled={bulkApplying || selItems.length < 2}
+                      onClick={() =>
+                        handleApplyBulkPatch(
+                          selItems.map((it) => it.panel_id),
+                          { fit_mode: activeItem.fit_mode }
+                        )
+                      }
+                      title="Apply this Fit Mode to ALL selected panels"
+                      className="text-[10px] text-cf-accent hover:underline cursor-pointer disabled:opacity-35"
+                    >
+                      All
+                    </button>
+                  </div>
                   <select
                     value={activeItem.fit_mode}
                     onChange={(e) =>
@@ -2522,7 +2984,23 @@ export function PanelPickerWorkspace({
                   </select>
                 </div>
                 <div>
-                  <label className="text-[11px] text-cf-dim">Effect</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] text-cf-dim">Effect</label>
+                    <button
+                      type="button"
+                      disabled={bulkApplying || selItems.length < 2}
+                      onClick={() =>
+                        handleApplyBulkPatch(
+                          selItems.map((it) => it.panel_id),
+                          { effect: activeItem.effect }
+                        )
+                      }
+                      title="Apply this Effect to ALL selected panels"
+                      className="text-[10px] text-cf-accent hover:underline cursor-pointer disabled:opacity-35"
+                    >
+                      All
+                    </button>
+                  </div>
                   <select
                     value={activeItem.effect}
                     onChange={(e) =>
@@ -2538,7 +3016,23 @@ export function PanelPickerWorkspace({
                   </select>
                 </div>
                 <div>
-                  <label className="text-[11px] text-cf-dim">Transition In</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] text-cf-dim">Transition In</label>
+                    <button
+                      type="button"
+                      disabled={bulkApplying || selItems.length < 2}
+                      onClick={() =>
+                        handleApplyBulkPatch(
+                          selItems.map((it) => it.panel_id),
+                          { transition_in: activeItem.transition_in }
+                        )
+                      }
+                      title="Apply this Transition to ALL selected panels"
+                      className="text-[10px] text-cf-accent hover:underline cursor-pointer disabled:opacity-35"
+                    >
+                      All
+                    </button>
+                  </div>
                   <select
                     value={activeItem.transition_in}
                     onChange={(e) =>

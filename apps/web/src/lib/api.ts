@@ -1603,6 +1603,61 @@ export const api = {
       }),
     }),
 
+  autoPickStudio3StripPanels: (
+    jobId: string,
+    payload: {
+      target_count: number;
+      replace_existing: boolean;
+      avoid_repeats: boolean;
+      use_vision_rerank: boolean;
+      auto_randomize_fx: boolean;
+      focus: "balanced" | "characters" | "action" | "artwork";
+    }
+  ) =>
+    request<{
+      captured_panels: import("@/types").Studio3PanelRecord[];
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+      summary: {
+        picked_count: number;
+        scanned_windows: number;
+        qualified_windows: number;
+        vision_rerank_used: boolean;
+        focus: string;
+        avoid_repeats: boolean;
+        picks: { panel_id: string; y_start: number; y_end: number; score: number; reason: string }[];
+      };
+    }>(`/studio3/jobs/${jobId}/strip/auto-pick`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  bulkPatchStudio3SelectionItems: (
+    jobId: string,
+    payload: {
+      panel_ids: string[];
+      fit_mode?: import("@/types").PickerFitMode;
+      effect?: import("@/types").PickerEffectMode;
+      transition_in?: import("@/types").Studio3TransitionEffect;
+      min_duration_s?: number;
+      is_silent?: boolean;
+      voice_override?: string;
+      emotion?: string;
+    }
+  ) =>
+    request<{
+      updated_count: number;
+      selection: import("@/types").PickerSelectionDocument;
+      estimated_duration_s: number;
+      slots: { start_s: number; duration_s: number }[];
+    }>(`/studio3/jobs/${jobId}/selection/bulk-patch`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   getSystemCacheStats: () =>
     request<{
       temp_bytes: number;

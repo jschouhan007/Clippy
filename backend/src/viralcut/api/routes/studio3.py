@@ -55,6 +55,7 @@ from viralcut.studio3.panels import (
 from viralcut.studio3.picker import (
     PickerCancelledError,
     PickerError,
+    auto_pick_best_strip_panels,
     build_continuous_strip,
     capture_free_slices,
     capture_strip_viewport,
@@ -80,11 +81,13 @@ from viralcut.studio3.schemas import (
     PickerNarrationRequest,
     PickerPanelPatchRequest,
     PickerRenderRequest,
+    PickerBulkPatchRequest,
     PickerSelectionItemPatchRequest,
     PickerSelectionUpdateRequest,
     PickerTtsRequest,
     SourceAttribution,
     FreeSliceCaptureRequest,
+    StripAutoPickRequest,
     StripCaptureRequest,
     StripSnapRequest,
     Studio3AutoFrameRequest,
@@ -1596,6 +1599,67 @@ def put_selection_route(
     }
 
 
+@router.patch("/jobs/{job_id}/selection/bulk-patch")
+def bulk_patch_selection_items_route(
+    job_id: str,
+    body: PickerBulkPatchRequest,
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """Apply fit mode, motion effect, transition, duration, voice, or emotion to multiple selected panels at once."""
+    try:
+        sel = get_or_init_selection(job_id, settings)
+    except PickerError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    target_set = set(body.panel_ids)
+    updated_count = 0
+    for item in sel.items:
+        if item.panel_id not in target_set:
+            continue
+        updated_count += 1
+        if body.fit_mode is not None:
+            item.fit_mode = body.fit_mode
+        if body.effect is not None:
+            item.effect = body.effect
+        if body.transition_in is not None:
+            item.transition_in = body.transition_in
+        if body.min_duration_s is not None:
+            item.min_duration_s = float(body.min_duration_s)
+        if body.is_silent is not None:
+            item.is_silent = bool(body.is_silent)
+            if item.is_silent:
+                item.narration_text = ""
+                item.audio_path = None
+                item.audio_duration_s = 0.0
+                item.word_timings = []
+        if body.voice_override is not None:
+            clean_vo = body.voice_override.strip() or None
+            if clean_vo != item.voice_override:
+                item.audio_path = None
+                item.audio_duration_s = 0.0
+                item.word_timings = []
+            item.voice_override = clean_vo
+        if body.emotion is not None:
+            clean_em = body.emotion.strip() or "neutral"
+            if clean_em != item.emotion:
+                item.audio_path = None
+                item.audio_duration_s = 0.0
+                item.word_timings = []
+            item.emotion = clean_em
+
+    if updated_count == 0:
+        raise HTTPException(status_code=404, detail="None of the requested panel_ids are in the selection.")
+
+    saved = save_selection(job_id, sel, settings)
+    slots, total_s = compute_selection_timeline_math(saved.items)
+    return {
+        "updated_count": updated_count,
+        "selection": saved.model_dump(mode="json"),
+        "estimated_duration_s": total_s,
+        "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
+    }
+
+
 @router.patch("/jobs/{job_id}/selection/{panel_id}")
 def patch_selection_item_route(
     job_id: str,
@@ -1922,6 +1986,35 @@ def capture_strip_viewport_route(
         "selection": sel.model_dump(mode="json"),
         "estimated_duration_s": total_s,
         "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
+    }
+
+
+@router.post("/jobs/{job_id}/strip/auto-pick")
+def auto_pick_strip_panels_route(
+    job_id: str,
+    body: StripAutoPickRequest,
+    settings: Settings = Depends(get_current_settings),
+) -> dict[str, Any]:
+    """AI Auto-Pick best non-repeating 9:16 artwork/character panels from the stitched continuous strip."""
+    try:
+        recs, sel, slots, total_s, summary = auto_pick_best_strip_panels(
+            job_id,
+            target_count=body.target_count,
+            replace_existing=body.replace_existing,
+            avoid_repeats=body.avoid_repeats,
+            use_vision_rerank=body.use_vision_rerank,
+            auto_randomize_fx=body.auto_randomize_fx,
+            focus=body.focus,
+            settings=settings,
+        )
+    except PickerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "captured_panels": [r.model_dump(mode="json") for r in recs],
+        "selection": sel.model_dump(mode="json"),
+        "estimated_duration_s": total_s,
+        "slots": [{"start_s": s, "duration_s": d} for s, d in slots],
+        "summary": summary,
     }
 
 

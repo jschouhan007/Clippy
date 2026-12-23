@@ -853,6 +853,30 @@ class PickerSelectionItemPatchRequest(BaseModel):
     emotion: str | None = None
 
 
+class PickerBulkPatchRequest(BaseModel):
+    """Apply fit mode, motion effect, transition, duration, voice, or emotion to multiple selected panels."""
+
+    panel_ids: list[str] = Field(min_length=1)
+    fit_mode: PickerFitMode | None = None
+    effect: PickerEffectMode | None = None
+    transition_in: TransitionEffect | None = None
+    min_duration_s: float | None = Field(default=None, ge=0.5, le=20.0)
+    is_silent: bool | None = None
+    voice_override: str | None = None
+    emotion: str | None = None
+
+
+class StripAutoPickRequest(BaseModel):
+    """Intelligent AI auto-picker over the stitched continuous chapter strip."""
+
+    target_count: int = Field(default=8, ge=1, le=24)
+    replace_existing: bool = True
+    avoid_repeats: bool = True
+    use_vision_rerank: bool = False
+    auto_randomize_fx: bool = False
+    focus: Literal["balanced", "characters", "action", "artwork"] = "balanced"
+
+
 class PickerNarrationRequest(BaseModel):
     tone: Studio3PresetId | None = None
     language: Studio3Language | None = None

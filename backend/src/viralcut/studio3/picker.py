@@ -57,7 +57,6 @@ from viralcut.studio3.renderer import (
     _ensure_speedlines_overlay_png,
 )
 from viralcut.studio3.schemas import (
-    CaptionRenderConfig,
     NarrationScript,
     FreeSliceSpec,
     OcrBlockRecord,
@@ -94,6 +93,7 @@ from viralcut.studio3.voice import synthesize
 __all__ = [
     "PickerCancelledError",
     "PickerError",
+    "auto_pick_best_strip_panels",
     "build_continuous_strip",
     "capture_free_slices",
     "capture_strip_viewport",
@@ -1955,3 +1955,612 @@ def snap_strip_window(
         "snapped_top": new_y0 is not None,
         "snapped_bottom": new_y1 is not None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Intelligent AI Auto-Pick Best 9:16 Views from Continuous Strip (Zero-Repeat)
+# ---------------------------------------------------------------------------
+
+_AUTO_FX_POOL: list[PickerEffectMode] = ["zoom_in", "zoom_out", "pop", "fade", "shake"]
+_AUTO_TX_POOL: list[str] = [
+    "fade",
+    "flash",
+    "whip_pan",
+    "zoom_through",
+    "slideleft",
+    "slideright",
+    "wipeleft",
+    "dissolve",
+    "circleopen",
+    "rgb_split",
+    "ink_wipe",
+]
+
+
+def _compute_dhash64(bgr: np.ndarray) -> int:
+    """64-bit perceptual difference hash for strict zero-repeat panel deduplication."""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    small = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA)
+    diff = small[:, 1:] > small[:, :-1]
+    bits = 0
+    for val in diff.flatten():
+        bits = (bits << 1) | int(bool(val))
+    return bits
+
+
+def _hamming_distance(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+def _read_strip_band_bgr(
+    manifest: StripManifest,
+    tiles_dir: Path,
+    y0: int,
+    y1: int,
+) -> np.ndarray | None:
+    """Read vertical span [y0, y1) quickly from cached JPEG strip tiles."""
+    chunks: list[np.ndarray] = []
+    for t in manifest.tiles:
+        if t.y_end <= y0 or t.y_start >= y1:
+            continue
+        tp = tiles_dir / t.filename
+        if not tp.is_file():
+            continue
+        tile_im = cv2.imread(str(tp), cv2.IMREAD_COLOR)
+        if tile_im is None or tile_im.size == 0:
+            continue
+        l0 = max(0, y0 - t.y_start)
+        l1 = min(tile_im.shape[0], y1 - t.y_start)
+        if l1 > l0:
+            chunks.append(tile_im[l0:l1, :])
+    if not chunks:
+        return None
+    return np.vstack(chunks) if len(chunks) > 1 else chunks[0]
+
+
+def _score_strip_window_art_and_faces(
+    bgr: np.ndarray,
+    *,
+    focus: str = "balanced",
+) -> tuple[float, str, dict[str, Any]]:
+    """Score a candidate 9:16 strip crop for faces, artwork detail, color & anti-text-wall."""
+    h, w = bgr.shape[:2]
+    if h < 80 or w < 80:
+        return -10.0, "Too Small", {"has_faces": False}
+
+    # Analyze a crisp downscaled copy for fast scoring on CPU/T4
+    aw = 320
+    ah = max(80, round(h * (aw / float(w))))
+    sample = cv2.resize(bgr, (aw, ah), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(sample, cv2.COLOR_BGR2HSV)
+
+    # Reject mostly blank white/black gutters or pure empty space
+    white_frac = float(np.mean(gray >= 240))
+    black_frac = float(np.mean(gray <= 18))
+    empty_frac = max(white_frac, black_frac)
+    luma_std = float(np.std(gray))
+    if empty_frac > 0.88 or luma_std < 14.0:
+        return -5.0, "Blank/Gutter", {"has_faces": False, "empty_frac": empty_frac}
+
+    # Detail, edge energy & visual artwork richness
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    edges = cv2.Canny(gray, 70, 165)
+    edge_density = float(np.mean(edges > 0))
+    sat_mean = float(np.mean(hsv[:, :, 1])) / 255.0
+    sat_high = float(np.mean(hsv[:, :, 1] >= 110))
+    val_std = float(np.std(hsv[:, :, 2])) / 128.0
+
+    # Pure speech-bubble / white text-wall penalty (lots of white + low saturation + tiny edges)
+    text_wall_penalty = 0.0
+    if white_frac > 0.58 and sat_mean < 0.14:
+        text_wall_penalty = 2.6 + (white_frac - 0.58) * 5.0
+
+    # Face / Character presence & composition bonus
+    metrics = _compute_panel_metrics(sample)
+    face_boxes = list(metrics.get("face_boxes") or [])
+    face_count = len(face_boxes)
+    face_area_frac = 0.0
+    portrait_bonus = 0.0
+    for box in face_boxes:
+        if len(box) >= 4:
+            _fx, fy, fw, fh = box[0], box[1], box[2], box[3]
+            face_area_frac += (fw * fh) / float(max(1, aw * ah))
+            center_y = (fy + fh * 0.5) / float(max(1, ah))
+            if 0.14 <= center_y <= 0.62:
+                portrait_bonus += 1.0
+    face_area_frac = min(0.45, face_area_frac)
+
+    art_detail = min(3.8, (lap_var / 480.0)) + min(2.4, edge_density * 14.5)
+    color_rich = min(2.8, sat_mean * 5.2 + sat_high * 2.4) + min(1.5, val_std * 1.4)
+    face_score = min(4.2, face_count * 1.35 + face_area_frac * 9.0 + min(1.4, portrait_bonus * 0.8))
+    content_fill_bonus = max(0.0, (1.0 - empty_frac) * 1.4)
+
+    # Weight by user-selected creative priority
+    if focus == "characters":
+        total = face_score * 2.2 + art_detail * 0.85 + color_rich * 0.8 + content_fill_bonus - text_wall_penalty
+    elif focus == "action":
+        total = art_detail * 1.7 + color_rich * 1.25 + face_score * 0.85 + content_fill_bonus - text_wall_penalty
+    elif focus == "artwork":
+        total = color_rich * 1.85 + art_detail * 1.45 + face_score * 0.9 + content_fill_bonus - text_wall_penalty
+    else:  # balanced
+        total = face_score * 1.35 + art_detail * 1.2 + color_rich * 1.15 + content_fill_bonus - text_wall_penalty
+
+    # Readable reason badge for user review
+    if face_count >= 1 and color_rich >= 2.0 and art_detail >= 2.2:
+        reason = "Character + High Art"
+    elif face_count >= 2:
+        reason = "Multi-Character Frame"
+    elif face_count >= 1:
+        reason = "Character Portrait"
+    elif art_detail >= 3.2 and sat_high >= 0.22:
+        reason = "Action / VFX Spread"
+    elif color_rich >= 2.3:
+        reason = "Vibrant Artwork"
+    elif art_detail >= 2.5:
+        reason = "Detailed Art"
+    else:
+        reason = "Story Beat"
+
+    return round(float(total), 3), reason, {
+        "has_faces": face_count > 0,
+        "face_count": face_count,
+        "edge_density": round(edge_density, 3),
+        "sat_mean": round(sat_mean, 3),
+        "empty_frac": round(empty_frac, 3),
+    }
+
+
+def _vision_rerank_strip_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    target_count: int,
+    focus: str,
+    settings: Settings,
+) -> list[int] | None:
+    """Optional free OpenRouter Vision AI re-rank of top CV candidates (safe fallback to None)."""
+    import base64
+    import urllib.request
+
+    api_key = (
+        os.environ.get("OPENROUTER_API_KEY", "").strip()
+        or (getattr(settings, "openrouter_api_key", "") or "").strip()
+    )
+    if not api_key or len(candidates) < 2:
+        return None
+
+    shortlist = candidates[: min(12, len(candidates))]
+    content: list[dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": (
+                f"You are a viral Manhwa Shorts editor. Pick the {min(target_count, len(shortlist))} "
+                f"BEST, most visually striking, NON-REPEATING 9:16 panels for focus='{focus}' "
+                "(prioritize gorgeous character art, dramatic faces, action VFX, and artwork; "
+                "avoid blank space, credits, or duplicate scenes). "
+                "Return ONLY a JSON object like {\"picked_indices\": [0, 2, 4]}."
+            ),
+        }
+    ]
+    for idx, cand in enumerate(shortlist):
+        thumb = cand.get("thumb_bgr")
+        if thumb is None:
+            continue
+        ok, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+        if not ok:
+            continue
+        b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+        content.append({"type": "text", "text": f"Candidate index {idx}:"})
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+
+    vl_models = [
+        os.environ.get("OPENROUTER_VISION_MODEL", "").strip() or "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-nano-12b-v2-vl:free",
+    ]
+    for model_name in vl_models:
+        try:
+            body = json.dumps(
+                {
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": content}],
+                    "temperature": 0.1,
+                    "max_tokens": 200,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions",
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=28) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            text = (
+                data.get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+            )
+            match = re.search(r"\{[\s\S]*\}", text)
+            if not match:
+                continue
+            parsed = json.loads(match.group(0))
+            picked = parsed.get("picked_indices")
+            if isinstance(picked, list):
+                valid = [
+                    int(i)
+                    for i in picked
+                    if isinstance(i, (int, float)) and 0 <= int(i) < len(shortlist)
+                ]
+                if valid:
+                    return list(dict.fromkeys(valid))
+        except Exception as exc:
+            _logger.debug("Vision AI rerank skipped (%s): %s", model_name, exc)
+            continue
+    return None
+
+
+def auto_pick_best_strip_panels(
+    job_id: str,
+    *,
+    target_count: int = 8,
+    replace_existing: bool = True,
+    avoid_repeats: bool = True,
+    use_vision_rerank: bool = False,
+    auto_randomize_fx: bool = False,
+    focus: str = "balanced",
+    settings: Settings | None = None,
+) -> tuple[list[PanelRecord], PanelSelectionDocument, list[tuple[float, float]], float, dict[str, Any]]:
+    """Scan the stitched continuous strip, score art/faces/detail, enforce zero-repeat & pick best 9:16 views."""
+    cfg = settings or get_settings()
+    dirs = get_studio3_job_dirs(job_id, cfg).ensure()
+    job = load_studio3_job(job_id, cfg)
+    if job is None:
+        raise PickerError(f"Job {job_id!r} not found.")
+
+    manifest = load_or_build_continuous_strip(job_id, settings=cfg)
+    if manifest.total_height <= 120 or not manifest.raw_slices:
+        raise PickerError("Continuous strip is empty — fetch or upload chapter panels first.")
+
+    tiles_dir = dirs.panels_dir / ".strip_tiles"
+    by_pid = {p.id: p for p in job.panels}
+
+    # Exact 9:16 window height on the continuous strip
+    win_h = max(180, min(manifest.total_height, round(manifest.canonical_width * (16.0 / 9.0))))
+    # Build evenly spaced sliding windows across entire strip (capped cleanly for fast latency)
+    base_stride = max(140, round(win_h * 0.45))
+    max_windows = 84
+    if manifest.total_height > win_h:
+        needed_stride = round((manifest.total_height - win_h) / float(max(1, max_windows - 1)))
+        stride = max(base_stride, needed_stride)
+        starts = list(range(0, manifest.total_height - win_h + 1, stride))
+        if starts[-1] < manifest.total_height - win_h - 40:
+            starts.append(manifest.total_height - win_h)
+    else:
+        starts = [0]
+
+    # Identify skipped vertical bands (ignored, promo/credit, blank, duplicate)
+    excluded_spans: list[tuple[int, int]] = []
+    for sl in manifest.raw_slices:
+        pan = by_pid.get(sl.panel_id)
+        if pan is None:
+            continue
+        if pan.ignored or pan.is_blank_or_cut or pan.is_promo_or_credit or pan.is_duplicate:
+            excluded_spans.append((sl.y_start, sl.y_end))
+
+    def _overlaps_excluded_heavily(y0: int, y1: int) -> bool:
+        win_len = max(1, y1 - y0)
+        bad = 0
+        for e0, e1 in excluded_spans:
+            ov = min(y1, e1) - max(y0, e0)
+            if ov > 0:
+                bad += ov
+        return (bad / float(win_len)) >= 0.45
+
+    candidates: list[dict[str, Any]] = []
+    with low_priority_worker_context(low_priority=True):
+        for y0_raw in starts:
+            y0 = int(y0_raw)
+            y1 = min(manifest.total_height, y0 + win_h)
+            if y1 - y0 < max(120, round(win_h * 0.55)):
+                continue
+            if _overlaps_excluded_heavily(y0, y1):
+                continue
+
+            # Gentle gutter snap on top edge so crops sit cleanly between scenes
+            try:
+                snapped = snap_strip_window(
+                    job_id,
+                    y_start=y0,
+                    y_end=y1,
+                    search_radius=110,
+                    settings=cfg,
+                )
+                if snapped.get("snapped_top"):
+                    cand_y0 = max(0, min(manifest.total_height - win_h, int(snapped["y_start"])))
+                    y0 = cand_y0
+                    y1 = min(manifest.total_height, y0 + win_h)
+            except Exception:
+                pass
+
+            band = _read_strip_band_bgr(manifest, tiles_dir, y0, y1)
+            if band is None or band.size == 0:
+                continue
+
+            score, reason, meta = _score_strip_window_art_and_faces(band, focus=focus)
+            if score <= 0.0:
+                continue
+
+            dhash = _compute_dhash64(band)
+            thumb = (
+                cv2.resize(band, (240, max(120, round(band.shape[0] * (240.0 / band.shape[1])))), interpolation=cv2.INTER_AREA)
+                if use_vision_rerank
+                else None
+            )
+            candidates.append(
+                {
+                    "y_start": y0,
+                    "y_end": y1,
+                    "score": score,
+                    "reason": reason,
+                    "meta": meta,
+                    "dhash": dhash,
+                    "thumb_bgr": thumb,
+                }
+            )
+
+    if not candidates:
+        raise PickerError("No suitable artwork or character panels found on the continuous strip.")
+
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+
+    # Optional free OpenRouter Vision AI boost over top candidates
+    vision_used = False
+    if use_vision_rerank:
+        picked_rel = _vision_rerank_strip_candidates(
+            candidates,
+            target_count=target_count,
+            focus=focus,
+            settings=cfg,
+        )
+        if picked_rel:
+            vision_used = True
+            boost_set = set(picked_rel)
+            for idx, c in enumerate(candidates[:12]):
+                if idx in boost_set:
+                    c["score"] = round(float(c["score"]) + 5.0, 3)
+                    c["reason"] = f"AI VL Pick · {c['reason']}"
+            candidates.sort(key=lambda c: c["score"], reverse=True)
+
+    # Seed deduplication from already-selected items when appending
+    sel = get_or_init_selection(job_id, cfg)
+    used_spans: list[tuple[int, int]] = []
+    used_hashes: list[int] = []
+    if not replace_existing and avoid_repeats:
+        for it in sel.items:
+            existing_pan = by_pid.get(it.panel_id)
+            if existing_pan is None:
+                continue
+            if existing_pan.strip_y_start is not None and existing_pan.strip_y_end is not None:
+                used_spans.append((existing_pan.strip_y_start, existing_pan.strip_y_end))
+            im_ex = _read_raw_panel_bgr(existing_pan)
+            if im_ex is not None and im_ex.size > 0:
+                used_hashes.append(_compute_dhash64(im_ex))
+
+    def _is_unique(cand: dict[str, Any]) -> bool:
+        y0, y1 = int(cand["y_start"]), int(cand["y_end"])
+        span_len = max(1, y1 - y0)
+        for u0, u1 in used_spans:
+            ov = min(y1, u1) - max(y0, u0)
+            if ov > 0 and (ov / float(span_len)) > 0.12:
+                return False
+        if avoid_repeats:
+            h_val = int(cand["dhash"])
+            for uh in used_hashes:
+                if _hamming_distance(h_val, uh) < 12:
+                    return False
+        return True
+
+    # Act-balanced selection: divide chapter into evenly spaced acts so the reel spans the whole story
+    winners: list[dict[str, Any]] = []
+    want = max(1, min(target_count, len(candidates)))
+    num_acts = min(want, max(1, manifest.total_height // max(1, win_h)))
+    act_h = manifest.total_height / float(max(1, num_acts))
+    for act_i in range(num_acts):
+        if len(winners) >= want:
+            break
+        a0 = act_i * act_h
+        a1 = (act_i + 1) * act_h
+        act_cands = [
+            c
+            for c in candidates
+            if a0 <= ((c["y_start"] + c["y_end"]) * 0.5) < a1 and _is_unique(c)
+        ]
+        if act_cands:
+            best = act_cands[0]
+            winners.append(best)
+            used_spans.append((int(best["y_start"]), int(best["y_end"])))
+            used_hashes.append(int(best["dhash"]))
+
+    # Fill any remaining slots with globally highest-scoring unique candidates
+    for c in candidates:
+        if len(winners) >= want:
+            break
+        if _is_unique(c):
+            winners.append(c)
+            used_spans.append((int(c["y_start"]), int(c["y_end"])))
+            used_hashes.append(int(c["dhash"]))
+
+    if not winners:
+        raise PickerError("Could not find unique non-repeating panels matching your criteria.")
+
+    # Chronological story flow (top -> bottom of chapter)
+    winners.sort(key=lambda c: int(c["y_start"]))
+
+    # Losslessly crop each winning window directly from original raw panels + map exact OCR text
+    captured_records: list[PanelRecord] = []
+    new_items: list[PanelSelectionItem] = []
+    import random as _rnd
+
+    prev_fx: str | None = None
+    prev_tx: str | None = None
+    reasons_summary: list[dict[str, Any]] = []
+
+    for idx, win in enumerate(winners):
+        y0 = int(win["y_start"])
+        y1 = int(win["y_end"])
+        chunks: list[np.ndarray] = []
+        source_ids: list[str] = []
+        ocr_parts: list[str] = []
+        used_subregion_bbox = False
+
+        for sl in manifest.raw_slices:
+            if sl.y_end <= y0 or sl.y_start >= y1:
+                continue
+            pan = by_pid.get(sl.panel_id)
+            if pan is None:
+                continue
+            im = _read_raw_panel_bgr(pan)
+            if im is None or im.size == 0:
+                continue
+            ih, iw = im.shape[:2]
+            scale_y = 1.0
+            if iw != manifest.canonical_width:
+                scale_y = manifest.canonical_width / float(max(1, iw))
+                new_h = max(1, round(ih * scale_y))
+                interp = cv2.INTER_LANCZOS4 if manifest.canonical_width > iw else cv2.INTER_AREA
+                im = cv2.resize(im, (manifest.canonical_width, new_h), interpolation=interp)
+            loc0 = max(0, y0 - sl.y_start)
+            loc1 = min(im.shape[0], y1 - sl.y_start)
+            if loc1 > loc0:
+                chunks.append(im[loc0:loc1, :])
+                source_ids.append(pan.id)
+                blocks_with_box = [b for b in pan.ocr_blocks if len(b.bbox) >= 4 and b.bbox[3] > 0]
+                if blocks_with_box:
+                    used_subregion_bbox = True
+                    for blk in blocks_with_box:
+                        by0 = blk.bbox[1] * scale_y
+                        by1 = (blk.bbox[1] + blk.bbox[3]) * scale_y
+                        if by1 > loc0 + 6 and by0 < loc1 - 6:
+                            txt_clean, _ = clean_ocr_text_lines([blk.text], keep_sfx=False)
+                            if txt_clean:
+                                ocr_parts.append(txt_clean)
+                elif (pan.ocr_text or "").strip():
+                    ocr_parts.append(pan.ocr_text.strip())
+
+        if not chunks:
+            continue
+
+        cropped = np.vstack(chunks) if len(chunks) > 1 else chunks[0]
+        cap_id = f"auto_{uuid.uuid4().hex[:6]}"
+        cap_fname = f"{cap_id}.png"
+        cap_path = dirs.panels_dir / cap_fname
+        cv2.imwrite(str(cap_path), cropped)
+
+        metrics = _compute_panel_metrics(cropped)
+        merged_ocr = " ".join(dict.fromkeys(ocr_parts)).strip()
+        if not used_subregion_bbox and not merged_ocr:
+            try:
+                raw_ocr, _, _ = run_rapidocr_on_image(cropped, slot=0)
+                lines = [ln.strip() for ln in (raw_ocr or "").split("|") if ln.strip()]
+                merged_ocr, _ = clean_ocr_text_lines(lines, keep_sfx=False)
+            except Exception:
+                pass
+        ch, cw = cropped.shape[:2]
+
+        rec = PanelRecord(
+            id=cap_id,
+            order=len(job.panels),
+            filename=cap_fname,
+            raw_path=str(cap_path),
+            panel_path=str(cap_path),
+            width=int(cw),
+            height=int(ch),
+            file_size_bytes=cap_path.stat().st_size if cap_path.is_file() else 0,
+            sha256=hash_bytes(cap_path.read_bytes()),
+            kept=True,
+            is_hero=bool(metrics.get("has_faces")),
+            is_tall=(ch > cw * 1.95),
+            focal_x=float(metrics["focal_x"]),
+            focal_y=float(metrics["focal_y"]),
+            face_boxes=list(metrics["face_boxes"]),
+            ocr_text=merged_ocr,
+            ocr_status="done",
+            visual_score=float(win["score"]),
+            panel_category=(
+                "face_closeup"
+                if metrics.get("has_faces")
+                else ("high_graphic" if float(metrics.get("visual_score", 0.0)) >= 6.8 else "dialogue")
+            ),
+            has_clear_faces=bool(metrics.get("has_faces")),
+            is_blank_or_cut=False,
+            is_strip_capture=True,
+            strip_y_start=y0,
+            strip_y_end=y1,
+            source_panel_ids=source_ids,
+        )
+        job.panels.append(rec)
+        captured_records.append(rec)
+
+        crop_ratio = float(ch) / float(max(1, cw))
+        fit_mode: PickerFitMode = "pan_down" if rec.is_tall else ("fit_width" if crop_ratio < 1.45 else "cover")
+
+        if auto_randomize_fx:
+            fx_pool = [f for f in _AUTO_FX_POOL if f != prev_fx] or _AUTO_FX_POOL
+            tx_pool = [t for t in _AUTO_TX_POOL if t != prev_tx] or _AUTO_TX_POOL
+            chosen_fx = _rnd.choice(fx_pool)
+            chosen_tx = _rnd.choice(tx_pool)
+            prev_fx = chosen_fx
+            prev_tx = chosen_tx
+        else:
+            chosen_fx = "none"
+            chosen_tx = "cut" if (replace_existing and idx == 0) else "fade"
+
+        new_items.append(
+            PanelSelectionItem(
+                panel_id=cap_id,
+                order=idx,
+                fit_mode=fit_mode,
+                effect=chosen_fx,
+                transition_in=chosen_tx,  # type: ignore[arg-type]
+                min_duration_s=1.8,
+                is_silent=False,
+                narration_text="",
+                audio_path=None,
+                audio_duration_s=0.0,
+                word_timings=[],
+            )
+        )
+        reasons_summary.append(
+            {
+                "panel_id": cap_id,
+                "y_start": y0,
+                "y_end": y1,
+                "score": float(win["score"]),
+                "reason": str(win["reason"]),
+            }
+        )
+
+    save_studio3_job(job, cfg)
+    if replace_existing:
+        sel.items = new_items
+    else:
+        base_len = len(sel.items)
+        for offset, it in enumerate(new_items):
+            it.order = base_len + offset
+        sel.items.extend(new_items)
+
+    saved_sel = save_selection(job_id, sel, cfg)
+    slots, total_s = compute_selection_timeline_math(saved_sel.items)
+    summary = {
+        "picked_count": len(captured_records),
+        "scanned_windows": len(starts),
+        "qualified_windows": len(candidates),
+        "vision_rerank_used": vision_used,
+        "focus": focus,
+        "avoid_repeats": avoid_repeats,
+        "picks": reasons_summary,
+    }
+    return captured_records, saved_sel, slots, total_s, summary
