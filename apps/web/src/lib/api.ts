@@ -1562,4 +1562,19 @@ export const api = {
         search_radius: Math.round(searchRadius),
       }),
     }),
+
+  getSystemCacheStats: () =>
+    request<{
+      temp_bytes: number;
+      temp_files: number;
+      picker_prep_bytes: number;
+      picker_prep_files: number;
+      cache_bytes: number;
+      cache_files: number;
+    }>("/system/cache-stats"),
+
+  cleanupSystemCache: () =>
+    request<{ freed_bytes: number; removed_files: number }>("/system/cache-cleanup", {
+      method: "POST",
+    }),
 };

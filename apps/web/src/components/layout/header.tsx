@@ -34,11 +34,15 @@ import {
   Download,
   Upload,
   Contrast,
+  Keyboard,
+  Trash2,
 } from "lucide-react";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { TunnelHealthBanner } from "@/components/layout/TunnelHealthBanner";
+import { ShortcutCheatSheetModal } from "@/components/layout/ShortcutCheatSheetModal";
 import { DownloadFolderModal } from "@/components/studio/DownloadFolderModal";
 import { QrCodeSvg } from "@/components/ui/QrCodeSvg";
+import { BrandKit, getBrandKit, saveBrandKit } from "@/lib/brandKit";
 import {
   buildSyncShareUrl,
   downloadFullBackup,
@@ -85,7 +89,11 @@ export const Header: React.FC = () => {
   const [editingNotebooks, setEditingNotebooks] = useState(true);
   const [notebookFeedback, setNotebookFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [showPalette, setShowPalette] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [showFolderModal, setShowFolderModal] = useState(false);
+  const [cacheStats, setCacheStats] = useState<{ temp_bytes: number; temp_files: number; picker_prep_bytes: number; cache_bytes: number } | null>(null);
+  const [cleaningCache, setCleaningCache] = useState(false);
+  const [brandKit, setBrandKit] = useState<BrandKit>(() => getBrandKit());
   const [smartPasteText, setSmartPasteText] = useState("");
   const [syncIncludeToken, setSyncIncludeToken] = useState(false);
   const [showSyncQr, setShowSyncQr] = useState(false);
@@ -151,6 +159,11 @@ export const Header: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setShowPalette((prev) => !prev);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key === "?" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+        setShowShortcuts((prev) => !prev);
       }
     };
     window.addEventListener("clipcat:backend-changed", onChanged);
@@ -181,16 +194,18 @@ export const Header: React.FC = () => {
   const openDiagnostics = async () => {
     setShowDiag(true);
     setDiagError(null);
-    const [d, t] = await Promise.all([
+    const [d, t, cs] = await Promise.all([
       api.getDiagnostics().catch((err: unknown) => {
         setDiagError(err instanceof Error ? err.message : "Backend unreachable");
         return null;
       }),
       api.getTranslationStatus().catch(() => null),
+      api.getSystemCacheStats().catch(() => null),
     ]);
     if (d) setDiag(d);
     else setDiag(null);
     if (t) setTransCap(t);
+    if (cs) setCacheStats(cs);
   };
 
   const handleTestColab = async () => {
@@ -474,6 +489,16 @@ export const Header: React.FC = () => {
             >
               <Search className="w-3.5 h-3.5" />
               <span className="font-mono text-[10px]">Ctrl+K</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowShortcuts(true)}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard Shortcuts & Touch Gestures (?)"
+              className="hidden sm:inline-flex items-center justify-center p-2 rounded-full border border-cf-border/90 bg-cf-panel/90 hover:bg-cf-raised hover:border-cf-accent/40 text-cf-muted hover:text-cf-text transition-all cursor-pointer"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
             </button>
 
             <button
@@ -918,6 +943,72 @@ export const Header: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {/* Channel Brand Preset Kit */}
+                <div className="pt-3 mt-1 border-t border-cf-border/75 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-cf-text">
+                      Channel Brand Preset Kit
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        saveBrandKit(brandKit);
+                        setSyncFeedback("Saved Brand Preset Kit!");
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-cf-accent text-cf-accent-ink font-semibold text-[10px] cursor-pointer"
+                    >
+                      Save Kit
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={brandKit.channelName}
+                      onChange={(e) => setBrandKit({ ...brandKit, channelName: e.target.value })}
+                      placeholder="Channel Name"
+                      className="px-2.5 py-1.5 rounded-lg bg-cf-panel border border-cf-border text-[11px] text-cf-text"
+                    />
+                    <input
+                      type="text"
+                      value={brandKit.defaultOutroText}
+                      onChange={(e) => setBrandKit({ ...brandKit, defaultOutroText: e.target.value })}
+                      placeholder="Default Outro (e.g. Follow for Part 2!)"
+                      className="px-2.5 py-1.5 rounded-lg bg-cf-panel border border-cf-border text-[11px] text-cf-text"
+                    />
+                  </div>
+                </div>
+
+                {/* Temp Cache Cleanup */}
+                {cacheStats && (
+                  <div className="pt-2.5 border-t border-cf-border/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="text-cf-muted font-mono">
+                      Temp: {((cacheStats.temp_bytes + cacheStats.picker_prep_bytes) / (1024 * 1024)).toFixed(1)} MB · Cache: {(cacheStats.cache_bytes / (1024 * 1024)).toFixed(1)} MB
+                    </span>
+                    <button
+                      type="button"
+                      disabled={cleaningCache}
+                      onClick={async () => {
+                        setCleaningCache(true);
+                        try {
+                          const res = await api.cleanupSystemCache();
+                          const cs = await api.getSystemCacheStats().catch(() => null);
+                          if (cs) setCacheStats(cs);
+                          setSyncFeedback(
+                            `Cleaned ${res.removed_files} temp files (${(res.freed_bytes / (1024 * 1024)).toFixed(1)} MB freed).`
+                          );
+                        } catch (err) {
+                          setSyncFeedback(err instanceof Error ? err.message : "Cleanup failed.");
+                        } finally {
+                          setCleaningCache(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cf-panel hover:bg-cf-raised border border-cf-border text-[10px] text-cf-warn font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3 h-3" /> {cleaningCache ? "Cleaning..." : "Clean Temp Cache"}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {diag ? (
@@ -1034,6 +1125,11 @@ export const Header: React.FC = () => {
         onClose={() => setShowPalette(false)}
         onOpenDiagnostics={openDiagnostics}
         onOpenFolderSetup={() => setShowFolderModal(true)}
+      />
+
+      <ShortcutCheatSheetModal
+        open={showShortcuts}
+        onClose={() => setShowShortcuts(false)}
       />
 
       <DownloadFolderModal

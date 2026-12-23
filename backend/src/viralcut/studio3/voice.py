@@ -151,6 +151,43 @@ def apply_pronunciation_dict(text: str, pronunciation_dict: dict[str, str] | Non
     return out
 
 
+def _trim_tts_silence_wav(wav_path: Path, threshold_db: float = -44.0, pad_sec: float = 0.04) -> None:
+    """Trim awkward leading/trailing dead air from synthesized WAV while preserving natural pads."""
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            n_ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        if sw != 2 or sr <= 0 or not raw:
+            return
+        arr = np.frombuffer(raw, dtype=np.int16)
+        frames = arr.reshape(-1, n_ch) if n_ch > 1 else arr.reshape(-1, 1)
+        if len(frames) < int(sr * 0.35):
+            return
+        mono_abs = np.max(np.abs(frames.astype(np.float32)), axis=1) / 32768.0
+        thresh = 10.0 ** (threshold_db / 20.0)
+        loud = np.where(mono_abs > thresh)[0]
+        if loud.size == 0:
+            return
+        pad = int(round(pad_sec * sr))
+        start = max(0, int(loud[0]) - pad)
+        end = min(len(frames), int(loud[-1]) + 1 + pad)
+        # Only rewrite if trimming shaves at least 0.12s total
+        if (len(frames) - (end - start)) < int(round(0.12 * sr)):
+            return
+        trimmed = frames[start:end]
+        tmp_p = wav_path.with_name(f".trim_{os.getpid()}_{wav_path.name}")
+        with wave.open(str(tmp_p), "wb") as wf_out:
+            wf_out.setnchannels(n_ch)
+            wf_out.setsampwidth(sw)
+            wf_out.setframerate(sr)
+            wf_out.writeframes(trimmed.tobytes())
+        os.replace(tmp_p, wav_path)
+    except Exception:
+        pass
+
+
 def _apply_pitch_shift_wav(src_wav: Path, dst_wav: Path, pitch_semitones: float) -> None:
     """Duration-invariant pitch shift via FFmpeg asetrate + atempo."""
     st = max(-6.0, min(6.0, float(pitch_semitones)))
@@ -335,6 +372,7 @@ def synthesize(
             cancel_check=cancel_check,
         )
         _apply_pitch_shift_wav(raw_tmp, cached_wav, eff_pitch)
+        _trim_tts_silence_wav(cached_wav)
         dur = probe_wav_duration(cached_wav)
 
         # Map display words cleanly to timestamps (provider_exact -> Whisper aligner -> proportional fallback)

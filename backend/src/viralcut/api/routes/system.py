@@ -244,3 +244,67 @@ def remove_preset(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"User preset '{preset_id}' not found.",
         )
+
+
+def _dir_size_and_count(path: Path) -> tuple[int, int]:
+    if not path.is_dir():
+        return 0, 0
+    total = 0
+    count = 0
+    for item in path.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+                count += 1
+            except OSError:
+                continue
+    return total, count
+
+
+@router.get("/system/cache-stats")
+def get_system_cache_stats(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
+    """Inspect temporary and cache disk usage (safe read-only; never touches source videos)."""
+    temp_dir = settings.resolved_temp_dir()
+    cache_dir = settings.resolved_cache_dir()
+    prep_dir = cache_dir / "picker_prep"
+    temp_bytes, temp_files = _dir_size_and_count(temp_dir)
+    prep_bytes, prep_files = _dir_size_and_count(prep_dir)
+    cache_bytes, cache_files = _dir_size_and_count(cache_dir)
+    return {
+        "temp_bytes": temp_bytes,
+        "temp_files": temp_files,
+        "picker_prep_bytes": prep_bytes,
+        "picker_prep_files": prep_files,
+        "cache_bytes": cache_bytes,
+        "cache_files": cache_files,
+    }
+
+
+@router.post("/system/cache-cleanup")
+def cleanup_system_temp_cache(settings: Settings = Depends(get_current_settings)) -> dict[str, Any]:
+    """Safely remove stale temp & picker prep cache files. Never touches projects, exports, or source media."""
+    import shutil
+
+    freed = 0
+    removed_files = 0
+    targets = [
+        settings.resolved_temp_dir(),
+        settings.resolved_cache_dir() / "picker_prep",
+    ]
+    for target in targets:
+        if not target.is_dir():
+            continue
+        for entry in list(target.iterdir()):
+            try:
+                if entry.is_file() or entry.is_symlink():
+                    freed += entry.stat().st_size
+                    entry.unlink(missing_ok=True)
+                    removed_files += 1
+                elif entry.is_dir():
+                    sz, cnt = _dir_size_and_count(entry)
+                    shutil.rmtree(entry, ignore_errors=True)
+                    freed += sz
+                    removed_files += cnt
+            except OSError:
+                continue
+    return {"freed_bytes": freed, "removed_files": removed_files}

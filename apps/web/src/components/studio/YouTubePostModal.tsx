@@ -22,6 +22,7 @@ import {
 import { api } from "@/lib/api";
 import {
   checkYouTubeMetadataWarnings,
+  generateShortsHookIdeas,
   getNextStaggeredScheduleLocal,
   getSavedYouTubeClientId,
   getYouTubeQuotaStatus,
@@ -131,6 +132,11 @@ export const YouTubePostModal: React.FC<{
     () => checkYouTubeMetadataWarnings({ title, description }),
     [title, description]
   );
+  const hookIdeas = useMemo(
+    () => generateShortsHookIdeas({ title, description }),
+    [title, description]
+  );
+  const [showHookIdeas, setShowHookIdeas] = useState(false);
 
   const currentOrigin =
     typeof window !== "undefined" ? window.location.origin : "https://your-app.vercel.app";
@@ -503,6 +509,44 @@ export const YouTubePostModal: React.FC<{
                     placeholder="Catchy Shorts title..."
                     className="cf-input py-2 text-xs"
                   />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowHookIdeas((v) => !v)}
+                      className="text-[10px] font-medium text-cf-accent hover:underline cursor-pointer"
+                    >
+                      {showHookIdeas ? "Hide Viral Title & Pinned Comment Ideas" : "Generate 3 Viral Titles + Pinned Comment"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyText("comment", hookIdeas.pinnedComment)}
+                      className="text-[10px] text-cf-muted hover:text-cf-accent cursor-pointer inline-flex items-center gap-1"
+                    >
+                      {copiedKey === "comment" ? <Check className="w-3 h-3 text-cf-accent" /> : <Copy className="w-3 h-3" />}
+                      Copy Pinned Comment
+                    </button>
+                  </div>
+                  {showHookIdeas && (
+                    <div className="p-2.5 rounded-xl bg-cf-deep border border-cf-border space-y-1.5 text-[11px]">
+                      <div className="text-[10px] font-mono uppercase text-cf-dim">Tap to apply title</div>
+                      {hookIdeas.titles.map((idea) => (
+                        <button
+                          key={idea}
+                          type="button"
+                          onClick={() => {
+                            setTitle(idea.slice(0, 100));
+                            setShowHookIdeas(false);
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg bg-cf-panel border border-cf-border hover:border-cf-accent/55 text-cf-text transition cursor-pointer"
+                        >
+                          {idea}
+                        </button>
+                      ))}
+                      <div className="pt-1 border-t border-cf-border/50 text-[10px] text-cf-muted">
+                        Suggested pinned comment: <span className="text-cf-text">{hookIdeas.pinnedComment}</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1">

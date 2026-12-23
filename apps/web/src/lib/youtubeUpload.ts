@@ -143,6 +143,40 @@ export function getNextStaggeredScheduleLocal(hoursStep: number): string {
   )}:${pad(target.getMinutes())}`;
 }
 
+export function generateShortsHookIdeas(params: {
+  title: string;
+  description: string;
+}): {
+  titles: string[];
+  pinnedComment: string;
+  hashtags: string[];
+} {
+  const rawBase = params.title.replace(/#shorts\b/gi, "").trim() || "This Scene";
+  const base = rawBase.slice(0, 62).trim();
+  const isHindi = /[\u0900-\u097f]/.test(`${params.title} ${params.description}`);
+
+  if (isHindi) {
+    return {
+      titles: [
+        `${base} — आगे जो हुआ किसी ने नहीं सोचा! #Shorts`,
+        `सबको लगा ये खत्म है... पर तभी! (${base}) #Shorts`,
+        `${base} | सबसे खतरनाक ट्विस्ट 😱 #Shorts`,
+      ],
+      pinnedComment: "अगर आप उसकी जगह होते तो क्या करते? नीचे कमेंट करो 👇🔥",
+      hashtags: ["Shorts", "HindiManhwa", "ManhwaRecap", "AnimeHindi", "ViralShorts"],
+    };
+  }
+  return {
+    titles: [
+      `Wait For The End... ${base} #Shorts`,
+      `Everyone Underestimated Him Until This Moment | ${base} #Shorts`,
+      `${base} — The Twist Nobody Saw Coming #Shorts`,
+    ],
+    pinnedComment: "Would you have made the same choice here? Drop your take below 👇",
+    hashtags: ["Shorts", "Manhwa", "ManhwaRecap", "AnimeShorts", "Viral"],
+  };
+}
+
 export async function uploadYouTubeThumbnail(params: {
   accessToken: string;
   videoId: string;

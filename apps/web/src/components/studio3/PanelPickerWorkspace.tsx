@@ -33,6 +33,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { getBrandKit } from "@/lib/brandKit";
 import { shareVideoNative } from "@/lib/youtubeUpload";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import {
@@ -208,6 +209,8 @@ export function PanelPickerWorkspace({
   const lastTapRef = useRef<number>(0);
 
   const [showOcrOrder, setShowOcrOrder] = useState(false);
+  const [showSafeZone, setShowSafeZone] = useState(false);
+  const [gradeSplitPct, setGradeSplitPct] = useState(50);
   const [showFloatingBar, setShowFloatingBar] = useState(false);
   const [recoverableDraft, setRecoverableDraft] = useState<Studio3DraftSnapshot | null>(null);
   const [sharingPack, setSharingPack] = useState(false);
@@ -1155,6 +1158,18 @@ export function PanelPickerWorkspace({
               )}
             </div>
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowSafeZone((v) => !v)}
+                title="Toggle YouTube Shorts / Reels UI safe-zone mask"
+                className={`px-2 py-1 rounded-md border text-[10px] font-mono cursor-pointer shrink-0 ${
+                  showSafeZone
+                    ? "bg-red-500/20 border-red-400/60 text-red-300"
+                    : "bg-cf-deep border-cf-border text-cf-dim hover:text-cf-text"
+                }`}
+              >
+                Safe Zone
+              </button>
               <input
                 type="number"
                 min={1}
@@ -1335,6 +1350,33 @@ export function PanelPickerWorkspace({
                 <span className="w-1.5 h-1.5 rounded-full bg-neutral-700" />
               </div>
             </div>
+
+            {/* Optional YouTube Shorts / Reels Safe-Zone UI Overlay */}
+            {showSafeZone && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between"
+              >
+                <div className="h-[11%] bg-red-500/12 border-b border-dashed border-red-400/60 flex items-end justify-center pb-0.5">
+                  <span className="text-[9px] font-mono text-red-200/90 bg-black/50 px-1 rounded">
+                    Top UI Safe Margin
+                  </span>
+                </div>
+                <div className="flex-1 flex justify-end items-end pb-4 pr-1.5">
+                  <div className="flex flex-col gap-2.5 items-center text-[9px] text-white/80 bg-black/40 border border-dashed border-white/35 rounded-lg px-1.5 py-2">
+                    <span>♥</span>
+                    <span>💬</span>
+                    <span>↗</span>
+                    <span>⋮</span>
+                  </div>
+                </div>
+                <div className="h-[22%] bg-red-500/14 border-t border-dashed border-red-400/65 flex items-start justify-start p-2">
+                  <span className="text-[9px] font-mono text-red-200/90 bg-black/55 px-1.5 py-0.5 rounded">
+                    Shorts Title / Caption Danger Zone
+                  </span>
+                </div>
+              </div>
+            )}
             {browserPlaying && playingPanel ? (
               <div className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden">
                 <style>{`@keyframes cfPanDown { 0% { object-position: 50% 0%; } 100% { object-position: 50% 100%; } }`}</style>
@@ -2768,7 +2810,32 @@ export function PanelPickerWorkspace({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[11px] text-cf-dim">Background Music</label>
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="text-[11px] text-cf-dim">Background Music</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const counts: Record<string, number> = {};
+                        for (const it of selection.items) {
+                          const em = (it.emotion || "neutral").toLowerCase();
+                          counts[em] = (counts[em] || 0) + 1;
+                        }
+                        const dominant =
+                          Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || "neutral";
+                        const matched =
+                          dominant === "villain" || dominant === "mystery"
+                            ? "cinematic_pad"
+                            : dominant === "emotional" || dominant === "comedy"
+                              ? "lofi_chill"
+                              : "hype_beat";
+                        persistSelection(selection.items, { music_track: matched });
+                        toast.info(`Matched BGM "${matched}" for mood: ${dominant}.`);
+                      }}
+                      className="text-[10px] text-cf-accent hover:underline cursor-pointer"
+                    >
+                      Auto-Match Mood
+                    </button>
+                  </div>
                   <select
                     value={selection.music_track}
                     onChange={(e) => persistSelection(selection.items, { music_track: e.target.value })}
@@ -2794,9 +2861,28 @@ export function PanelPickerWorkspace({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="text-[11px] text-cf-dim">
-                    Outro End-Card Overlay (final 1.8s, optional)
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] text-cf-dim">
+                      Outro End-Card Overlay (final 1.8s, optional)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const kit = getBrandKit();
+                        if (!kit.defaultOutroText && !kit.channelName) {
+                          toast.info("Set your Channel Brand Kit inside the Header Diagnostics modal first.");
+                          return;
+                        }
+                        const outro = kit.defaultOutroText || `Follow ${kit.channelName} for Part 2!`;
+                        setSelection({ ...selection, outro_text: outro });
+                        persistSelection(selection.items, { outro_text: outro });
+                        toast.success("Applied saved Brand Kit outro!");
+                      }}
+                      className="text-[10px] text-cf-accent hover:underline cursor-pointer"
+                    >
+                      Apply Brand Kit
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={selection.outro_text || ""}
@@ -2859,6 +2945,77 @@ export function PanelPickerWorkspace({
                   Anime Speed Lines Overlay
                 </label>
               </div>
+
+              {/* Side-by-Side Before/After Color Grade Compare Slider */}
+              {selection.color_look && selection.color_look !== "none" && (currentPanel || visiblePanels[0]) && (() => {
+                const samplePan = currentPanel || visiblePanels[0];
+                const sampleUrl = api.getStudio3PanelImageUrl(
+                  job.job_id,
+                  samplePan.id,
+                  "original",
+                  420,
+                  samplePan.sha256?.slice(0, 6) || ""
+                );
+                const cssFilterMap: Record<string, string> = {
+                  cinematic: "contrast(1.16) saturate(1.18)",
+                  high_contrast: "contrast(1.38) brightness(1.03)",
+                  noir_bw: "grayscale(1) contrast(1.32)",
+                  cool_cyber: "hue-rotate(15deg) contrast(1.15) saturate(1.25)",
+                  cyberpunk: "hue-rotate(-18deg) saturate(1.55) contrast(1.18)",
+                  teal_orange: "contrast(1.15) saturate(1.28) sepia(0.14)",
+                  vibrant: "saturate(1.48) contrast(1.08)",
+                  neon_punch: "saturate(1.6) contrast(1.22)",
+                  moody_dark: "brightness(0.84) contrast(1.24) saturate(0.85)",
+                  horror: "saturate(0.45) contrast(1.3) brightness(0.82)",
+                  bleach_bypass: "saturate(0.55) contrast(1.38)",
+                  fade_matte: "contrast(0.88) brightness(1.06) saturate(0.86)",
+                  warm_gold: "sepia(0.28) saturate(1.28) brightness(1.03)",
+                  cold_blue: "hue-rotate(25deg) brightness(0.95) saturate(0.9)",
+                  sepia: "sepia(0.82) contrast(1.06)",
+                  pastel: "brightness(1.08) saturate(0.78) contrast(0.92)",
+                  vhs: "sepia(0.18) contrast(1.12) saturate(1.22)",
+                  polaroid: "sepia(0.22) contrast(1.08) brightness(1.05)",
+                  sketch: "grayscale(1) contrast(1.85) brightness(1.1)",
+                };
+                const filterCss = cssFilterMap[selection.color_look] || "contrast(1.1)";
+                return (
+                  <div className="p-2.5 rounded-xl bg-cf-deep border border-cf-border space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-cf-dim">
+                      <span>Before (Original)</span>
+                      <span className="text-cf-accent">After ({selection.color_look})</span>
+                    </div>
+                    <div className="relative h-32 rounded-lg overflow-hidden bg-black select-none">
+                      <img
+                        src={sampleUrl}
+                        alt="Original"
+                        className="absolute inset-0 w-full h-full object-cover"
+                      />
+                      <img
+                        src={sampleUrl}
+                        alt="Graded"
+                        className="absolute inset-0 w-full h-full object-cover"
+                        style={{
+                          filter: filterCss,
+                          clipPath: `inset(0 0 0 ${gradeSplitPct}%)`,
+                        }}
+                      />
+                      <div
+                        className="pointer-events-none absolute inset-y-0 w-0.5 bg-cf-accent shadow"
+                        style={{ left: `${gradeSplitPct}%` }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={gradeSplitPct}
+                      onChange={(e) => setGradeSplitPct(Number(e.target.value))}
+                      className="w-full accent-[#c1fb79]"
+                      aria-label="Compare original and color graded frame"
+                    />
+                  </div>
+                );
+              })()}
 
               {job.status === "rendering" && (
                 <div className="p-2 rounded-lg bg-black/50 border border-cf-accent/30 space-y-1 text-[11px]">
@@ -3021,10 +3178,75 @@ export function PanelPickerWorkspace({
       {/* Bottom Selected Timeline Strip (Drag-to-reorder, View Large, Remove, Duration sync) */}
       <Card className="p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-semibold text-cf-text">
-            Selected Timeline Strip ({selectedCount} cuts · {estimatedDur.toFixed(1)}s synced)
-          </span>
           <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-cf-text">
+              Selected Timeline Strip ({selectedCount} cuts · {estimatedDur.toFixed(1)}s synced)
+            </span>
+            {selection && selection.items.length >= 2 && (() => {
+              const firstTxt = (selection.items[0]?.narration_text || "").toLowerCase();
+              const lastTxt = (selection.items[selection.items.length - 1]?.narration_text || "").toLowerCase();
+              if (!firstTxt || !lastTxt) return null;
+              const firstWords = new Set(firstTxt.split(/[^a-z0-9\u0900-\u097f]+/).filter((w) => w.length > 3));
+              const overlap = lastTxt.split(/[^a-z0-9\u0900-\u097f]+/).some((w) => w.length > 3 && firstWords.has(w));
+              const isCliff = /(\.\.\.|…|\?|but then|until|wait|तभी|पर|लेकिन)/i.test(lastTxt);
+              return (
+                <span
+                  title="Checks if your ending loops back cleanly into your opening hook for higher Shorts retention"
+                  className={`px-2 py-0.5 rounded-full border text-[10px] font-mono ${
+                    overlap || isCliff
+                      ? "bg-cf-moss/50 border-cf-accent/40 text-cf-accent"
+                      : "bg-cf-panel border-cf-border text-cf-dim"
+                  }`}
+                >
+                  {overlap ? "Loop Match ✓" : isCliff ? "Cliffhanger Hook ✓" : "Loop Tip: Tie ending to hook"}
+                </span>
+              );
+            })()}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {selection && selection.items.length > 0 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const fmtTs = (sec: number) => {
+                    const ms = Math.max(0, Math.round(sec * 1000));
+                    const h = String(Math.floor(ms / 3600000)).padStart(2, "0");
+                    const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, "0");
+                    const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, "0");
+                    const r = String(ms % 1000).padStart(3, "0");
+                    return `${h}:${m}:${s},${r}`;
+                  };
+                  const srtBlocks: string[] = [];
+                  const txtLines: string[] = [];
+                  selection.items.forEach((it, idx) => {
+                    const text = (it.caption_text || it.narration_text || "").trim();
+                    if (!text) return;
+                    const st = slots[idx]?.start_s ?? 0;
+                    const dur = slots[idx]?.duration_s ?? it.min_duration_s ?? 1.8;
+                    srtBlocks.push(`${srtBlocks.length + 1}\n${fmtTs(st)} --> ${fmtTs(st + dur)}\n${text}`);
+                    txtLines.push(`[#${idx + 1}] ${text}`);
+                  });
+                  const safeBase = (job.name || "clipcat_script").replace(/[^a-zA-Z0-9_-]+/g, "_");
+                  const downloadText = (name: string, body: string, mime: string) => {
+                    const url = URL.createObjectURL(new Blob([body], { type: mime }));
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = name;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  };
+                  downloadText(`${safeBase}.srt`, srtBlocks.join("\n\n") + "\n", "text/plain;charset=utf-8");
+                  downloadText(`${safeBase}_script.txt`, txtLines.join("\n") + "\n", "text/plain;charset=utf-8");
+                  toast.success("Downloaded .SRT + .TXT script pack!");
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export SRT/TXT
+              </Button>
+            )}
             {estimatedDur > 52 && selection && selection.items.length >= 4 && (() => {
               const parts: { label: string; start: number; end: number }[] = [];
               let pStart = 0;
