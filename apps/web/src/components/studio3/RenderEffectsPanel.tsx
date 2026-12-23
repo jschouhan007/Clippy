@@ -35,6 +35,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { TunnelImage } from "@/components/ui/TunnelImage";
 import { TunnelVideo } from "@/components/ui/TunnelMedia";
+import { AndroidCaptionPreview } from "@/components/studio3/AndroidCaptionPreview";
 import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { useStudio } from "@/components/providers/StudioProvider";
@@ -591,6 +592,34 @@ export function RenderEffectsPanel({
             />
           </div>
         </div>
+
+        <AndroidCaptionPreview
+          sampleText={
+            script?.lines?.[0]?.text ||
+            (job.settings.language === "hi"
+              ? "आगे जो हुआ किसी ने नहीं सोचा"
+              : "Watch what happens next")
+          }
+          fontName={capCfg.font_name}
+          fontSizePx={capCfg.font_size}
+          position={capCfg.position}
+          primaryColor={capCfg.primary_color}
+          highlightColor={capCfg.highlight_color}
+          outlineColor={capCfg.outline_color}
+          outlineWidth={capCfg.outline_width}
+          uppercase={capCfg.uppercase}
+          backgroundUrl={
+            job.panels?.[0]
+              ? api.getStudio3PanelImageUrl(
+                  job.job_id,
+                  job.panels[0].id,
+                  "original",
+                  420,
+                  job.panels[0].sha256?.slice(0, 6) || ""
+                )
+              : null
+          }
+        />
 
         <div className="grid grid-cols-3 gap-2 items-center">
           <label className="flex items-center justify-between gap-1 text-[10px] font-mono text-cf-dim bg-cf-surface/60 px-2 py-1 rounded-lg border border-cf-border">

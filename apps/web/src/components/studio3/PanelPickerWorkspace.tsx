@@ -39,6 +39,7 @@ import { shareVideoNative } from "@/lib/youtubeUpload";
 import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { TunnelImage } from "@/components/ui/TunnelImage";
 import { TunnelVideo } from "@/components/ui/TunnelMedia";
+import { AndroidCaptionPreview } from "@/components/studio3/AndroidCaptionPreview";
 import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 import {
   clearStudio3Draft,
@@ -3336,9 +3337,19 @@ export function PanelPickerWorkspace({
                   };
                   const effFont = selection.caption_font_name || "Arial Black";
                   const effSize = selection.caption_font_size ?? meta.defaultFontSize;
-                  const previewPx = Math.max(11, Math.min(28, Math.round(effSize * 0.32)));
-                  const words = meta.sample.split(" ");
-                  const hiIdx = Math.min(1, Math.max(0, words.length - 1));
+                  const activeSampleText =
+                    (activeItem?.caption_text || activeItem?.narration_text || "").trim() ||
+                    (selection.language === "hi" ? "आगे जो हुआ किसी ने नहीं सोचा" : meta.sample);
+                  const previewBackdropPanel = activePanelObj || currentPanel || visiblePanels[0] || null;
+                  const previewBackdropUrl = previewBackdropPanel
+                    ? api.getStudio3PanelImageUrl(
+                        job.job_id,
+                        previewBackdropPanel.id,
+                        "original",
+                        420,
+                        previewBackdropPanel.sha256?.slice(0, 6) || ""
+                      )
+                    : null;
                   const quickSizes: { label: string; value: number | null }[] = [
                     { label: "Auto", value: null },
                     { label: "S 38", value: 38 },
@@ -3355,34 +3366,22 @@ export function PanelPickerWorkspace({
                         </span>
                       </div>
 
-                      <div className="min-h-[56px] px-3 py-2.5 rounded-md bg-gradient-to-b from-neutral-900 to-black border border-cf-border/60 flex items-center justify-center overflow-hidden">
-                        <div
-                          className={`px-2.5 py-1 rounded text-center font-extrabold tracking-tight leading-tight transition-all duration-150 ${
-                            meta.italic ? "italic" : ""
-                          } ${meta.mono ? "font-mono" : ""} ${
-                            meta.serif ? "font-serif font-semibold" : ""
-                          }`}
-                          style={{
-                            fontFamily: effFont,
-                            fontSize: `${previewPx}px`,
-                            backgroundColor: meta.boxBg || "transparent",
-                            color: meta.primaryHex,
-                            textShadow: meta.glowHex
-                              ? `0 0 8px ${meta.glowHex}, 0 1px 2px #000`
-                              : "0 1px 2px rgba(0,0,0,0.95)",
-                          }}
-                        >
-                          {words.map((w, i) => (
-                            <span
-                              key={i}
-                              className="inline-block mx-0.5"
-                              style={{ color: i === hiIdx ? meta.accentHex : meta.primaryHex }}
-                            >
-                              {meta.uppercase ? w.toUpperCase() : w}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
+                      {/* Real 9:16 Simulated Android Phone Screen Preview */}
+                      <AndroidCaptionPreview
+                        sampleText={activeSampleText}
+                        fontName={effFont}
+                        fontSizePx={effSize}
+                        position={(selection.caption_position || "bottom_safe") as "bottom_safe" | "middle" | "top_safe"}
+                        primaryColor={meta.primaryHex}
+                        highlightColor={meta.accentHex}
+                        backgroundUrl={previewBackdropUrl}
+                        boxBg={meta.boxBg}
+                        glowHex={meta.glowHex}
+                        uppercase={meta.uppercase}
+                        italic={meta.italic}
+                        mono={meta.mono}
+                        serif={meta.serif}
+                      />
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         {quickSizes.map((sz) => {
