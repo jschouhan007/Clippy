@@ -3,43 +3,43 @@
 @tailwind utilities;
 
 :root {
-  --cf-bg: 244 247 245;
+  --cf-bg: 243 247 244;
   --cf-panel: 255 255 255;
-  --cf-deep: 237 242 239;
-  --cf-border: 211 221 215;
-  --cf-text: 12 15 16;
-  --cf-muted: 74 86 81;
-  --cf-dim: 110 122 117;
-  --cf-accent: 112 184 28;
+  --cf-deep: 235 242 238;
+  --cf-border: 205 218 210;
+  --cf-text: 11 16 18;
+  --cf-muted: 68 82 77;
+  --cf-dim: 105 120 114;
+  --cf-accent: 104 176 22;
   --cf-accent-bright: 193 251 121;
-  --cf-accent-ink: 12 15 16;
-  --cf-moss: 233 243 236;
-  --cf-raised: 224 234 227;
-  --cf-raised-hover: 212 224 216;
-  --cf-error: 214 82 62;
+  --cf-accent-ink: 10 14 14;
+  --cf-moss: 230 244 234;
+  --cf-raised: 222 234 226;
+  --cf-raised-hover: 208 223 213;
+  --cf-error: 214 78 58;
   --cf-warn: 194 134 24;
-  --background: #F4F7F5;
-  --foreground: #0C0F10;
+  --background: #F3F7F4;
+  --foreground: #0B1012;
 }
 
 html.dark {
-  --cf-bg: 10 13 14;           /* #0A0D0E */
-  --cf-panel: 18 22 24;        /* #121618 */
-  --cf-deep: 13 17 18;         /* #0D1112 */
-  --cf-border: 38 46 45;       /* #262E2D */
-  --cf-text: 240 244 242;      /* #F0F4F2 */
-  --cf-muted: 162 173 168;     /* #A2ADA8 */
-  --cf-dim: 114 126 120;       /* #727E78 */
-  --cf-accent: 193 251 121;    /* #C1FB79 */
-  --cf-accent-bright: 207 255 148;
-  --cf-accent-ink: 10 13 14;   /* #0A0D0E */
-  --cf-moss: 22 36 28;         /* #16241C */
-  --cf-raised: 28 38 32;       /* #1C2620 */
-  --cf-raised-hover: 34 47 38; /* #222F26 */
-  --cf-error: 246 135 118;     /* #F68776 */
-  --cf-warn: 242 193 92;       /* #F2C15C */
-  --background: #0A0D0E;
-  --foreground: #F0F4F2;
+  --cf-bg: 8 12 14;            /* #080C0E — deeper OLED-friendly canvas */
+  --cf-panel: 16 21 24;        /* #101518 — clean elevated glass card */
+  --cf-deep: 11 15 18;         /* #0B0F12 — crisp input wells */
+  --cf-border: 36 47 46;       /* #242F2E — refined hairline */
+  --cf-text: 242 246 244;      /* #F2F6F4 */
+  --cf-muted: 166 179 173;     /* #A6B3AD */
+  --cf-dim: 118 132 126;       /* #76847E */
+  --cf-accent: 193 251 121;    /* #C1FB79 — signature acid lime */
+  --cf-accent-bright: 211 255 154;
+  --cf-accent-ink: 8 12 14;
+  --cf-moss: 20 36 28;         /* #14241C */
+  --cf-raised: 26 37 32;       /* #1A2520 */
+  --cf-raised-hover: 34 48 40; /* #223028 */
+  --cf-error: 246 135 118;
+  --cf-warn: 244 198 98;
+  --background: #080C0E;
+  --foreground: #F2F6F4;
 }
 
 html {
@@ -52,12 +52,14 @@ body {
   color: var(--foreground);
   background: var(--background);
   background-image:
-    radial-gradient(ellipse 80% 45% at 50% -12%, rgb(var(--cf-accent) / 0.08), transparent),
-    radial-gradient(ellipse 60% 35% at 85% 0%, rgb(16 185 129 / 0.05), transparent);
+    radial-gradient(ellipse 75% 42% at 50% -14%, rgb(var(--cf-accent) / 0.11), transparent 72%),
+    radial-gradient(ellipse 55% 36% at 88% 4%, rgb(16 185 129 / 0.08), transparent 70%),
+    radial-gradient(ellipse 48% 30% at 10% 18%, rgb(56 189 248 / 0.045), transparent 68%);
   background-repeat: no-repeat;
-  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Plus Jakarta Sans", "Nunito Sans", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  line-height: 1.5;
-  letter-spacing: -0.006em;
+  background-attachment: fixed;
+  font-family: "Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.52;
+  letter-spacing: -0.008em;
   min-height: 100dvh;
   overflow-x: clip;
   padding-left: env(safe-area-inset-left);
@@ -124,21 +126,21 @@ h1,
 h2,
 h3,
 h4 {
-  font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Plus Jakarta Sans", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
-  letter-spacing: -0.018em;
+  font-family: "Plus Jakarta Sans", "Segoe UI Variable Display", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: -0.024em;
 }
 
 code,
 pre,
 kbd,
 samp {
-  font-family: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .font-mono:not(code):not(pre):not(kbd):not(samp) {
-  font-family: "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  font-family: "Plus Jakarta Sans", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.005em;
+  letter-spacing: 0.004em;
 }
 
 @layer components {
@@ -170,8 +172,23 @@ samp {
     @apply bg-cf-panel/90 backdrop-blur-xl border border-cf-border/85 shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset,0_12px_32px_-16px_rgba(0,0,0,0.55)];
   }
 
+  .cf-hero-card {
+    @apply relative overflow-hidden rounded-3xl border border-cf-border/85 bg-gradient-to-br from-cf-panel/95 via-cf-panel/90 to-cf-moss/50 p-5 sm:p-7 shadow-[0_1px_0_0_rgba(255,255,255,0.06)_inset,0_22px_54px_-26px_rgba(0,0,0,0.72)];
+  }
+
+  .cf-hero-card::before {
+    content: "";
+    position: absolute;
+    inset: -35% -15% auto auto;
+    width: 340px;
+    height: 340px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, rgb(var(--cf-accent) / 0.14) 0%, transparent 68%);
+    pointer-events: none;
+  }
+
   .cf-step-card {
-    @apply rounded-2xl border border-cf-border/90 bg-cf-panel/95 backdrop-blur-sm shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset,0_12px_32px_-16px_rgba(0,0,0,0.5)];
+    @apply rounded-2xl border border-cf-border/85 bg-cf-panel/90 backdrop-blur-md shadow-[0_1px_0_0_rgba(255,255,255,0.05)_inset,0_12px_32px_-16px_rgba(0,0,0,0.52)];
   }
 
   .cf-step-footer {
@@ -179,7 +196,7 @@ samp {
   }
 
   .cf-cta-next {
-    @apply w-full sm:w-auto py-2.5 px-5 rounded-xl bg-gradient-to-r from-[#c1fb79] to-[#72f5a8] text-[#08130c] font-bold text-xs inline-flex items-center justify-center gap-2 shadow-[0_0_24px_-6px_rgba(193,251,121,0.65)] hover:brightness-105 active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none transition-all duration-150 cursor-pointer;
+    @apply w-full sm:w-auto py-2.5 px-5 rounded-xl bg-gradient-to-r from-[#c1fb79] via-[#9bf790] to-[#6df0a8] text-[#08130c] font-bold text-xs inline-flex items-center justify-center gap-2 shadow-[0_1px_0_0_rgba(255,255,255,0.45)_inset,0_8px_24px_-8px_rgba(193,251,121,0.68)] hover:brightness-105 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none transition-all duration-150 cursor-pointer;
   }
 }
 

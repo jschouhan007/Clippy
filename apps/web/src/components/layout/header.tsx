@@ -376,12 +376,18 @@ export const Header: React.FC = () => {
     return (
       <Link
         href={href}
-        className={`flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-xl text-[10px] font-medium transition-colors min-w-0 ${
+        className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-xl text-[10px] font-semibold transition-all min-w-0 ${
           active
-            ? "text-cf-accent bg-cf-moss/55"
+            ? "text-cf-accent bg-cf-moss/65"
             : "text-cf-muted hover:text-cf-text"
         }`}
       >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="absolute top-0.5 w-5 h-0.5 rounded-full bg-cf-accent shadow-[0_0_8px_rgb(var(--cf-accent))]"
+          />
+        )}
         <Icon className={`w-4 h-4 shrink-0 ${active ? "text-cf-accent" : ""}`} />
         <span className="truncate max-w-full leading-tight">{label}</span>
       </Link>
@@ -393,7 +399,7 @@ export const Header: React.FC = () => {
 
   return (
     <>
-      <header className="border-b border-cf-border/80 bg-cf-bg/85 backdrop-blur-xl sticky top-0 z-50 pt-[env(safe-area-inset-top)]">
+      <header className="border-b border-cf-border/75 bg-cf-bg/80 backdrop-blur-2xl sticky top-0 z-50 pt-[env(safe-area-inset-top)] shadow-[0_8px_28px_-20px_rgba(0,0,0,0.85)]">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-2 md:gap-4">
           <div className="flex items-center gap-3 md:gap-4 lg:gap-6 min-w-0">
             <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group shrink-0">
@@ -526,7 +532,7 @@ export const Header: React.FC = () => {
       {/* Mobile Bottom Navigation Bar (Android / Motorola Edge 40 Neo thumb zone; hidden on md+ PC) */}
       <nav
         aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-cf-border/85 bg-cf-bg/92 backdrop-blur-xl px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-cf-border/80 bg-cf-panel/95 backdrop-blur-2xl px-1.5 pt-1 pb-[max(0.4rem,env(safe-area-inset-bottom))] shadow-[0_-10px_30px_-18px_rgba(0,0,0,0.85)]"
       >
         <div className="grid grid-cols-6 gap-0.5 max-w-lg mx-auto">
           {mobileTabLink("/", "Studio 1", Video)}

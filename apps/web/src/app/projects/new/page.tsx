@@ -364,13 +364,13 @@ export default function NewProjectPage() {
         <ArrowLeft className="w-3.5 h-3.5" /> Back to Studio
       </Link>
 
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cf-moss border border-cf-accent/35 text-[10px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
+      <div className="cf-hero-card">
+        <div className="relative z-10 space-y-2">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/40 text-[11px] font-semibold text-cf-accent uppercase tracking-wider">
             <Scissors className="w-3 h-3" />
             Zero-Loss Ingest Pipeline
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-[-0.03em] text-cf-text">
             Import &amp; Pre-Trim Video
           </h1>
           <p className="text-sm text-cf-muted max-w-2xl">

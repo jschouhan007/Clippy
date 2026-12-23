@@ -220,14 +220,14 @@ export default function Studio3HubPage() {
   return (
     <div className="space-y-7 cf-animate-enter">
       {/* Studio 3 Hero */}
-      <div className="relative overflow-hidden rounded-3xl border border-cf-border/90 bg-gradient-to-br from-cf-panel via-cf-panel to-cf-moss/45 p-6 sm:p-7 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.65)]">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="cf-hero-card">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-2 max-w-3xl">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/35 text-[11px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/40 text-[11px] font-semibold text-cf-accent uppercase tracking-wider">
               <BookOpen className="w-3 h-3" />
               Creator Studio No. 3 · Manhwa Story Studio
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-[-0.03em] text-cf-text">
               Chapter Link to Narrated 9:16 Story Reel
             </h1>
             <p className="text-sm text-cf-muted leading-relaxed">

@@ -58,10 +58,10 @@ export default function PresetsPage() {
 
   return (
     <div className="space-y-6 cf-animate-enter">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-cf-border/80">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text flex items-center gap-3">
-            <span className="p-2.5 rounded-2xl bg-cf-moss border border-cf-accent/35 text-cf-accent">
+      <div className="cf-hero-card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="relative z-10">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-[-0.03em] text-cf-text flex items-center gap-3">
+            <span className="p-2.5 rounded-2xl bg-cf-moss border border-cf-accent/40 text-cf-accent">
               <Palette className="w-5 h-5" />
             </span>
             Creator Style Presets
@@ -71,7 +71,7 @@ export default function PresetsPage() {
           </p>
         </div>
 
-        <Button onClick={() => setShowModal(true)} size="lg" className="self-start">
+        <Button onClick={() => setShowModal(true)} size="lg" className="relative z-10 self-start">
           <Plus className="w-4 h-4" />
           New / Import Preset
         </Button>

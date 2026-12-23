@@ -18,13 +18,13 @@ export const Button: React.FC<ButtonProps> = ({
 
   const variants = {
     primary:
-      "bg-cf-accent hover:bg-cf-accent/90 active:bg-cf-accent/85 text-cf-accent-ink font-semibold shadow-[0_1px_0_0_rgba(255,255,255,0.28)_inset,0_6px_18px_-6px_rgb(var(--cf-accent)/0.55)] hover:shadow-[0_1px_0_0_rgba(255,255,255,0.32)_inset,0_8px_24px_-6px_rgb(var(--cf-accent)/0.65)]",
+      "bg-gradient-to-r from-cf-accent to-[#82f5ad] hover:brightness-105 text-cf-accent-ink font-semibold shadow-[0_1px_0_0_rgba(255,255,255,0.38)_inset,0_6px_20px_-6px_rgb(var(--cf-accent)/0.55)] hover:shadow-[0_1px_0_0_rgba(255,255,255,0.42)_inset,0_10px_26px_-6px_rgb(var(--cf-accent)/0.68)]",
     secondary:
-      "bg-cf-raised/90 hover:bg-cf-raised-hover text-cf-text border border-cf-border/90 hover:border-cf-accent/40 shadow-sm",
+      "bg-cf-raised/85 hover:bg-cf-raised-hover text-cf-text border border-cf-border/85 hover:border-cf-accent/45 shadow-[0_1px_0_0_rgba(255,255,255,0.04)_inset]",
     danger:
-      "bg-cf-error/15 hover:bg-cf-error/25 text-cf-error border border-cf-error/35 focus-visible:ring-cf-error/50",
+      "bg-cf-error/14 hover:bg-cf-error/24 text-cf-error border border-cf-error/35 focus-visible:ring-cf-error/50",
     ghost:
-      "bg-transparent hover:bg-cf-raised/75 text-cf-muted hover:text-cf-text",
+      "bg-transparent hover:bg-cf-raised/70 text-cf-muted hover:text-cf-text",
   };
 
   const sizes = {

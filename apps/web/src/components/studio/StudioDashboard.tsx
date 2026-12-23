@@ -16,6 +16,7 @@ import {
   Scissors,
   Cpu,
   Mic,
+  BookOpen,
   ArrowRight,
   Sparkles,
 } from "lucide-react";
@@ -129,36 +130,88 @@ export const StudioDashboard: React.FC = () => {
   return (
     <div className="space-y-7 cf-animate-enter">
       {/* Hero Header */}
-      <div className="relative overflow-hidden rounded-3xl border border-cf-border/90 bg-gradient-to-br from-cf-panel via-cf-panel to-cf-moss/45 p-6 sm:p-7 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.65)]">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-          <div className="space-y-2 max-w-2xl">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/35 text-[11px] font-mono font-semibold text-cf-accent uppercase tracking-wider">
+      <div className="cf-hero-card">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-2.5 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cf-moss border border-cf-accent/40 text-[11px] font-semibold text-cf-accent uppercase tracking-wider">
               <Sparkles className="w-3 h-3" />
-              ClipCat Offline Studio
+              ClipCat Creative Suite
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-cf-text">
-              Turn Long Videos Into Viral Shorts
+            <h1 className="text-2xl sm:text-4xl font-extrabold tracking-[-0.035em] text-cf-text leading-[1.12]">
+              Turn Long Videos &amp; Manhwa Into Viral Shorts
             </h1>
             <p className="text-sm text-cf-muted leading-relaxed">
-              100% local AI video clipping with GPU hardware acceleration, pre-process range trimming, active speaker framing &amp; non-blocking background workers.
+              Zero-cost, creator-first AI clipping, neural voiceover storytelling, and chapter-to-reel automation — running smoothly on PC, Colab/Kaggle GPU, and Android.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <Link href="/studio-2">
+            <Link href="/studio-3">
               <Button variant="secondary" size="lg">
-                <Mic className="w-4 h-4 text-cf-accent" />
-                Studio 2 · AI Narrator
+                <BookOpen className="w-4 h-4 text-cf-accent" />
+                Studio 3 · Manhwa
               </Button>
             </Link>
             <Link href="/projects/new">
               <Button size="lg">
                 <Plus className="w-4 h-4" />
-                Import &amp; Trim Local Video
+                Import &amp; Trim Video
               </Button>
             </Link>
           </div>
         </div>
+      </div>
+
+      {/* 3-Studio Quick Switcher */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <Link href="/projects/new" className="group">
+          <Card hover className="p-4 flex items-center gap-3.5 h-full">
+            <div className="w-10 h-10 rounded-2xl bg-cf-moss border border-cf-accent/40 flex items-center justify-center text-cf-accent shrink-0 group-hover:scale-105 transition-transform">
+              <Scissors className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-cf-text group-hover:text-cf-accent transition-colors">
+                Studio 1 · Viral Video Clips
+              </div>
+              <div className="text-[11px] text-cf-dim truncate">
+                Auto-highlight, speaker reframe &amp; captions
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-cf-dim group-hover:text-cf-accent group-hover:translate-x-0.5 transition-all shrink-0" />
+          </Card>
+        </Link>
+        <Link href="/studio-2" className="group">
+          <Card hover className="p-4 flex items-center gap-3.5 h-full">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center text-emerald-400 shrink-0 group-hover:scale-105 transition-transform">
+              <Mic className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-cf-text group-hover:text-emerald-400 transition-colors">
+                Studio 2 · AI Narrator Reels
+              </div>
+              <div className="text-[11px] text-cf-dim truncate">
+                Retention script + neural voiceover + cuts
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-cf-dim group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+          </Card>
+        </Link>
+        <Link href="/studio-3" className="group">
+          <Card hover className="p-4 flex items-center gap-3.5 h-full">
+            <div className="w-10 h-10 rounded-2xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center text-sky-400 shrink-0 group-hover:scale-105 transition-transform">
+              <BookOpen className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-cf-text group-hover:text-sky-400 transition-colors">
+                Studio 3 · Manhwa Story Studio
+              </div>
+              <div className="text-[11px] text-cf-dim truncate">
+                Chapter URL, Free Crop &amp; Hindi/EN narration
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-cf-dim group-hover:text-sky-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+          </Card>
+        </Link>
       </div>
 
       {/* Hardware & Telemetry Bento Strip */}

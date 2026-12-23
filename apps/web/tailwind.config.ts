@@ -11,10 +11,8 @@ const config: Config = {
     extend: {
       fontFamily: {
         sans: [
-          '"Segoe UI Variable Text"',
-          '"Segoe UI Variable"',
           '"Plus Jakarta Sans"',
-          '"Nunito Sans"',
+          '"Segoe UI Variable Text"',
           '"Segoe UI"',
           "ui-sans-serif",
           "system-ui",
@@ -23,17 +21,15 @@ const config: Config = {
           "sans-serif",
         ],
         display: [
-          '"Segoe UI Variable Display"',
-          '"Segoe UI Variable Text"',
           '"Plus Jakarta Sans"',
+          '"Segoe UI Variable Display"',
           '"Segoe UI"',
           "ui-sans-serif",
           "system-ui",
           "sans-serif",
         ],
         mono: [
-          '"Segoe UI Variable Small"',
-          '"Segoe UI Variable Text"',
+          '"Plus Jakarta Sans"',
           '"Segoe UI"',
           "ui-sans-serif",
           "system-ui",
