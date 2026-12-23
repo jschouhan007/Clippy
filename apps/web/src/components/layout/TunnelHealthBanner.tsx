@@ -238,8 +238,11 @@ export const TunnelHealthBanner: React.FC<{
   };
 
   const notebooks =
-    typeof window !== "undefined" ? getSavedNotebookLinks() : { colab: "", kaggle: "" };
-  const primaryNotebook = notebooks.colab || notebooks.kaggle;
+    typeof window !== "undefined"
+      ? getSavedNotebookLinks()
+      : { colab: "", kaggle: "", colabCpu: "", kaggleCpu: "" };
+  const primaryNotebook =
+    notebooks.colab || notebooks.kaggle || notebooks.colabCpu || notebooks.kaggleCpu;
 
   return (
     <>

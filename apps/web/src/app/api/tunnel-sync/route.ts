@@ -12,6 +12,8 @@ interface SyncState {
   notebooks?: {
     colab?: string;
     kaggle?: string;
+    colabCpu?: string;
+    kaggleCpu?: string;
   };
   youtubeClientId?: string;
   youtubeHistory?: Array<{
@@ -295,6 +297,14 @@ export async function POST(req: Request) {
         body.notebooks?.kaggle !== undefined
           ? String(body.notebooks.kaggle || "").trim()
           : existing?.notebooks?.kaggle || "",
+      colabCpu:
+        body.notebooks?.colabCpu !== undefined
+          ? String(body.notebooks.colabCpu || "").trim()
+          : existing?.notebooks?.colabCpu || "",
+      kaggleCpu:
+        body.notebooks?.kaggleCpu !== undefined
+          ? String(body.notebooks.kaggleCpu || "").trim()
+          : existing?.notebooks?.kaggleCpu || "",
     };
 
     const nextYoutubeClientId =
@@ -348,7 +358,9 @@ export async function POST(req: Request) {
     const nextState: SyncState = {
       ...(nextUrl ? { url: nextUrl } : {}),
       ...(nextToken ? { token: nextToken } : {}),
-      ...(nextNotebooks.colab || nextNotebooks.kaggle ? { notebooks: nextNotebooks } : {}),
+      ...(nextNotebooks.colab || nextNotebooks.kaggle || nextNotebooks.colabCpu || nextNotebooks.kaggleCpu
+        ? { notebooks: nextNotebooks }
+        : {}),
       ...(nextYoutubeClientId ? { youtubeClientId: nextYoutubeClientId } : {}),
       ...(nextYoutubeHistory.length > 0 ? { youtubeHistory: nextYoutubeHistory } : {}),
       ...(nextYoutubeQuota ? { youtubeQuota: nextYoutubeQuota } : {}),

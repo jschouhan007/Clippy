@@ -11,6 +11,8 @@ export const FOLDER_PREFS_STORAGE_KEY = "clipcat.download_folder_prefs.v1";
 export interface SavedNotebookLinks {
   colab: string;
   kaggle: string;
+  colabCpu: string;
+  kaggleCpu: string;
 }
 
 export interface SmartConnectParsed {
@@ -52,17 +54,21 @@ export function normalizeNotebookUrl(raw: string): string | null {
 }
 
 export function getSavedNotebookLinks(): SavedNotebookLinks {
-  if (typeof window === "undefined") return { colab: "", kaggle: "" };
+  if (typeof window === "undefined") {
+    return { colab: "", kaggle: "", colabCpu: "", kaggleCpu: "" };
+  }
   try {
     const raw = window.localStorage.getItem(NOTEBOOK_LINKS_STORAGE_KEY);
-    if (!raw) return { colab: "", kaggle: "" };
+    if (!raw) return { colab: "", kaggle: "", colabCpu: "", kaggleCpu: "" };
     const parsed = JSON.parse(raw) as Partial<SavedNotebookLinks>;
     return {
       colab: normalizeNotebookUrl(parsed.colab || "") || "",
       kaggle: normalizeNotebookUrl(parsed.kaggle || "") || "",
+      colabCpu: normalizeNotebookUrl(parsed.colabCpu || "") || "",
+      kaggleCpu: normalizeNotebookUrl(parsed.kaggleCpu || "") || "",
     };
   } catch {
-    return { colab: "", kaggle: "" };
+    return { colab: "", kaggle: "", colabCpu: "", kaggleCpu: "" };
   }
 }
 
@@ -234,9 +240,11 @@ export function applySyncPayload(payload: ClipCatSyncPayload): string[] {
   if (payload.notebooks) {
     const colab = normalizeNotebookUrl(payload.notebooks.colab || "") || "";
     const kaggle = normalizeNotebookUrl(payload.notebooks.kaggle || "") || "";
-    if (colab || kaggle) {
-      saveNotebookLinks({ colab, kaggle });
-      applied.push("GPU Notebook Links");
+    const colabCpu = normalizeNotebookUrl(payload.notebooks.colabCpu || "") || "";
+    const kaggleCpu = normalizeNotebookUrl(payload.notebooks.kaggleCpu || "") || "";
+    if (colab || kaggle || colabCpu || kaggleCpu) {
+      saveNotebookLinks({ colab, kaggle, colabCpu, kaggleCpu });
+      applied.push("Notebook Links");
     }
   }
   if (payload.remoteUrl && payload.remoteToken) {
@@ -319,7 +327,9 @@ export function importFullBackupJson(rawText: string): string[] {
   if (parsed.notebooks) {
     const colab = normalizeNotebookUrl(parsed.notebooks.colab || "") || "";
     const kaggle = normalizeNotebookUrl(parsed.notebooks.kaggle || "") || "";
-    saveNotebookLinks({ colab, kaggle });
+    const colabCpu = normalizeNotebookUrl(parsed.notebooks.colabCpu || "") || "";
+    const kaggleCpu = normalizeNotebookUrl(parsed.notebooks.kaggleCpu || "") || "";
+    saveNotebookLinks({ colab, kaggle, colabCpu, kaggleCpu });
     applied.push("Notebook Links");
   }
   if (typeof parsed.youtubeClientId === "string" && parsed.youtubeClientId.trim()) {

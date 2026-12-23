@@ -31,6 +31,8 @@ export interface CloudSyncState {
   notebooks?: {
     colab?: string;
     kaggle?: string;
+    colabCpu?: string;
+    kaggleCpu?: string;
   };
   youtubeClientId?: string;
   youtubeHistory?: YouTubeUploadHistoryItem[];
@@ -134,7 +136,9 @@ export function collectLocalSettingsBundle(): Omit<CloudSyncState, "updatedAt" |
   const a11yPrefs = getA11yPrefs();
 
   return {
-    ...(notebooks.colab || notebooks.kaggle ? { notebooks } : {}),
+    ...(notebooks.colab || notebooks.kaggle || notebooks.colabCpu || notebooks.kaggleCpu
+      ? { notebooks }
+      : {}),
     ...(youtubeClientId ? { youtubeClientId } : {}),
     ...(youtubeHistory.length > 0 ? { youtubeHistory } : {}),
     ...(youtubeQuota ? { youtubeQuota } : {}),
@@ -332,19 +336,26 @@ export async function pullTunnelFromCloud(opts?: {
         updatedSettings.push("Tunnel");
       }
 
-      // 2. Saved Colab / Kaggle Notebook Links
+      // 2. Saved Colab / Kaggle Notebook Links (GPU T4 + CPU backups)
       if (state.notebooks) {
         const curNb = getSavedNotebookLinks();
         const nextColab = normalizeNotebookUrl(state.notebooks.colab || "") || "";
         const nextKaggle = normalizeNotebookUrl(state.notebooks.kaggle || "") || "";
-        if (
-          (nextColab || nextKaggle) &&
-          (opts?.force || isNewer || (!curNb.colab && !curNb.kaggle)) &&
-          (nextColab !== curNb.colab || nextKaggle !== curNb.kaggle)
-        ) {
+        const nextColabCpu = normalizeNotebookUrl(state.notebooks.colabCpu || "") || "";
+        const nextKaggleCpu = normalizeNotebookUrl(state.notebooks.kaggleCpu || "") || "";
+        const hasAnyIncoming = Boolean(nextColab || nextKaggle || nextColabCpu || nextKaggleCpu);
+        const hasAnyLocal = Boolean(curNb.colab || curNb.kaggle || curNb.colabCpu || curNb.kaggleCpu);
+        const nbChanged =
+          nextColab !== curNb.colab ||
+          nextKaggle !== curNb.kaggle ||
+          nextColabCpu !== curNb.colabCpu ||
+          nextKaggleCpu !== curNb.kaggleCpu;
+        if (hasAnyIncoming && (opts?.force || isNewer || !hasAnyLocal) && nbChanged) {
           saveNotebookLinks({
             colab: nextColab || curNb.colab,
             kaggle: nextKaggle || curNb.kaggle,
+            colabCpu: nextColabCpu || curNb.colabCpu,
+            kaggleCpu: nextKaggleCpu || curNb.kaggleCpu,
           });
           updatedNotebooks = true;
           updatedSettings.push("Notebooks");

@@ -83,10 +83,28 @@ export const CommandPalette: React.FC<{
     if (notebooks.kaggle) {
       list.push({
         id: "open-kaggle",
-        label: "Launch Saved Kaggle Notebook",
+        label: "Launch Saved Kaggle T4 Notebook",
         group: "Notebooks",
         icon: ExternalLink,
         run: () => window.open(notebooks.kaggle, "_blank", "noopener,noreferrer"),
+      });
+    }
+    if (notebooks.colabCpu) {
+      list.push({
+        id: "open-colab-cpu",
+        label: "Launch Saved CPU Colab Notebook",
+        group: "Notebooks",
+        icon: ExternalLink,
+        run: () => window.open(notebooks.colabCpu, "_blank", "noopener,noreferrer"),
+      });
+    }
+    if (notebooks.kaggleCpu) {
+      list.push({
+        id: "open-kaggle-cpu",
+        label: "Launch Saved CPU Kaggle Notebook",
+        group: "Notebooks",
+        icon: ExternalLink,
+        run: () => window.open(notebooks.kaggleCpu, "_blank", "noopener,noreferrer"),
       });
     }
     if (onOpenFolderSetup) {

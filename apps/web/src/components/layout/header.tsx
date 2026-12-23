@@ -95,9 +95,16 @@ export const Header: React.FC = () => {
   const [colabToken, setColabToken] = useState("");
   const [colabBusy, setColabBusy] = useState(false);
   const [colabMessage, setColabMessage] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  const [savedNotebooks, setSavedNotebooks] = useState<SavedNotebookLinks>({ colab: "", kaggle: "" });
+  const [savedNotebooks, setSavedNotebooks] = useState<SavedNotebookLinks>({
+    colab: "",
+    kaggle: "",
+    colabCpu: "",
+    kaggleCpu: "",
+  });
   const [colabNotebookInput, setColabNotebookInput] = useState("");
   const [kaggleNotebookInput, setKaggleNotebookInput] = useState("");
+  const [colabCpuNotebookInput, setColabCpuNotebookInput] = useState("");
+  const [kaggleCpuNotebookInput, setKaggleCpuNotebookInput] = useState("");
   const [editingNotebooks, setEditingNotebooks] = useState(true);
   const [notebookFeedback, setNotebookFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [showPalette, setShowPalette] = useState(false);
@@ -145,7 +152,9 @@ export const Header: React.FC = () => {
     setSavedNotebooks(loadedLinks);
     setColabNotebookInput(loadedLinks.colab);
     setKaggleNotebookInput(loadedLinks.kaggle);
-    if (loadedLinks.colab || loadedLinks.kaggle) {
+    setColabCpuNotebookInput(loadedLinks.colabCpu);
+    setKaggleCpuNotebookInput(loadedLinks.kaggleCpu);
+    if (loadedLinks.colab || loadedLinks.kaggle || loadedLinks.colabCpu || loadedLinks.kaggleCpu) {
       setEditingNotebooks(false);
     }
     const a11y = getA11yPrefs();
@@ -182,7 +191,9 @@ export const Header: React.FC = () => {
       setSavedNotebooks(next);
       setColabNotebookInput(next.colab);
       setKaggleNotebookInput(next.kaggle);
-      if (next.colab || next.kaggle) setEditingNotebooks(false);
+      setColabCpuNotebookInput(next.colabCpu);
+      setKaggleCpuNotebookInput(next.kaggleCpu);
+      if (next.colab || next.kaggle || next.colabCpu || next.kaggleCpu) setEditingNotebooks(false);
     };
     const onBrandKitChanged = () => {
       const next = getBrandKit();
@@ -341,15 +352,25 @@ export const Header: React.FC = () => {
   const handleSaveNotebooks = () => {
     const colab = normalizeNotebookUrl(colabNotebookInput);
     const kaggle = normalizeNotebookUrl(kaggleNotebookInput);
+    const colabCpu = normalizeNotebookUrl(colabCpuNotebookInput);
+    const kaggleCpu = normalizeNotebookUrl(kaggleCpuNotebookInput);
     if (colab === null) {
-      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) Google Colab notebook link." });
+      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) Google Colab T4 notebook link." });
       return;
     }
     if (kaggle === null) {
-      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) Kaggle notebook link." });
+      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) Kaggle T4 notebook link." });
       return;
     }
-    const next: SavedNotebookLinks = { colab, kaggle };
+    if (colabCpu === null) {
+      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) CPU Colab notebook link." });
+      return;
+    }
+    if (kaggleCpu === null) {
+      setNotebookFeedback({ kind: "err", text: "Enter a valid http(s) CPU Kaggle notebook link." });
+      return;
+    }
+    const next: SavedNotebookLinks = { colab, kaggle, colabCpu, kaggleCpu };
     try {
       saveNotebookLinks(next);
     } catch {
@@ -359,13 +380,18 @@ export const Header: React.FC = () => {
     setSavedNotebooks(next);
     setColabNotebookInput(colab);
     setKaggleNotebookInput(kaggle);
-    setEditingNotebooks(!(colab || kaggle));
+    setColabCpuNotebookInput(colabCpu);
+    setKaggleCpuNotebookInput(kaggleCpu);
+    setEditingNotebooks(!(colab || kaggle || colabCpu || kaggleCpu));
     if (getSavedSyncSecret()) {
       void pushTunnelToCloud({ notebooks: next });
     }
     setNotebookFeedback({
       kind: "ok",
-      text: colab || kaggle ? "Notebook links saved permanently in this browser." : "Cleared saved notebook links.",
+      text:
+        colab || kaggle || colabCpu || kaggleCpu
+          ? "Notebook links saved & synced across devices."
+          : "Cleared saved notebook links.",
     });
   };
 
@@ -522,6 +548,8 @@ export const Header: React.FC = () => {
   const handleEditNotebooks = () => {
     setColabNotebookInput(savedNotebooks.colab);
     setKaggleNotebookInput(savedNotebooks.kaggle);
+    setColabCpuNotebookInput(savedNotebooks.colabCpu);
+    setKaggleCpuNotebookInput(savedNotebooks.kaggleCpu);
     setEditingNotebooks(true);
     setNotebookFeedback(null);
   };
@@ -971,7 +999,7 @@ export const Header: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-[11px] font-semibold text-cf-text">
-                        Saved GPU Notebook Links
+                        Saved Notebook Links (GPU T4 + CPU Backups)
                       </div>
                       <div className="text-[10px] text-cf-dim">
                         Persists across restarts so you can open notebooks &amp; start the backend in one click
@@ -1016,13 +1044,43 @@ export const Header: React.FC = () => {
                       </label>
                       <label className="space-y-1">
                         <span className="text-[10px] font-mono uppercase text-cf-muted">
-                          Kaggle Notebook Link
+                          Kaggle T4 Notebook Link
                         </span>
                         <input
                           type="url"
                           value={kaggleNotebookInput}
                           onChange={(e) => {
                             setKaggleNotebookInput(e.target.value);
+                            setNotebookFeedback(null);
+                          }}
+                          placeholder="https://www.kaggle.com/code/..."
+                          className="w-full px-3 py-2 rounded-lg bg-cf-panel border border-cf-border text-cf-text font-mono text-[11px] focus:outline-none focus:border-cf-accent"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[10px] font-mono uppercase text-cf-muted">
+                          CPU Colab Notebook Link (When T4 Busy)
+                        </span>
+                        <input
+                          type="url"
+                          value={colabCpuNotebookInput}
+                          onChange={(e) => {
+                            setColabCpuNotebookInput(e.target.value);
+                            setNotebookFeedback(null);
+                          }}
+                          placeholder="https://colab.research.google.com/drive/..."
+                          className="w-full px-3 py-2 rounded-lg bg-cf-panel border border-cf-border text-cf-text font-mono text-[11px] focus:outline-none focus:border-cf-accent"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[10px] font-mono uppercase text-cf-muted">
+                          CPU Kaggle Notebook Link (When T4 Busy)
+                        </span>
+                        <input
+                          type="url"
+                          value={kaggleCpuNotebookInput}
+                          onChange={(e) => {
+                            setKaggleCpuNotebookInput(e.target.value);
                             setNotebookFeedback(null);
                           }}
                           placeholder="https://www.kaggle.com/code/..."
@@ -1081,7 +1139,67 @@ export const Header: React.FC = () => {
                         </a>
                       ) : (
                         <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel/60 border border-dashed border-cf-border text-[11px] text-cf-dim">
-                          <span>No Kaggle notebook link saved yet.</span>
+                          <span>No Kaggle T4 notebook link saved yet.</span>
+                          <button
+                            type="button"
+                            onClick={handleEditNotebooks}
+                            className="text-cf-accent hover:underline cursor-pointer shrink-0"
+                          >
+                            Add link
+                          </button>
+                        </div>
+                      )}
+
+                      {savedNotebooks.colabCpu ? (
+                        <a
+                          href={savedNotebooks.colabCpu}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel border border-cf-border hover:border-cf-accent/60 hover:bg-cf-moss/35 transition-colors group"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-mono uppercase text-cf-muted">
+                              CPU Colab Notebook
+                            </div>
+                            <div className="text-[11px] font-mono text-cf-accent truncate group-hover:underline">
+                              {savedNotebooks.colabCpu}
+                            </div>
+                          </div>
+                          <ExternalLink className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+                        </a>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel/60 border border-dashed border-cf-border text-[11px] text-cf-dim">
+                          <span>No CPU Colab notebook link saved yet.</span>
+                          <button
+                            type="button"
+                            onClick={handleEditNotebooks}
+                            className="text-cf-accent hover:underline cursor-pointer shrink-0"
+                          >
+                            Add link
+                          </button>
+                        </div>
+                      )}
+
+                      {savedNotebooks.kaggleCpu ? (
+                        <a
+                          href={savedNotebooks.kaggleCpu}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel border border-cf-border hover:border-cf-accent/60 hover:bg-cf-moss/35 transition-colors group"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-mono uppercase text-cf-muted">
+                              CPU Kaggle Notebook
+                            </div>
+                            <div className="text-[11px] font-mono text-cf-accent truncate group-hover:underline">
+                              {savedNotebooks.kaggleCpu}
+                            </div>
+                          </div>
+                          <ExternalLink className="w-3.5 h-3.5 text-cf-accent shrink-0" />
+                        </a>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cf-panel/60 border border-dashed border-cf-border text-[11px] text-cf-dim">
+                          <span>No CPU Kaggle notebook link saved yet.</span>
                           <button
                             type="button"
                             onClick={handleEditNotebooks}
