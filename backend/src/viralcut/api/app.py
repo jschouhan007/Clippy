@@ -138,8 +138,13 @@ def create_app() -> FastAPI:
         return response
 
     # Outermost CORS middleware: handles OPTIONS preflight & decorates 401/403 responses
+    extra_origins = [
+        o.strip().rstrip("/")
+        for o in os.environ.get("VIRALCUT_CORS_ORIGINS", "").split(",")
+        if o.strip()
+    ]
     cors_regex = (
-        r"^(http://(localhost|127\.0\.0\.1)(:\d+)?|https://[a-z0-9-]+\.trycloudflare\.com)$"
+        r"^(http://(localhost|127\.0\.0\.1)(:\d+)?|https://[a-z0-9-]+(\.[a-z0-9-]+)*\.vercel\.app|https://[a-z0-9-]+\.trycloudflare\.com)$"
         if remote_token
         else r"^http://(localhost|127\.0\.0\.1)(:\d+)?$"
     )
@@ -148,11 +153,13 @@ def create_app() -> FastAPI:
         allow_origins=[
             "http://localhost:3000",
             "http://127.0.0.1:3000",
+            *extra_origins,
         ],
         allow_origin_regex=cors_regex,
         allow_credentials=not bool(remote_token),
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
     app.include_router(api_router)

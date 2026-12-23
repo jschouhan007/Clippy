@@ -64,6 +64,7 @@ export const TunnelHealthBanner: React.FC<{
       if (!cfg) return;
       fetch(`${cfg.url}/api/v1/health`, {
         method: "GET",
+        headers: { Authorization: `Bearer ${cfg.token}` },
         cache: "no-store",
       }).catch(() => {});
     }, 70000);
