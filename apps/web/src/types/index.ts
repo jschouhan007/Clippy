@@ -1143,6 +1143,7 @@ export interface Studio3Settings {
   target_duration_sec: number;
   language: Studio3Language;
   voice_id: string;
+  enable_voice?: boolean;
   voice_engine: string;
   voice_speed: number;
   voice_pitch_semitones: number;
@@ -1328,6 +1329,7 @@ export interface Studio3NarrationScript {
   character_voices: Record<string, string>;
   pronunciation_dict: Record<string, string>;
   voice_id: string;
+  enable_voice?: boolean;
   voice_engine: string;
   voice_speed: number;
   voice_pitch_semitones: number;
@@ -1646,6 +1648,7 @@ export interface PickerSelectionDocument {
   character_names?: string;
   custom_instruction?: string;
   voice_id: string;
+  enable_voice?: boolean;
   voice_engine: string;
   voice_speed: number;
   voice_pitch_semitones: number;

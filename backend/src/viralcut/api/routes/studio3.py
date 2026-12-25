@@ -1557,6 +1557,7 @@ def put_selection_route(
         "character_names",
         "custom_instruction",
         "voice_id",
+        "enable_voice",
         "voice_engine",
         "voice_speed",
         "voice_pitch_semitones",
@@ -1598,7 +1599,8 @@ def put_selection_route(
             it.word_timings = []
 
     saved = save_selection(job_id, sel, settings)
-    slots, total_s = compute_selection_timeline_math(saved.items)
+    eff_voice_on = bool(getattr(saved, "enable_voice", True)) and str(saved.voice_id or "").strip().lower() != "none"
+    slots, total_s = compute_selection_timeline_math(saved.items, enable_voice=eff_voice_on)
     return {
         "selection": saved.model_dump(mode="json"),
         "estimated_duration_s": total_s,
@@ -1665,7 +1667,8 @@ def bulk_patch_selection_items_route(
         raise HTTPException(status_code=404, detail="None of the requested panel_ids are in the selection.")
 
     saved = save_selection(job_id, sel, settings)
-    slots, total_s = compute_selection_timeline_math(saved.items)
+    eff_voice_on = bool(getattr(saved, "enable_voice", True)) and str(saved.voice_id or "").strip().lower() != "none"
+    slots, total_s = compute_selection_timeline_math(saved.items, enable_voice=eff_voice_on)
     return {
         "updated_count": updated_count,
         "selection": saved.model_dump(mode="json"),
@@ -1740,7 +1743,8 @@ def patch_selection_item_route(
         item.voice_direction = clean_vd
 
     saved = save_selection(job_id, sel, settings)
-    slots, total_s = compute_selection_timeline_math(saved.items)
+    eff_voice_on = bool(getattr(saved, "enable_voice", True)) and str(saved.voice_id or "").strip().lower() != "none"
+    slots, total_s = compute_selection_timeline_math(saved.items, enable_voice=eff_voice_on)
     return {
         "selection": saved.model_dump(mode="json"),
         "estimated_duration_s": total_s,
@@ -1834,6 +1838,7 @@ def _launch_picker_render_job(job_id: str, body: PickerRenderRequest, settings: 
                 render_selection_reel(
                     job_id,
                     preview_mode=body.preview_mode,
+                    enable_voice=body.enable_voice,
                     burn_captions=body.burn_captions,
                     caption_style=body.caption_style,
                     caption_font_name=body.caption_font_name,

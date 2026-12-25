@@ -1430,6 +1430,7 @@ export const api = {
       character_names: string;
       custom_instruction: string;
       voice_id: string;
+      enable_voice: boolean;
       voice_engine: string;
       voice_speed: number;
       voice_pitch_semitones: number;
@@ -1534,6 +1535,7 @@ export const api = {
   previewStudio3PickerReel: (
     jobId: string,
     payload: {
+      enable_voice?: boolean;
       burn_captions?: boolean;
       caption_style?: import("@/types").Studio3CaptionStyleMode;
       caption_font_name?: string;
@@ -1557,6 +1559,7 @@ export const api = {
   renderStudio3PickerReel: (
     jobId: string,
     payload: {
+      enable_voice?: boolean;
       burn_captions?: boolean;
       caption_style?: import("@/types").Studio3CaptionStyleMode;
       caption_font_name?: string;

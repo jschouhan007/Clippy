@@ -140,6 +140,7 @@ class Studio3Settings(BaseModel):
     target_duration_sec: int = Field(default=45, ge=15, le=180)
     language: Studio3Language = "en"
     voice_id: str = "male_deep"
+    enable_voice: bool = True
     voice_engine: str = "auto"
     voice_speed: float = Field(default=1.04, ge=0.75, le=1.50)
     voice_pitch_semitones: float = Field(default=0.0, ge=-6.0, le=6.0)
@@ -370,6 +371,7 @@ class NarrationScript(BaseModel):
     character_voices: dict[str, str] = Field(default_factory=dict)
     pronunciation_dict: dict[str, str] = Field(default_factory=dict)
     voice_id: str = "male_deep"
+    enable_voice: bool = True
     voice_engine: str = "auto"
     voice_speed: float = Field(default=1.04, ge=0.75, le=1.50)
     voice_pitch_semitones: float = Field(default=0.0, ge=-6.0, le=6.0)
@@ -395,6 +397,7 @@ class Studio3RegenLineRequest(BaseModel):
 
 class Studio3SynthesizeRequest(BaseModel):
     voice_id: str | None = None
+    enable_voice: bool | None = None
     voice_engine: str | None = None
     voice_speed: float | None = Field(default=None, ge=0.75, le=1.50)
     voice_pitch_semitones: float | None = Field(default=None, ge=-6.0, le=6.0)
@@ -791,6 +794,7 @@ class PanelSelectionDocument(BaseModel):
     character_names: str = ""
     custom_instruction: str = ""
     voice_id: str = "male_deep"
+    enable_voice: bool = True
     voice_engine: str = "auto"
     voice_speed: float = Field(default=1.04, ge=0.75, le=1.50)
     voice_pitch_semitones: float = Field(default=0.0, ge=-6.0, le=6.0)
@@ -827,6 +831,7 @@ class PickerSelectionUpdateRequest(BaseModel):
     character_names: str | None = None
     custom_instruction: str | None = None
     voice_id: str | None = None
+    enable_voice: bool | None = None
     voice_engine: str | None = None
     voice_speed: float | None = Field(default=None, ge=0.75, le=1.50)
     voice_pitch_semitones: float | None = Field(default=None, ge=-6.0, le=6.0)
@@ -912,6 +917,7 @@ class PickerNarrationRequest(BaseModel):
 
 class PickerTtsRequest(BaseModel):
     voice_id: str | None = None
+    enable_voice: bool | None = None
     voice_engine: str | None = None
     voice_speed: float | None = Field(default=None, ge=0.75, le=1.50)
     voice_pitch_semitones: float | None = Field(default=None, ge=-6.0, le=6.0)
@@ -920,6 +926,7 @@ class PickerTtsRequest(BaseModel):
 
 class PickerRenderRequest(BaseModel):
     preview_mode: bool = False
+    enable_voice: bool | None = None
     burn_captions: bool | None = None
     caption_style: CaptionStyleMode | None = None
     caption_font_name: str | None = None

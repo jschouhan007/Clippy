@@ -1019,12 +1019,13 @@ def compute_selection_timeline_math(
     items: list[PanelSelectionItem],
     *,
     padding_s: float = 0.25,
+    enable_voice: bool = True,
 ) -> tuple[list[tuple[float, float]], float]:
     """Compute exact (start_s, duration_s) per panel so panel_duration = max(min_duration_s, audio + pad)."""
     slots: list[tuple[float, float]] = []
     cursor = 0.0
     for it in items:
-        aud_d = float(it.audio_duration_s or 0.0)
+        aud_d = float(it.audio_duration_s or 0.0) if enable_voice else 0.0
         pad = padding_s if aud_d > 0.0 else 0.0
         dur = round(max(float(it.min_duration_s or 1.4), aud_d + pad), 4)
         slots.append((round(cursor, 4), dur))
@@ -1190,6 +1191,7 @@ def render_selection_reel(
     job_id: str,
     *,
     preview_mode: bool = False,
+    enable_voice: bool | None = None,
     burn_captions: bool | None = None,
     caption_style: str | None = None,
     caption_font_name: str | None = None,
@@ -1216,18 +1218,23 @@ def render_selection_reel(
     if sel is None or not sel.items:
         raise PickerError("Select panels before rendering.")
 
-    # Auto-synthesize any missing voiced lines before rendering
-    missing_audio = [
-        it
-        for it in sel.items
-        if (
-            not it.is_silent
-            and (it.narration_text or "").strip()
-            and (not it.audio_path or not Path(it.audio_path).is_file())
-        )
-    ]
-    if missing_audio:
-        sel = synthesize_selection_tts(job_id, settings=cfg)
+    voice_on = bool(
+        getattr(sel, "enable_voice", True) if enable_voice is None else enable_voice
+    ) and (str(sel.voice_id or "").strip().lower() != "none")
+
+    # Auto-synthesize any missing voiced lines before rendering (skipped completely in No Voice mode)
+    if voice_on:
+        missing_audio = [
+            it
+            for it in sel.items
+            if (
+                not it.is_silent
+                and (it.narration_text or "").strip()
+                and (not it.audio_path or not Path(it.audio_path).is_file())
+            )
+        ]
+        if missing_audio:
+            sel = synthesize_selection_tts(job_id, settings=cfg)
 
     eff_cap_style = caption_style or sel.caption_style or "karaoke"
     eff_cap_font = caption_font_name or getattr(sel, "caption_font_name", None)
@@ -1248,7 +1255,7 @@ def render_selection_reel(
         getattr(sel, "progress_bar", True) if progress_bar is None else progress_bar
     )
 
-    slots, total_dur = compute_selection_timeline_math(sel.items)
+    slots, total_dur = compute_selection_timeline_math(sel.items, enable_voice=voice_on)
     out_w, out_h = (540, 960) if preview_mode else (1080, 1920)
     eff_fps = 24 if preview_mode else 30
     ff_threads = get_ffmpeg_thread_cap(getattr(cfg, "ffmpeg_threads", 0) or None)
@@ -1351,9 +1358,9 @@ def render_selection_reel(
                 panel_ids=[item.panel_id],
                 speaker=item_speaker,
                 emotion=item_emo,
-                pause_after_sec=0.25 if item.audio_duration_s > 0 else 0.0,
-                audio_path=item.audio_path,
-                audio_duration=float(item.audio_duration_s or 0.0),
+                pause_after_sec=(0.25 if (voice_on and item.audio_duration_s > 0) else 0.0),
+                audio_path=(item.audio_path if voice_on else None),
+                audio_duration=(float(item.audio_duration_s or 0.0) if voice_on else 0.0),
                 word_timings=item_timings,
                 timing_kind=item.timing_kind,
                 tts_provider=item.tts_provider,
@@ -1532,15 +1539,23 @@ def render_selection_reel(
             comp_f.append(f"[{voice_inp_idx}:a]aresample=48000,aformat=channel_layouts=stereo[avoice]")
             a_parts = ["[avoice]"]
             if music_inp_idx is not None:
-                comp_f.append("[avoice]asplit=2[vmain][vsc]")
-                a_parts[0] = "[vmain]"
-                comp_f.append(
-                    f"[{music_inp_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                    f"volume=0.14[bgm];"
-                    "[bgm][vsc]sidechaincompress=threshold=0.03:ratio=5:"
-                    "attack=15:release=260[bgm_duck]"
-                )
-                a_parts.append("[bgm_duck]")
+                if voice_on:
+                    comp_f.append("[avoice]asplit=2[vmain][vsc]")
+                    a_parts[0] = "[vmain]"
+                    comp_f.append(
+                        f"[{music_inp_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                        f"volume=0.14[bgm];"
+                        "[bgm][vsc]sidechaincompress=threshold=0.03:ratio=5:"
+                        "attack=15:release=260[bgm_duck]"
+                    )
+                    a_parts.append("[bgm_duck]")
+                else:
+                    # No Voice mode: keep music clean and upfront (no sidechain ducking)
+                    comp_f.append(
+                        f"[{music_inp_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                        "volume=0.38[bgm_full]"
+                    )
+                    a_parts.append("[bgm_full]")
             for si, (inp_i, ct_s, cv_vol) in enumerate(sfx_inp_list):
                 ms = max(0, round(ct_s * 1000))
                 comp_f.append(
@@ -1549,7 +1564,10 @@ def render_selection_reel(
                 )
                 a_parts.append(f"[asfx_{si}]")
             if len(a_parts) == 1:
-                comp_f.append(f"{a_parts[0]}loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+                if voice_on:
+                    comp_f.append(f"{a_parts[0]}loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+                else:
+                    comp_f.append(f"{a_parts[0]}anull[aout]")
             else:
                 comp_f.append(
                     f"{''.join(a_parts)}amix=inputs={len(a_parts)}:duration=first:"

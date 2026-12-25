@@ -1264,6 +1264,10 @@ export function PanelPickerWorkspace({
       toast.error("Select panels and generate/write narration first.");
       return;
     }
+    if (selection.enable_voice === false || selection.voice_id === "none") {
+      toast.success("Voice is OFF — skip straight to Render (no TTS needed)!");
+      return;
+    }
     setVoicing(true);
     const skipAlign = selection.caption_style === "none" || selection.burn_captions === false;
     try {
@@ -1295,10 +1299,12 @@ export function PanelPickerWorkspace({
       return;
     }
     const burnCaps = selection.caption_style !== "none" && selection.burn_captions !== false;
+    const voiceOn = selection.enable_voice !== false && selection.voice_id !== "none";
     setRenderingMode(previewMode ? "preview" : "final");
     try {
       const updated = previewMode
         ? await api.previewStudio3PickerReel(job.job_id, {
+            enable_voice: voiceOn,
             burn_captions: burnCaps,
             caption_style: selection.caption_style,
             caption_font_name: selection.caption_font_name,
@@ -1313,6 +1319,7 @@ export function PanelPickerWorkspace({
             progress_bar: selection.progress_bar ?? true,
           })
         : await api.renderStudio3PickerReel(job.job_id, {
+            enable_voice: voiceOn,
             burn_captions: burnCaps,
             caption_style: selection.caption_style,
             caption_font_name: selection.caption_font_name,
@@ -2484,10 +2491,18 @@ export function PanelPickerWorkspace({
                     Voice ({selection.language === "hi" ? "हिन्दी Tone" : selection.language === "hinglish" ? "Hinglish" : "English"})
                   </label>
                   <select
-                    value={selection.voice_id}
-                    onChange={(e) => persistSelection(selection.items, { voice_id: e.target.value })}
+                    value={selection.enable_voice === false ? "none" : selection.voice_id}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "none") {
+                        persistSelection(selection.items, { enable_voice: false });
+                      } else {
+                        persistSelection(selection.items, { enable_voice: true, voice_id: val });
+                      }
+                    }}
                     className="cf-input py-1.5 text-xs mt-0.5"
                   >
+                    <option value="none">No Voice (Skip TTS · Music / Silent Only)</option>
                     {voices.length === 0 ? (
                       <option value={selection.voice_id}>{selection.voice_id}</option>
                     ) : (
@@ -2901,14 +2916,21 @@ export function PanelPickerWorkspace({
                   <div className="cf-step-footer pt-1">
                     <Button
                       size="sm"
-                      disabled={voicing || selectedCount === 0}
+                      disabled={
+                        voicing ||
+                        selectedCount === 0 ||
+                        selection.enable_voice === false ||
+                        selection.voice_id === "none"
+                      }
                       onClick={handleSynthesizeTts}
                       className="w-full"
                     >
                       {voicing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
-                      {voicing
-                        ? "Synthesizing Voice & Syncing Durations..."
-                        : "Step 3: Generate Voice & Sync Durations"}
+                      {selection.enable_voice === false || selection.voice_id === "none"
+                        ? "Voice OFF (Skipped — Jump Straight to Render)"
+                        : voicing
+                          ? "Synthesizing Voice & Syncing Durations..."
+                          : "Step 3: Generate Voice & Sync Durations"}
                     </Button>
                   </div>
                 </div>
@@ -4093,6 +4115,60 @@ export function PanelPickerWorkspace({
                   </div>
                 </div>
               )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-cf-text">
+                    <input
+                      type="checkbox"
+                      checked={selection.enable_voice !== false && selection.voice_id !== "none"}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        persistSelection(selection.items, {
+                          enable_voice: on,
+                          ...(on && selection.voice_id === "none" ? { voice_id: "male_deep" } : {}),
+                        });
+                      }}
+                      className="accent-[#c1fb79]"
+                    />
+                    <span>{selection.enable_voice === false || selection.voice_id === "none" ? "No Voice (OFF)" : "Voice ON"}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-cf-text">
+                    <input
+                      type="checkbox"
+                      checked={selection.burn_captions !== false && selection.caption_style !== "none"}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        persistSelection(selection.items, {
+                          burn_captions: on,
+                          caption_style: on
+                            ? selection.caption_style === "none"
+                              ? "karaoke"
+                              : selection.caption_style
+                            : "none",
+                        });
+                      }}
+                      className="accent-[#c1fb79]"
+                    />
+                    <span>{selection.burn_captions === false || selection.caption_style === "none" ? "No Captions (OFF)" : "Captions ON"}</span>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    persistSelection(selection.items, {
+                      enable_voice: false,
+                      burn_captions: false,
+                      caption_style: "none",
+                    });
+                    toast.success("Set to No Voice + No Captions — ready to render!");
+                  }}
+                  className="text-[10px] font-mono px-2 py-1 rounded-md border border-cf-border bg-cf-surface text-cf-muted hover:text-cf-accent hover:border-cf-accent/60 cursor-pointer transition-colors"
+                  title="Disable both voiceover and captions in one click for music/silent manhwa edits"
+                >
+                  Quick: No Voice + No Captions
+                </button>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <Button
