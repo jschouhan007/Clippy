@@ -115,7 +115,7 @@ class Settings(BaseSettings):
 
     # --- Cloud visual analysis (opt-in per project + privacy gate) -------
     visual_provider: VisualProvider = "openrouter_nemotron"
-    visual_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    visual_model: str = "google/gemma-4-31b-it:free"
     cloud_visual_enabled: bool = False
     cloud_visual_require_project_consent: bool = True
     visual_max_frames_per_request: int = 12

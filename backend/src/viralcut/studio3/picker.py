@@ -47,7 +47,7 @@ from viralcut.core.resources import (
 from viralcut.editing.captions import escape_ffmpeg_filter_path
 from viralcut.fx.color_grading import build_color_grade_filters
 from viralcut.fx.transitions import build_xfade_concat_chains
-from viralcut.studio3.analyzer import run_rapidocr_on_image
+from viralcut.studio3.analyzer import run_rapidocr_on_image, run_vision_ocr_on_image_path
 from viralcut.studio3.audio_fx import ensure_studio3_sfx_library, get_sfx_path, resolve_music_track
 from viralcut.studio3.captions_ass import build_caption_config_for_style, build_studio3_subtitles
 from viralcut.studio3.panels import _compute_panel_metrics, _crop_bgr_to_aspect_focal
@@ -374,30 +374,44 @@ def run_background_ocr_all_panels(
             except Exception:
                 pass
 
-        img = cv2.imread(str(p_path), cv2.IMREAD_COLOR)
-        if img is None:
-            return idx, "failed", "", [], [], ""
-
-        txt, polys, conf = run_rapidocr_on_image(img, slot=idx)
-        raw_lines = [line.strip() for line in (txt or "").split("|") if line.strip()]
+        raw_lines: list[str] = []
         blocks_list: list[OcrBlockRecord] = []
-        if raw_lines and polys and len(raw_lines) == len(polys):
-            paired = [
-                {"poly": polys[k], "text": raw_lines[k], "conf": conf}
-                for k in range(len(raw_lines))
-            ]
-            if rtl:
-                paired.sort(key=lambda d: (round(_bbox_from_polygon(d["poly"])[1] / 40.0), -_bbox_from_polygon(d["poly"])[0]))
+        ocr_engine_used = "rapidocr"
+
+        # 1st/2nd priority: Cloud Vision OCR (google/gemma-4-31b-it:free -> nvidia/nemotron-3.5-super-vl:free)
+        # Falls back seamlessly to local RapidOCR when offline, rate-limited, or local_only=true.
+        cloud_ocr = run_vision_ocr_on_image_path(p_path, settings=cfg)
+        if cloud_ocr is not None:
+            cloud_lines, ocr_engine_used = cloud_ocr
+            raw_lines = [line.strip() for line in cloud_lines if line.strip()]
             blocks_list = [
-                OcrBlockRecord(
-                    text=d["text"],
-                    bbox=_bbox_from_polygon(d["poly"]),
-                    conf=round(max(0.0, min(1.0, float(d["conf"]))), 3),
-                )
-                for d in paired
+                OcrBlockRecord(text=t, bbox=[0, 0, 0, 0], conf=0.96)
+                for t in raw_lines
             ]
-        elif raw_lines:
-            blocks_list = [OcrBlockRecord(text=t, bbox=[0, 0, 0, 0], conf=round(conf, 3)) for t in raw_lines]
+        else:
+            img = cv2.imread(str(p_path), cv2.IMREAD_COLOR)
+            if img is None:
+                return idx, "failed", "", [], [], ""
+
+            txt, polys, conf = run_rapidocr_on_image(img, slot=idx)
+            raw_lines = [line.strip() for line in (txt or "").split("|") if line.strip()]
+            if raw_lines and polys and len(raw_lines) == len(polys):
+                paired = [
+                    {"poly": polys[k], "text": raw_lines[k], "conf": conf}
+                    for k in range(len(raw_lines))
+                ]
+                if rtl:
+                    paired.sort(key=lambda d: (round(_bbox_from_polygon(d["poly"])[1] / 40.0), -_bbox_from_polygon(d["poly"])[0]))
+                blocks_list = [
+                    OcrBlockRecord(
+                        text=d["text"],
+                        bbox=_bbox_from_polygon(d["poly"]),
+                        conf=round(max(0.0, min(1.0, float(d["conf"]))), 3),
+                    )
+                    for d in paired
+                ]
+            elif raw_lines:
+                blocks_list = [OcrBlockRecord(text=t, bbox=[0, 0, 0, 0], conf=round(conf, 3)) for t in raw_lines]
 
         cleaned, sfx_l = clean_ocr_text_lines([b.text for b in blocks_list], keep_sfx=include_sfx)
         raw_joined = " | ".join(b.text for b in blocks_list)
@@ -406,6 +420,7 @@ def run_background_ocr_all_panels(
                 json.dumps(
                     {
                         "sha256": sha,
+                        "engine": ocr_engine_used,
                         "raw_text": raw_joined,
                         "blocks": [b.model_dump(mode="json") for b in blocks_list],
                     },

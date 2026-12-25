@@ -220,11 +220,11 @@ def _call_script_llm(
     if or_key:
         or_base = (settings.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
         or_headers = {"HTTP-Referer": "http://localhost:3000", "X-Title": "ClipCat Studio 3"}
-        # 1st priority: NVIDIA Nemotron 3 Ultra (550B / 55B active — best narration, Hindi & JSON)
-        # 2nd priority: Prime Intellect INTELLECT-4 (284B / 13B active — fast strong backup)
-        # 3rd priority: configured OpenRouter model (e.g. Nemotron 3.5 Super VL)
+        # 1st priority: NVIDIA Nemotron 3.5 Super VL (free) — primary narration & voice casting model
+        # 2nd priority: Prime Intellect INTELLECT-4 (free) — strong backup
+        # 3rd priority: configured OpenRouter model override (if different)
         or_chain: list[str] = [
-            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-super-vl:free",
             "prime-intellect/intellect-4:free",
         ]
         pref_model = (settings.openrouter_model or "").strip()
@@ -233,7 +233,7 @@ def _call_script_llm(
         for om in or_chain:
             endpoints.append((f"{or_base}/chat/completions", or_key, om, or_headers))
     if groq_key:
-        # 3rd priority: Groq fast models
+        # 4th priority: Groq fast optional fallbacks
         gq_base = (settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
         for gm in _GROQ_SCRIPT_MODELS:
             endpoints.append((f"{gq_base}/chat/completions", groq_key, gm, {}))

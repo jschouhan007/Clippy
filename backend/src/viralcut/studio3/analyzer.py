@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import threading
 import time
 from pathlib import Path
@@ -73,10 +72,10 @@ _OCR_SLOTS: list[Any] = [None, None]
 _OCR_SLOT_LOCKS: tuple[threading.Lock, threading.Lock] = (threading.Lock(), threading.Lock())
 
 _FREE_VISION_MODELS: tuple[str, ...] = (
+    "google/gemma-4-31b-it:free",
     "nvidia/nemotron-3.5-super-vl:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "google/gemma-4-26b-a4b-it:free",
-    "google/gemma-4-31b-it:free",
 )
 
 _FREE_GROQ_TEXT_MODELS: tuple[str, ...] = (
@@ -303,13 +302,84 @@ def _encode_panel_for_vision(panel_path: Path, max_edge: int = 576) -> str:
 
 def _vision_model_candidates(settings: Settings) -> list[str]:
     out: list[str] = []
-    pref = (settings.visual_model or settings.openrouter_model or "").strip()
+    # Explicit visual_model override takes priority; otherwise default to Gemma 4 31B -> Nemotron 3.5 Super VL
+    pref = (settings.visual_model or "").strip()
     if pref and (settings.allow_paid_models or pref.endswith(":free")):
         out.append(pref)
     for m in _FREE_VISION_MODELS:
         if m not in out:
             out.append(m)
     return out
+
+
+def run_vision_ocr_on_image_path(
+    image_path: Path,
+    *,
+    settings: Settings | None = None,
+) -> tuple[list[str], str] | None:
+    """Run cloud Vision OCR (Gemma 4 31B free -> Nemotron 3.5 Super VL free) on a single panel.
+
+    Returns ``(lines, model_id)`` when successful, or ``None`` so caller falls back to local RapidOCR.
+    """
+    cfg = settings or get_settings()
+    if cfg.local_only:
+        return None
+    or_key = cfg.resolved_openrouter_api_key()
+    if not or_key or not image_path.is_file():
+        return None
+
+    import httpx
+
+    try:
+        data_url = _encode_panel_for_vision(image_path, max_edge=1100)
+    except Exception:
+        return None
+
+    base = (cfg.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
+    headers = {
+        "Authorization": f"Bearer {or_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "http://localhost:3000",
+        "X-Title": "ClipCat Studio 3 OCR",
+    }
+    sys_prompt = (
+        "You are an accurate comic/manhwa OCR reader. "
+        "Extract ALL visible speech-bubble dialogue and narration box text in exact top-to-bottom reading order. "
+        "Ignore scanlation watermarks, URLs, and credit banners. "
+        "Return strictly valid JSON: {\"lines\": [\"...\"]}. If no readable text exists, return {\"lines\": []}."
+    )
+
+    for model_id in _vision_model_candidates(cfg):
+        payload: dict[str, Any] = {
+            "model": model_id,
+            "temperature": 0.0,
+            "max_tokens": 700,
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Transcribe all readable dialogue and caption text from this panel."},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                },
+            ],
+        }
+        try:
+            with httpx.Client(timeout=22.0) as client:
+                resp = client.post(f"{base}/chat/completions", json=payload, headers=headers)
+            if resp.status_code != 200:
+                continue
+            raw_content = str(resp.json()["choices"][0]["message"]["content"] or "")
+            parsed = json.loads(_extract_json(raw_content))
+            raw_lines = parsed.get("lines")
+            if isinstance(raw_lines, list):
+                cleaned = [str(x).strip() for x in raw_lines if str(x).strip()]
+                return cleaned, model_id
+        except Exception as exc:
+            _logger.debug("Vision OCR model %s skipped (%s)", model_id, exc)
+            continue
+    return None
 
 
 _PANEL_VISION_SYSTEM = (
