@@ -40,6 +40,7 @@ import { SmartDownloadButton } from "@/components/studio/SmartDownloadButton";
 import { TunnelImage } from "@/components/ui/TunnelImage";
 import { TunnelVideo } from "@/components/ui/TunnelMedia";
 import { AndroidCaptionPreview } from "@/components/studio3/AndroidCaptionPreview";
+import { FxTransitionLivePreview } from "@/components/studio3/FxTransitionLivePreview";
 import { fetchTunnelBlob } from "@/lib/tunnelMedia";
 import {
   clearStudio3Draft,
@@ -2925,6 +2926,26 @@ export function PanelPickerWorkspace({
               const target = selItems[activeSelIdx + delta];
               if (target) setActiveItemPanelId(target.panel_id);
             };
+            const prevSelItem = activeSelIdx > 0 ? selItems[activeSelIdx - 1] : null;
+            const prevSelPanelObj = prevSelItem
+              ? panels.find((p) => p.id === prevSelItem.panel_id) || null
+              : null;
+            const activePreviewImgUrl = api.getStudio3PanelImageUrl(
+              job.job_id,
+              activeItem.panel_id,
+              "original",
+              420,
+              activePanelObj.sha256?.slice(0, 6) || ""
+            );
+            const prevPreviewImgUrl = prevSelItem
+              ? api.getStudio3PanelImageUrl(
+                  job.job_id,
+                  prevSelItem.panel_id,
+                  "original",
+                  420,
+                  prevSelPanelObj?.sha256?.slice(0, 6) || ""
+                )
+              : null;
             return (
             <div className="p-3.5 rounded-xl bg-cf-deep/90 border border-cf-border space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3177,6 +3198,19 @@ export function PanelPickerWorkspace({
                     </select>
                   </div>
 
+                  {(bulkFit || bulkEffect || bulkTransition) && (
+                    <FxTransitionLivePreview
+                      compact
+                      currentImageUrl={activePreviewImgUrl}
+                      prevImageUrl={prevPreviewImgUrl}
+                      currentLabel={`#${activeSelIdx + 1}`}
+                      prevLabel={prevSelItem ? `#${activeSelIdx}` : "Panel A"}
+                      fitMode={(bulkFit || activeItem.fit_mode) as PickerFitMode}
+                      effect={bulkEffect || activeItem.effect}
+                      transition={bulkTransition || activeItem.transition_in}
+                    />
+                  )}
+
                   <div className="flex items-center justify-end gap-2">
                     <Button
                       size="sm"
@@ -3326,6 +3360,17 @@ export function PanelPickerWorkspace({
                   />
                 </div>
               </div>
+
+              {/* Live In-Browser Effect & Transition Preview */}
+              <FxTransitionLivePreview
+                currentImageUrl={activePreviewImgUrl}
+                prevImageUrl={prevPreviewImgUrl}
+                currentLabel={`#${activeSelIdx + 1} (${activeItem.panel_id})`}
+                prevLabel={prevSelItem ? `#${activeSelIdx}` : "Panel A"}
+                fitMode={activeItem.fit_mode}
+                effect={activeItem.effect}
+                transition={activeItem.transition_in}
+              />
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
