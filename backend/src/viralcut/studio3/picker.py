@@ -484,23 +484,95 @@ def get_or_init_selection(
     return save_selection(job_id, doc, cfg)
 
 
+_FALLBACK_BRIDGES_EN: tuple[str, ...] = (
+    "Watch closely — this single moment flips everything.",
+    "Then the tension spikes and nobody dares to move.",
+    "Right after that, the mood shifts in an instant.",
+    "Look at the expression — they finally realize the truth.",
+    "Before anyone can react, the situation spirals higher.",
+    "That pause says more than a hundred shouted threats.",
+    "The balance of power just tilted right before their eyes.",
+    "One glance reveals what they were trying so hard to hide.",
+    "Now there is no turning back from what comes next.",
+    "Silence hangs heavy... until the next move strikes.",
+)
+_FALLBACK_BRIDGES_HI: tuple[str, ...] = (
+    "एक पल में पूरा माहौल पूरी तरह बदल जाता है।",
+    "अब तनाव चरम पर है, और कोई भी हिलने की हिम्मत नहीं करता।",
+    "ठीक इसके बाद कहानी एक अचानक और खतरनाक मोड़ लेती है।",
+    "ज़रा चेहरे का भाव देखिए — अब सच सामने आने वाला है।",
+    "इससे पहले कि कोई कुछ समझे, हालात हाथ से निकल जाते हैं।",
+    "ये खामोशी किसी बड़े तूफ़ान के आने का इशारा है।",
+    "अब पूरी बाज़ी पलटने ही वाली है।",
+    "सिर्फ़ एक नज़र ने सारा छुपा हुआ राज़ खोल दिया।",
+    "अब यहाँ से पीछे लौटने का कोई रास्ता नहीं बचा।",
+    "हर सांस थम जाती है... क्योंकि असली वार अब होने वाला है।",
+)
+_FALLBACK_BRIDGES_HINGLISH: tuple[str, ...] = (
+    "Ek second mein poora scene palat jaata hai.",
+    "Ab tension peak par hai, koi hil bhi nahi pa raha.",
+    "Iske turant baad kahani achanak naya mod leti hai.",
+    "Chehra dekho — ab asli sach saamne aane wala hai.",
+    "Koi react kare usse pehle hi game aur serious ho jaata hai.",
+    "Yeh khamoshi kisi bade toofan ka signal hai.",
+    "Power balance ab seedha ulta hone wala hai.",
+    "Bas ek nazar ne poora chhupa raaz khol diya.",
+    "Ab yahan se peeche hatne ka koi option nahi bacha.",
+    "Saans rok lo... kyunki agla move sab badalne wala hai.",
+)
+
+
+def _norm_narration_sig(text: str) -> str:
+    return re.sub(r"\W+", " ", (text or "").strip().lower()).strip()
+
+
+def _is_duplicate_narration(candidate: str, seen_lines: list[str]) -> bool:
+    sig = _norm_narration_sig(candidate)
+    if not sig:
+        return False
+    c_words = set(sig.split())
+    for prev in seen_lines:
+        p_sig = _norm_narration_sig(prev)
+        if not p_sig:
+            continue
+        if sig == p_sig:
+            return True
+        if len(c_words) >= 4:
+            p_words = set(p_sig.split())
+            inter = len(c_words & p_words)
+            union = len(c_words | p_words)
+            if union > 0 and (inter / float(union)) >= 0.72:
+                return True
+    return False
+
+
 def _fallback_panel_narration(
     panel: PanelRecord,
     *,
     is_first: bool,
     language: Studio3Language,
+    panel_index: int = 0,
+    used_lines: list[str] | None = None,
 ) -> str:
+    seen = used_lines or []
     txt = (panel.ocr_text or "").strip()
     if txt:
         clean = re.sub(r"\s+", " ", txt).strip()
         if len(clean) > 150:
             clean = clean[:147].rsplit(" ", 1)[0] + "..."
-        return clean
-    if language == "hi":
-        return "एक पल में पूरा माहौल बदल जाता है।" if is_first else "अचानक कहानी नया मोड़ लेती है।"
-    if language == "hinglish":
-        return "Ek second mein poora scene badal jaata hai." if is_first else "Achanak kahani naya mod leti hai."
-    return "Watch closely — this moment changes everything." if is_first else "Tension rises as the next moment hits."
+        if not _is_duplicate_narration(clean, seen):
+            return clean
+    pool = (
+        _FALLBACK_BRIDGES_HI
+        if language == "hi"
+        else (_FALLBACK_BRIDGES_HINGLISH if language == "hinglish" else _FALLBACK_BRIDGES_EN)
+    )
+    start = 0 if is_first else (max(1, panel_index) % len(pool))
+    for off in range(len(pool)):
+        cand = pool[(start + off) % len(pool)]
+        if not _is_duplicate_narration(cand, seen):
+            return cand
+    return pool[start]
 
 
 def generate_selection_narration(
@@ -555,18 +627,46 @@ def generate_selection_narration(
         ctx_lines.append(f"[P{idx} | id={p.id}] {ocr_s or '(silent visual panel)'}")
     chapter_ctx = "\n".join(ctx_lines[:120])
 
-    # Selected panels strictly in user's selection order (supports out-of-order picks!)
+    # Selected panels strictly in user's selection order (supports out-of-order picks & strip crops!)
+    raw_order_idx = {
+        p.id: r_i for r_i, p in enumerate(job.panels) if not p.ignored and not p.is_strip_capture
+    }
+    raw_panels_list = [p for p in job.panels if not p.ignored and not p.is_strip_capture]
     target_items = [it for it in sel.items if (target_panel_id is None or it.panel_id == target_panel_id)]
     selected_spec = []
     for ord_i, it in enumerate(sel.items):
         pan = panel_by_id.get(it.panel_id)
+        p_ocr = (pan.ocr_text if pan else "")[:260]
         entry_spec: dict[str, Any] = {
             "selection_order": ord_i + 1,
             "panel_id": it.panel_id,
-            "panel_ocr": (pan.ocr_text if pan else "")[:260],
+            "panel_ocr": p_ocr,
+            "visual_type": (pan.panel_category if pan else "dialogue"),
             "is_silent": it.is_silent,
             "edit_this_one": (target_panel_id is None or it.panel_id == target_panel_id),
         }
+        if pan is not None and pan.is_strip_capture:
+            entry_spec["strip_crop_range_px"] = f"{pan.strip_y_start or 0}-{pan.strip_y_end or 0}"
+            if pan.source_panel_ids:
+                entry_spec["source_panel_ids"] = pan.source_panel_ids[:3]
+                if not p_ocr.strip():
+                    # Pull nearby source panel context so strip crops never look blank/identical to the LLM
+                    src_bits = [
+                        (panel_by_id[sp].ocr_text or "").strip()[:140]
+                        for sp in pan.source_panel_ids[:2]
+                        if sp in panel_by_id and (panel_by_id[sp].ocr_text or "").strip()
+                    ]
+                    if src_bits:
+                        entry_spec["nearby_ocr_context"] = " | ".join(src_bits)[:220]
+        elif pan is not None and not p_ocr.strip() and pan.id in raw_order_idx:
+            ri = raw_order_idx[pan.id]
+            nbrs = []
+            if ri > 0 and (raw_panels_list[ri - 1].ocr_text or "").strip():
+                nbrs.append(f"prev: {raw_panels_list[ri - 1].ocr_text.strip()[:90]}")
+            if ri + 1 < len(raw_panels_list) and (raw_panels_list[ri + 1].ocr_text or "").strip():
+                nbrs.append(f"next: {raw_panels_list[ri + 1].ocr_text.strip()[:90]}")
+            if nbrs:
+                entry_spec["nearby_ocr_context"] = " / ".join(nbrs)
         if target_panel_id is not None and (it.narration_text or "").strip():
             entry_spec["existing_narration"] = it.narration_text.strip()[:240]
         selected_spec.append(entry_spec)
@@ -609,8 +709,9 @@ def generate_selection_narration(
         "6. Build an emotional arc across the reel (do NOT repeat the same emotion on every panel!). Keep each character's speaker_name consistent across panels so they keep the same voice.\n"
         f"7. {spoiler_rule}\n"
         f"8. {names_rule}\n"
-        "9. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a short atmospheric bridge.\n"
-        '10. Return strictly valid JSON: {"items":[{"panel_id":"p001","speaker_name":"Narrator","speaker_role":"narrator","emotion":"dramatic","voice_direction":"low gripping hook with pause","narration":"..."}]}. Every target panel_id MUST appear once in order.'
+        "9. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a unique atmospheric beat connecting the previous and next panels.\n"
+        "10. STRICT ANTI-DUPLICATE RULE: Every single selected panel MUST have a UNIQUE, completely distinct narration line tailored to THAT panel's exact moment/OCR/crop position! NEVER repeat, copy, or slightly paraphrase the same sentence across two panels — even if two panels share similar OCR or are consecutive visual cuts, move the story forward (setup -> reaction -> escalation -> reveal).\n"
+        '11. Return strictly valid JSON: {"items":[{"panel_id":"p001","speaker_name":"Narrator","speaker_role":"narrator","emotion":"dramatic","voice_direction":"low gripping hook with pause","narration":"..."}]}. Every target panel_id MUST appear once in order.'
         f"{extra_block}\n"
     )
     user_prompt = (
@@ -691,6 +792,50 @@ def generate_selection_narration(
                             else:
                                 mapped_entries[entry.panel_id] = entry
 
+        # Hard anti-duplicate guard: rewrite any exact or near-duplicate lines so EVERY panel is unique!
+        if len(expected_ids) > 1:
+            seen_ok: list[str] = []
+            dup_ids: list[str] = []
+            for pid in expected_ids:
+                it_obj = next((x for x in sel.items if x.panel_id == pid), None)
+                if it_obj is not None and it_obj.is_silent:
+                    continue
+                ent = mapped_entries.get(pid)
+                txt = (ent.narration if ent is not None else "").strip()
+                if not txt:
+                    continue
+                if _is_duplicate_narration(txt, seen_ok):
+                    dup_ids.append(pid)
+                else:
+                    seen_ok.append(txt)
+            if dup_ids:
+                dedup_spec = [sp for sp in selected_spec if sp["panel_id"] in dup_ids]
+                dedup_prompt = (
+                    f"CRITICAL FIX: The panel_ids {dup_ids} received DUPLICATE or near-duplicate narration lines!\n"
+                    f"Already-used lines (DO NOT repeat, copy, or paraphrase ANY of these): {json.dumps(seen_ok, ensure_ascii=False)}\n"
+                    "Write a BRAND-NEW, completely unique, story-progressing spoken line specifically for each panel below "
+                    "matching its selection_order, panel_ocr, strip_crop_range_px, and nearby_ocr_context.\n"
+                    'Return strictly JSON: {"items":[{"panel_id":"...","speaker_name":"...","speaker_role":"...","emotion":"...","voice_direction":"...","narration":"..."}]}.\n'
+                    f"Panels needing unique rewrites: {json.dumps(dedup_spec, ensure_ascii=False)}"
+                )
+                dd_res = _call_script_llm(
+                    sys_prompt=sys_prompt,
+                    user_prompt=dedup_prompt + "\n\nFull Chapter Context:\n" + chapter_ctx,
+                    settings=cfg,
+                    schema_cls=_RawPickerNarrationList,
+                )
+                if dd_res is not None:
+                    for entry in dd_res[0].items:
+                        clean_n = entry.narration.strip()[:360]
+                        if (
+                            entry.panel_id in dup_ids
+                            and clean_n
+                            and not _is_duplicate_narration(clean_n, seen_ok)
+                            and (eff_lang != "hi" or contains_devanagari(clean_n))
+                        ):
+                            mapped_entries[entry.panel_id] = entry
+                            seen_ok.append(clean_n)
+
     from viralcut.narration.providers.base import resolve_emotion_key
 
     # Assign locked distinct voices per character across the entire selection
@@ -707,6 +852,11 @@ def generate_selection_narration(
         voice_engine=sel.voice_engine or "auto",
     )
 
+    used_final_lines: list[str] = [
+        (x.narration_text or "").strip()
+        for x in sel.items
+        if target_panel_id is not None and x.panel_id != target_panel_id and (x.narration_text or "").strip()
+    ]
     for idx, it in enumerate(sel.items):
         if target_panel_id is not None and it.panel_id != target_panel_id:
             continue
@@ -719,8 +869,16 @@ def generate_selection_narration(
         pan = panel_by_id.get(it.panel_id)
         ent = mapped_entries.get(it.panel_id)
         nar = ent.narration.strip()[:360] if ent is not None else ""
-        if not nar and pan is not None:
-            nar = _fallback_panel_narration(pan, is_first=(idx == 0), language=eff_lang)
+        if (not nar or _is_duplicate_narration(nar, used_final_lines)) and pan is not None:
+            nar = _fallback_panel_narration(
+                pan,
+                is_first=(idx == 0),
+                language=eff_lang,
+                panel_index=idx,
+                used_lines=used_final_lines,
+            )
+        if nar:
+            used_final_lines.append(nar)
         it.narration_text = nar
         if ent is not None:
             it.speaker_name = (ent.speaker_name or "Narrator").strip() or "Narrator"
@@ -731,10 +889,6 @@ def generate_selection_narration(
             if target_panel_id is None:
                 auto_vo = voice_map.get(it.panel_id, "")
                 it.voice_override = auto_vo or None
-        it.audio_path = None
-        it.audio_duration_s = 0.0
-        it.word_timings = []
-        # Reset stale audio when narration changes
         it.audio_path = None
         it.audio_duration_s = 0.0
         it.word_timings = []

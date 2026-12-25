@@ -247,7 +247,7 @@ def _call_script_llm(
                 body: dict[str, Any] = {
                     "model": model_id,
                     "temperature": 0.45,
-                    "max_tokens": 4096,
+                    "max_tokens": 6000,
                     "messages": [
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": user_prompt},
@@ -260,7 +260,7 @@ def _call_script_llm(
                 elif is_groq and attempt == 0:
                     # Highest reasoning effort supported across Groq qwen3.8 & gpt-oss models
                     body["reasoning_effort"] = "high"
-                with httpx.Client(timeout=55.0 if is_or else 35.0) as client:
+                with httpx.Client(timeout=65.0 if is_or else 35.0) as client:
                     resp = client.post(url, json=body, headers=headers)
                     if resp.status_code == 400 and attempt == 0:
                         continue
