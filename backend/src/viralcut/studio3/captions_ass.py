@@ -18,7 +18,6 @@ from viralcut.editing.emojis import annotate_words_with_emojis, is_power_word
 from viralcut.studio3.schemas import (
     CaptionRenderConfig,
     NarrationScript,
-    ScriptBeat,
     TimelinePanelClip,
 )
 
@@ -100,6 +99,51 @@ def _has_devanagari(text: str) -> bool:
 
 
 _CACHED_HINDI_FONT: str | None = None
+_CACHED_FONT_MAP: dict[str, str] = {}
+
+_LINUX_FONT_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "arial black": ("Noto Sans Black", "Liberation Sans", "DejaVu Sans"),
+    "impact": ("Oswald", "Liberation Sans Narrow", "Noto Sans Condensed", "DejaVu Sans"),
+    "segoe ui black": ("Noto Sans Black", "DejaVu Sans", "Liberation Sans"),
+    "segoe ui": ("Noto Sans", "Liberation Sans", "DejaVu Sans"),
+    "arial": ("Liberation Sans", "Noto Sans", "DejaVu Sans"),
+    "trebuchet ms": ("Liberation Sans", "Noto Sans", "DejaVu Sans"),
+    "georgia": ("Noto Serif", "Liberation Serif", "DejaVu Serif"),
+    "consolas": ("DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"),
+}
+
+
+def resolve_caption_font_for_platform(font_name: str, *, is_hindi: bool = False) -> str:
+    """Resolve a real installed font across Windows and Linux Colab/Kaggle so libass never falls back to tiny default glyphs."""
+    if is_hindi:
+        return resolve_hindi_caption_font()
+    raw = (font_name or "Arial Black").strip() or "Arial Black"
+    if sys.platform == "win32":
+        return raw
+    key = raw.lower()
+    if key in _CACHED_FONT_MAP:
+        return _CACHED_FONT_MAP[key]
+    fc_match = shutil.which("fc-match")
+    candidates = _LINUX_FONT_FALLBACKS.get(key, (raw, "Liberation Sans", "DejaVu Sans"))
+    if fc_match:
+        for fam in candidates:
+            try:
+                proc = subprocess.run(
+                    [fc_match, "-f", "%{family}\n", f"{fam}:style=Bold" if "black" in key or "impact" in key else fam],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                matched = (proc.stdout or "").strip().splitlines()
+                if proc.returncode == 0 and matched:
+                    picked = matched[0].split(",")[0].strip()
+                    if picked:
+                        _CACHED_FONT_MAP[key] = picked
+                        return picked
+            except Exception:
+                continue
+    _CACHED_FONT_MAP[key] = candidates[-1]
+    return _CACHED_FONT_MAP[key]
 
 
 def resolve_hindi_caption_font() -> str:
@@ -185,22 +229,24 @@ def build_studio3_subtitles(
     # Apply uppercase / emojis cleanly per word while keeping speaker & emotion metadata
     all_text = " ".join(w.text for w, _, _ in timed)
     is_hindi = _has_devanagari(all_text) or (script.language == "hi" and not any(c.isascii() and c.isalpha() for c in all_text))
-    eff_font = resolve_hindi_caption_font() if is_hindi else (cfg.font_name or "Arial Black")
+    eff_font = resolve_caption_font_for_platform(cfg.font_name or "Arial Black", is_hindi=is_hindi)
 
-    base_size = int(round(cfg.font_size * (height / 1920.0 if height >= width else height / 1080.0)))
-    eff_size = max(24, min(98, base_size))
+    # libass Fontsize measures full em-box (ascenders+descenders), appearing ~1.48x smaller than CSS/Shorts visual size
+    res_scale = height / 1920.0 if height >= width else height / 1080.0
+    base_size = int(round(cfg.font_size * 1.48 * res_scale))
+    eff_size = max(28, min(168, base_size))
     aspect = width / float(max(1, height))
     if cfg.position == "top_safe":
         align = 8
-        margin_v = max(60, int(round(height * (0.13 if aspect < 0.9 else 0.08))))
+        margin_v = max(56, int(round(height * (0.12 if aspect < 0.9 else 0.08))))
     elif cfg.position == "middle":
         align = 5
         margin_v = 20
     else:
         align = 2
-        margin_v = max(68, int(round(height * (0.18 if aspect < 0.9 else 0.09))))
+        margin_v = max(68, int(round(height * (0.19 if aspect < 0.9 else 0.09))))
 
-    margin_lr = max(48, int(round(width * 0.06)))
+    margin_lr = max(44, int(round(width * 0.06)))
     prim_ass = _css_to_ass_color(cfg.primary_color)
     hi_ass = _css_to_ass_color(cfg.highlight_color)
     out_ass = _css_to_ass_color(cfg.outline_color)
@@ -210,9 +256,15 @@ def build_studio3_subtitles(
         if cfg.style == "glass_box"
         else ("&HD0121414" if cfg.style == "hormozi_pill" else "&H70000000")
     )
-    outline_w = max(cfg.outline_width, 9) if cfg.style in {"hormozi_pill", "glass_box"} else cfg.outline_width
+    raw_ow = max(cfg.outline_width, 10) if cfg.style in {"hormozi_pill", "glass_box"} else max(cfg.outline_width, 3)
+    outline_w = max(2, int(round(raw_ow * max(0.5, res_scale * 1.2))))
+    shadow_scaled = round(max(0.0, float(cfg.shadow) * max(0.5, res_scale * 1.2)), 1)
     bold_flag = 0 if cfg.style == "serif_editorial" else -1
     italic_flag = -1 if cfg.style == "serif_editorial" else 0
+    is_karaoke_style = cfg.style in {"default", "karaoke", "karaoke_yellow", "karaoke_green", "podcast"}
+    # In ASS \kf karaoke, fill sweeps from SecondaryColour -> PrimaryColour, so put highlight in PrimaryColour
+    style_primary = hi_ass if is_karaoke_style else prim_ass
+    style_secondary = prim_ass if is_karaoke_style else hi_ass
 
     processed: list[tuple[CaptionLineWord, str, str]] = []
     if cfg.emojis and not is_hindi:
@@ -282,36 +334,53 @@ def build_studio3_subtitles(
         t_start = format_ass_timestamp(s_sec)
         t_end = format_ass_timestamp(e_sec)
 
-        if style in {"default", "karaoke", "karaoke_yellow", "karaoke_green", "podcast"}:
+        if is_karaoke_style:
             tokens_k: list[str] = []
             for w_obj, _, _ in ch:
                 cs = max(8, int(round((w_obj.end - w_obj.start) * 100.0)))
                 tokens_k.append(f"{{\\kf{cs}}}{_ass_escape(w_obj.text)}")
             ass_line = " ".join(tokens_k)
+            events_ass.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{ass_line}")
         elif style == "character_color":
             sp_hex = speaker_colors.get(speaker, cfg.primary_color)
             sp_ass = _css_to_ass_color(sp_hex)
             plain = _ass_escape(" ".join(w.text for w, _, _ in ch))
             ass_line = f"{{\\c{sp_ass}}}{plain}"
-        else:
-            parts: list[str] = []
-            for w_obj, _, _ in ch:
-                esc = _ass_escape(w_obj.text)
-                if cfg.keyword_emphasis and is_power_word(w_obj.text):
-                    parts.append(f"{{\\c{hi_ass}}}{esc}{{\\c{prim_ass}}}")
-                else:
-                    parts.append(esc)
-            body = " ".join(parts)
+            events_ass.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{ass_line}")
+        elif style in {"word_pop", "typewriter"}:
+            body = " ".join(_ass_escape(w_obj.text) for w_obj, _, _ in ch)
             if style == "word_pop":
-                body = f"{{\\fscx118\\fscy118\\t(0,85,\\fscx100\\fscy100)}}{body}"
-            elif style == "impact_shake" or emotion in {"shock", "anger", "hype"}:
-                if style == "impact_shake":
-                    body = f"{{\\frz-2\\t(0,55,\\frz2)\\t(55,115,\\frz0)\\fscx112\\fscy112\\t(0,95,\\fscx100\\fscy100)}}{body}"
-                else:
-                    body = f"{{\\fscx110\\fscy110\\t(0,90,\\fscx100\\fscy100)}}{body}"
-            ass_line = body
-
-        events_ass.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{ass_line}")
+                body = f"{{\\c{hi_ass}\\fscx120\\fscy120\\t(0,95,\\fscx100\\fscy100)}}{body}"
+            events_ass.append(f"Dialogue: 0,{t_start},{t_end},Default,,0,0,0,,{body}")
+        else:
+            # Emit true per-word active highlight + pop animation so every viral style pops identically to preview!
+            for active_i in range(len(ch)):
+                ws = ch[active_i][0].start
+                we = ch[active_i][0].end if active_i == len(ch) - 1 else ch[active_i + 1][0].start
+                we = max(ws + 0.06, min(e_sec, we))
+                if active_i == 0:
+                    ws = s_sec
+                if active_i == len(ch) - 1:
+                    we = e_sec
+                parts: list[str] = []
+                for wi, (w_obj, _, _) in enumerate(ch):
+                    esc = _ass_escape(w_obj.text)
+                    if wi == active_i and style not in {"clean_white", "minimal"}:
+                        if style in {"tiktok_pop", "beast_slam", "hormozi", "mrbeast", "fire_gradient", "neon_lime", "creator_mint", "impact_shake"}:
+                            parts.append(f"{{\\c{hi_ass}\\fscx110\\fscy110\\t(0,80,\\fscx100\\fscy100)}}{esc}{{\\c{prim_ass}}}")
+                        else:
+                            parts.append(f"{{\\c{hi_ass}}}{esc}{{\\c{prim_ass}}}")
+                    elif cfg.keyword_emphasis and is_power_word(w_obj.text) and style not in {"clean_white", "minimal"}:
+                        parts.append(f"{{\\c{hi_ass}}}{esc}{{\\c{prim_ass}}}")
+                    else:
+                        parts.append(esc)
+                body = " ".join(parts)
+                if active_i == 0 and (style == "impact_shake" or emotion in {"shock", "angry", "hype"}):
+                    if style == "impact_shake":
+                        body = f"{{\\frz-2\\t(0,55,\\frz2)\\t(55,115,\\frz0)\\fscx112\\fscy112\\t(0,95,\\fscx100\\fscy100)}}{body}"
+                    else:
+                        body = f"{{\\fscx108\\fscy108\\t(0,90,\\fscx100\\fscy100)}}{body}"
+                events_ass.append(f"Dialogue: 0,{format_ass_timestamp(ws)},{format_ass_timestamp(we)},Default,,0,0,0,,{body}")
         srt_plain = " ".join(w.text for w, _, _ in ch)
         events_srt.append(
             f"{idx}\n{format_srt_timestamp(s_sec)} --> {format_srt_timestamp(e_sec)}\n{srt_plain}\n"
@@ -328,8 +397,8 @@ def build_studio3_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,{eff_font},{eff_size},{prim_ass},{hi_ass},{out_ass},{back_ass},"
-        f"{bold_flag},{italic_flag},0,0,100,100,0,0,{border_style},{outline_w},{cfg.shadow:.1f},{align},{margin_lr},{margin_lr},{margin_v},1\n\n"
+        f"Style: Default,{eff_font},{eff_size},{style_primary},{style_secondary},{out_ass},{back_ass},"
+        f"{bold_flag},{italic_flag},0,0,100,100,0,0,{border_style},{outline_w},{shadow_scaled:.1f},{align},{margin_lr},{margin_lr},{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )

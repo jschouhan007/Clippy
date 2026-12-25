@@ -578,7 +578,8 @@ def _extract_protected_names(user_names_raw: str, entries: dict[str, _RawPickerN
 
 
 def _norm_narration_sig(text: str) -> str:
-    return re.sub(r"\W+", " ", (text or "").strip().lower()).strip()
+    # Keep full Devanagari (including combining vowel matras \u0900-\u097f) so Hindi dedup stays accurate
+    return re.sub(r"[^\w\u0900-\u097f]+", " ", (text or "").strip().lower()).strip()
 
 
 def _is_duplicate_narration(candidate: str, seen_lines: list[str]) -> bool:
@@ -1116,11 +1117,18 @@ def synthesize_selection_tts(
             item.timing_kind = v_res.timing_kind
             item.tts_provider = v_res.provider_id
 
+            if item_voice.startswith("fish:") and v_res.provider_id != "fish_audio":
+                prov_label = f"{v_res.provider_id} fallback (Fish Audio 429/unavailable)"
+            elif item_voice.startswith("heygen:") and v_res.provider_id != "heygen_openrouter":
+                prov_label = f"{v_res.provider_id} fallback (HeyGen 429/unavailable)"
+            else:
+                prov_label = v_res.provider_id
+
             update_studio3_job_status(
                 job_id,
                 status="voicing",
                 progress=round(0.15 + 0.8 * ((idx + 1) / float(len(sel.items))), 3),
-                stage_message=f"Voiced panel {idx + 1}/{len(sel.items)} ({v_res.provider_id})...",
+                stage_message=f"Voiced panel {idx + 1}/{len(sel.items)} ({prov_label})...",
                 settings=cfg,
             )
 
@@ -1265,41 +1273,49 @@ def _build_picker_vf(
     fps: int,
     dur: float,
 ) -> str:
-    """Cheap per-panel FFmpeg filter matching `pan_down` & requested effect + normalized AVTB."""
+    """Per-panel FFmpeg filter composing BOTH fit mode (`pan_down` etc.) AND selected `effect` together."""
     parts = [f"fps={fps}"]
     d_str = f"{max(0.4, dur):.4f}"
     eff: PickerEffectMode = item.effect or "none"
 
+    # Step 1: Base framing (`pan_down` scrolls tall panels top->bottom; others crop to padded frame)
     if mode_used == "pan_down":
+        # When an effect is ALSO active, keep 1.14x headroom so zoom/pop/shake never clip edges
+        scroll_w = int(round(target_w * 1.14)) // 2 * 2 if eff in {"zoom_in", "zoom_out", "pop", "shake"} else target_w
+        scroll_h = int(round(target_h * 1.14)) // 2 * 2 if eff in {"zoom_in", "zoom_out", "pop", "shake"} else target_h
         parts.append(
-            f"crop={target_w}:{target_h}:(iw-{target_w})/2:'(ih-{target_h})*clip(t/{d_str}\\,0\\,1)'"
+            f"crop={scroll_w}:{scroll_h}:max(0\\,(iw-{scroll_w})/2):'max(0\\,(ih-{scroll_h})*clip(t/{d_str}\\,0\\,1))'"
         )
-    elif eff == "zoom_in":
+    # Step 2: ALWAYS apply the chosen panel effect on top (even when pan_down is active!)
+    if eff == "zoom_in":
         parts.append(
-            f"scale=w='max({target_w}\\,trunc({target_w}*(1.0+0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':"
-            f"h='max({target_h}\\,trunc({target_h}*(1.0+0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
+            f"scale=w='max({target_w}\\,trunc({target_w}*(1.0+0.14*clip(t/{d_str}\\,0\\,1))/2)*2)':"
+            f"h='max({target_h}\\,trunc({target_h}*(1.0+0.14*clip(t/{d_str}\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
             f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2"
         )
     elif eff == "zoom_out":
         parts.append(
-            f"scale=w='max({target_w}\\,trunc({target_w}*(1.12-0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':"
-            f"h='max({target_h}\\,trunc({target_h}*(1.12-0.12*clip(t/{d_str}\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
+            f"scale=w='max({target_w}\\,trunc({target_w}*(1.14-0.14*clip(t/{d_str}\\,0\\,1))/2)*2)':"
+            f"h='max({target_h}\\,trunc({target_h}*(1.14-0.14*clip(t/{d_str}\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
             f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2"
         )
     elif eff == "pop":
         parts.append(
-            f"scale=w='max({target_w}\\,trunc({target_w}*(1.0+0.10*clip(t/0.22\\,0\\,1))/2)*2)':"
-            f"h='max({target_h}\\,trunc({target_h}*(1.0+0.10*clip(t/0.22\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
+            f"scale=w='max({target_w}\\,trunc({target_w}*(1.0+0.12*clip(t/0.24\\,0\\,1))/2)*2)':"
+            f"h='max({target_h}\\,trunc({target_h}*(1.0+0.12*clip(t/0.24\\,0\\,1))/2)*2)':eval=frame:flags=fast_bilinear,"
             f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2"
         )
     elif eff == "shake":
         parts.append(
-            f"crop={target_w}:{target_h}:'(iw-{target_w})/2+6*sin(t*32)':'(ih-{target_h})/2+7*cos(t*38)'"
+            f"crop={target_w}:{target_h}:'max(0\\,min(iw-{target_w}\\,(iw-{target_w})/2+8*sin(t*34)))':'max(0\\,min(ih-{target_h}\\,(ih-{target_h})/2+9*cos(t*40)))'"
         )
     elif eff == "fade":
-        parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2,fade=t=in:st=0:d=0.22")
+        if mode_used != "pan_down":
+            parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2")
+        parts.append("fade=t=in:st=0:d=0.30")
     else:
-        parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2")
+        if mode_used != "pan_down":
+            parts.append(f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2")
 
     parts.append("settb=AVTB,setsar=1,format=yuv420p")
     return ",".join(parts)
@@ -1590,7 +1606,7 @@ def render_selection_reel(
         prepped = [(p, m) for _, p, m in sorted(prepped_raw, key=lambda x: x[0])]
 
         chunk_size = 8
-        tx_dur = 0.20
+        tx_dur = 0.38
         music_path, _, _ = resolve_music_track(eff_music, None, settings=cfg)
         has_music = bool(music_path and music_path.is_file() and eff_music != "none")
         speed_png = (

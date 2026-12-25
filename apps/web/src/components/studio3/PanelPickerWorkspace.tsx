@@ -1259,6 +1259,31 @@ export function PanelPickerWorkspace({
     }
   };
 
+  // Keyboard arrow navigation (← / →) to step through Step 2 Script Review cards smoothly
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if ((e.target as HTMLElement | null)?.isContentEditable) return;
+      if (!selection || selection.items.length < 2) return;
+      const curIdx = Math.max(
+        0,
+        selection.items.findIndex((it) => it.panel_id === activeItemPanelId)
+      );
+      const nextIdx =
+        e.key === "ArrowRight"
+          ? Math.min(selection.items.length - 1, curIdx + 1)
+          : Math.max(0, curIdx - 1);
+      if (nextIdx !== curIdx) {
+        e.preventDefault();
+        setActiveItemPanelId(selection.items[nextIdx].panel_id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selection, activeItemPanelId]);
+
   const handleSynthesizeTts = async () => {
     if (!selection || selection.items.length === 0) {
       toast.error("Select panels and generate/write narration first.");
@@ -2790,127 +2815,172 @@ export function PanelPickerWorkspace({
                   : `Step 1: Generate Narration Script (${selectedCount} panels)`}
               </Button>
 
-              {/* Step 2: Full Script Preview, Direct Name/Text Editing & Per-Line AI Regen BEFORE Voice Synthesis */}
-              {selection.items.length > 0 && (
+              {/* Step 2: Single-Card Back/Forth Script Reviewer (Arrow Keys ←/→ + Edit + AI Regen) */}
+              {selection.items.length > 0 && (() => {
+                const reviewItems = selection.items;
+                const revIdx = Math.max(
+                  0,
+                  reviewItems.findIndex((row) => row.panel_id === activeItem?.panel_id)
+                );
+                const it = reviewItems[revIdx];
+                const isRowRegen = regenPid === it.panel_id;
+                const hasAudio = Boolean(it.audio_path && it.audio_duration_s > 0);
+                const readyCount = reviewItems.filter((i) => !i.is_silent && i.narration_text.trim()).length;
+                const stepReview = (delta: number) => {
+                  const target = reviewItems[revIdx + delta];
+                  if (target) setActiveItemPanelId(target.panel_id);
+                };
+                return (
                 <div className="p-3 rounded-xl bg-cf-surface/50 border border-cf-border/80 space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-cf-text">
-                      Step 2: Review, Fix Names &amp; Edit Narration ({selection.items.filter((i) => !i.is_silent && i.narration_text.trim()).length}/{selection.items.length} lines ready)
+                      Step 2: Review &amp; Edit Script ({readyCount}/{reviewItems.length} ready)
                     </span>
-                    <span className="text-[11px] text-cf-dim">
-                      Edit any line or regenerate with AI before generating voice
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={revIdx <= 0}
+                        onClick={() => stepReview(-1)}
+                        title="Previous panel script (← Left Arrow)"
+                        className="h-7 px-2"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        Prev
+                      </Button>
+                      <select
+                        value={it.panel_id}
+                        onChange={(e) => setActiveItemPanelId(e.target.value)}
+                        aria-label="Jump to panel script"
+                        className="cf-input h-7 py-0 px-1.5 text-[11px] font-mono w-auto"
+                      >
+                        {reviewItems.map((row, ri) => (
+                          <option key={`jmp_${row.panel_id}_${ri}`} value={row.panel_id}>
+                            #{ri + 1}/{reviewItems.length} · {row.panel_id}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={revIdx >= reviewItems.length - 1}
+                        onClick={() => stepReview(1)}
+                        title="Next panel script (→ Right Arrow)"
+                        className="h-7 px-2"
+                      >
+                        Next
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
                   </div>
 
-                  <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
-                    {selection.items.map((it, idx) => {
-                      const isRowRegen = regenPid === it.panel_id;
-                      const isCurSel = activeItem?.panel_id === it.panel_id;
-                      const hasAudio = Boolean(it.audio_path && it.audio_duration_s > 0);
-                      return (
-                        <div
-                          key={`script_row_${it.panel_id}_${idx}`}
-                          onClick={() => setActiveItemPanelId(it.panel_id)}
-                          className={`p-2 rounded-lg border space-y-1.5 transition ${
-                            isCurSel
-                              ? "border-cf-accent/70 bg-cf-moss/20"
-                              : "border-cf-border/80 bg-cf-deep/80"
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <TunnelImage
-                                src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 100)}
-                                alt={it.panel_id}
-                                compact
-                                className="w-7 h-9 object-cover rounded border border-cf-border bg-black shrink-0"
-                              />
-                              <span className="font-mono font-semibold text-cf-text">
-                                #{idx + 1} · {it.panel_id}
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                                  it.is_silent
-                                    ? "bg-white/10 text-cf-dim"
-                                    : hasAudio
-                                      ? "bg-cf-moss text-cf-accent"
-                                      : "bg-amber-500/15 text-amber-200"
-                                }`}
-                              >
-                                {it.is_silent ? "Silent" : hasAudio ? `Voiced ${it.audio_duration_s.toFixed(1)}s` : "Needs Voice"}
-                              </span>
-                            </div>
-                            <label
-                              className="inline-flex items-center gap-1 text-[11px] text-cf-muted cursor-pointer"
-                              onClick={(e) => e.stopPropagation()}
+                  <div className="text-[10px] font-mono text-cf-dim">
+                    Tip: Press <strong className="text-cf-text">←</strong> / <strong className="text-cf-text">→</strong> arrow keys to flip through each panel script &amp; verify before generating voice.
+                  </div>
+
+                  <div className="p-2.5 rounded-lg border border-cf-accent/60 bg-cf-deep/90 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <TunnelImage
+                          src={api.getStudio3PanelImageUrl(job.job_id, it.panel_id, "original", 140)}
+                          alt={it.panel_id}
+                          compact
+                          eager
+                          className="w-9 h-12 object-cover rounded border border-cf-border bg-black shrink-0"
+                        />
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold text-cf-text">
+                              #{revIdx + 1} / {reviewItems.length} · {it.panel_id}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                                it.is_silent
+                                  ? "bg-white/10 text-cf-dim"
+                                  : hasAudio
+                                    ? "bg-cf-moss text-cf-accent"
+                                    : "bg-amber-500/15 text-amber-200"
+                              }`}
                             >
-                              <input
-                                type="checkbox"
-                                checked={it.is_silent}
-                                onChange={(e) => handlePatchItem(it.panel_id, { is_silent: e.target.checked })}
-                                className="accent-[#c1fb79]"
-                              />
-                              Silent
-                            </label>
+                              {it.is_silent ? "Silent" : hasAudio ? `Voiced ${it.audio_duration_s.toFixed(1)}s` : "Needs Voice"}
+                            </span>
                           </div>
-
-                          <textarea
-                            rows={2}
-                            disabled={it.is_silent}
-                            value={it.narration_text}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) =>
-                              setSelection((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      items: prev.items.map((row) =>
-                                        row.panel_id === it.panel_id
-                                          ? { ...row, narration_text: e.target.value, audio_path: null, audio_duration_s: 0 }
-                                          : row
-                                      ),
-                                    }
-                                  : prev
-                              )
-                            }
-                            onBlur={(e) => handlePatchItem(it.panel_id, { narration_text: e.target.value })}
-                            placeholder={it.is_silent ? "Silent visual beat" : "Review or edit narration line before generating voice..."}
-                            className="cf-input text-xs py-1.5 leading-snug"
-                          />
-
-                          {!it.is_silent && (
-                            <div
-                              className="flex items-center gap-1.5"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                type="text"
-                                value={lineHints[it.panel_id] || ""}
-                                onChange={(e) =>
-                                  setLineHints((prev) => ({ ...prev, [it.panel_id]: e.target.value }))
-                                }
-                                placeholder="Optional AI fix (e.g. 'Use name Rael', 'More dramatic')..."
-                                className="cf-input py-1 text-[11px] flex-1"
-                              />
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                disabled={isRowRegen}
-                                onClick={() => handleGenerateNarration(it.panel_id, lineHints[it.panel_id])}
-                                className="h-7 px-2.5 text-[11px] shrink-0"
-                              >
-                                {isRowRegen ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <RefreshCw className="w-3 h-3 text-cf-accent" />
-                                )}
-                                AI Regen Line
-                              </Button>
-                            </div>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono text-cf-dim">
+                            <span className="px-1.5 py-0.5 rounded bg-cf-surface border border-cf-border text-cf-text">
+                              {it.speaker_name || "Narrator"}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-cf-surface border border-cf-border text-cf-accent">
+                              {it.emotion || "neutral"}
+                            </span>
+                            {it.voice_direction && (
+                              <span className="truncate max-w-[200px] text-cf-muted">
+                                “{it.voice_direction}”
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      );
-                    })}
+                      </div>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-cf-muted cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={it.is_silent}
+                          onChange={(e) => handlePatchItem(it.panel_id, { is_silent: e.target.checked })}
+                          className="accent-[#c1fb79]"
+                        />
+                        Silent
+                      </label>
+                    </div>
+
+                    <textarea
+                      rows={3}
+                      disabled={it.is_silent}
+                      value={it.narration_text}
+                      onChange={(e) =>
+                        setSelection((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                items: prev.items.map((row) =>
+                                  row.panel_id === it.panel_id
+                                    ? { ...row, narration_text: e.target.value, audio_path: null, audio_duration_s: 0 }
+                                    : row
+                                ),
+                              }
+                            : prev
+                        )
+                      }
+                      onBlur={(e) => handlePatchItem(it.panel_id, { narration_text: e.target.value })}
+                      placeholder={it.is_silent ? "Silent visual beat" : "Review or edit narration line before generating voice..."}
+                      className="cf-input text-xs py-2 leading-relaxed"
+                    />
+
+                    {!it.is_silent && (
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={lineHints[it.panel_id] || ""}
+                          onChange={(e) =>
+                            setLineHints((prev) => ({ ...prev, [it.panel_id]: e.target.value }))
+                          }
+                          placeholder="Optional AI fix (e.g. 'Use name Rael', 'More dramatic')..."
+                          className="cf-input py-1 text-[11px] flex-1"
+                        />
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={isRowRegen}
+                          onClick={() => handleGenerateNarration(it.panel_id, lineHints[it.panel_id])}
+                          className="h-7 px-2.5 text-[11px] shrink-0"
+                        >
+                          {isRowRegen ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3 text-cf-accent" />
+                          )}
+                          AI Regen Line
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="cf-step-footer pt-1">
@@ -2934,7 +3004,8 @@ export function PanelPickerWorkspace({
                     </Button>
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
 
@@ -4019,9 +4090,9 @@ export function PanelPickerWorkspace({
                 </label>
               </div>
 
-              {/* Side-by-Side Before/After Color Grade Compare Slider */}
-              {selection.color_look && selection.color_look !== "none" && (currentPanel || visiblePanels[0]) && (() => {
-                const samplePan = currentPanel || visiblePanels[0];
+              {/* Side-by-Side Before/After Color Grade Compare Slider (PC + Mobile) */}
+              {selection.color_look && selection.color_look !== "none" && (activePanelObj || currentPanel || visiblePanels[0] || panels[0]) && (() => {
+                const samplePan = activePanelObj || currentPanel || visiblePanels[0] || panels[0];
                 const sampleUrl = api.getStudio3PanelImageUrl(
                   job.job_id,
                   samplePan.id,
@@ -4057,27 +4128,35 @@ export function PanelPickerWorkspace({
                       <span>Before (Original)</span>
                       <span className="text-cf-accent">After ({selection.color_look})</span>
                     </div>
-                    <div className="relative h-32 rounded-lg overflow-hidden bg-black select-none">
-                      <TunnelImage
-                        src={sampleUrl}
-                        alt="Original"
-                        compact
-                        eager
-                        className="absolute inset-0 w-full h-full object-cover"
-                      />
-                      <TunnelImage
-                        src={sampleUrl}
-                        alt="Graded"
-                        compact
-                        eager
-                        className="absolute inset-0 w-full h-full object-cover"
+                    <div className="relative h-44 sm:h-36 w-full rounded-lg overflow-hidden bg-black select-none">
+                      <div className="absolute inset-0">
+                        <TunnelImage
+                          src={sampleUrl}
+                          alt="Original"
+                          compact
+                          eager
+                          fillContainer
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div
+                        className="absolute inset-0"
                         style={{
                           filter: filterCss,
                           clipPath: `inset(0 0 0 ${gradeSplitPct}%)`,
                         }}
-                      />
+                      >
+                        <TunnelImage
+                          src={sampleUrl}
+                          alt="Graded"
+                          compact
+                          eager
+                          fillContainer
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                       <div
-                        className="pointer-events-none absolute inset-y-0 w-0.5 bg-cf-accent shadow"
+                        className="pointer-events-none absolute inset-y-0 w-0.5 bg-cf-accent shadow z-10"
                         style={{ left: `${gradeSplitPct}%` }}
                       />
                     </div>
