@@ -70,6 +70,9 @@ _logger = get_logger("studio3.analyzer")
 _OCR_LOCK = threading.Lock()
 _OCR_SLOTS: list[Any] = [None, None]
 _OCR_SLOT_LOCKS: tuple[threading.Lock, threading.Lock] = (threading.Lock(), threading.Lock())
+_VISION_OCR_COOLDOWN_LOCK = threading.Lock()
+_VISION_OCR_COOLDOWN_UNTIL: dict[str, float] = {}
+_VISION_OCR_COOLDOWN_SEC = 60.0
 
 _FREE_VISION_MODELS: tuple[str, ...] = (
     "google/gemma-4-31b-it:free",
@@ -350,35 +353,54 @@ def run_vision_ocr_on_image_path(
     )
 
     for model_id in _vision_model_candidates(cfg):
-        payload: dict[str, Any] = {
-            "model": model_id,
-            "temperature": 0.0,
-            "max_tokens": 700,
-            "messages": [
-                {"role": "system", "content": sys_prompt},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "Transcribe all readable dialogue and caption text from this panel."},
-                        {"type": "image_url", "image_url": {"url": data_url}},
-                    ],
-                },
-            ],
-        }
-        try:
-            with httpx.Client(timeout=22.0) as client:
-                resp = client.post(f"{base}/chat/completions", json=payload, headers=headers)
-            if resp.status_code != 200:
+        now_m = time.monotonic()
+        with _VISION_OCR_COOLDOWN_LOCK:
+            if _VISION_OCR_COOLDOWN_UNTIL.get(model_id, 0.0) > now_m:
                 continue
-            raw_content = str(resp.json()["choices"][0]["message"]["content"] or "")
-            parsed = json.loads(_extract_json(raw_content))
-            raw_lines = parsed.get("lines")
-            if isinstance(raw_lines, list):
-                cleaned = [str(x).strip() for x in raw_lines if str(x).strip()]
-                return cleaned, model_id
-        except Exception as exc:
-            _logger.debug("Vision OCR model %s skipped (%s)", model_id, exc)
-            continue
+        use_reasoning_max = True
+        for attempt in range(2):
+            payload: dict[str, Any] = {
+                "model": model_id,
+                "temperature": 0.0,
+                "max_tokens": 1600,
+                "messages": [
+                    {"role": "system", "content": sys_prompt},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Transcribe all readable dialogue and caption text from this panel."},
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                        ],
+                    },
+                ],
+            }
+            if use_reasoning_max:
+                payload["reasoning"] = {"effort": "max"}
+            try:
+                with httpx.Client(timeout=10.0) as client:
+                    resp = client.post(f"{base}/chat/completions", json=payload, headers=headers)
+                if resp.status_code == 400 and use_reasoning_max and attempt == 0:
+                    use_reasoning_max = False
+                    continue
+                if resp.status_code in {429, 502, 503, 504}:
+                    with _VISION_OCR_COOLDOWN_LOCK:
+                        _VISION_OCR_COOLDOWN_UNTIL[model_id] = time.monotonic() + _VISION_OCR_COOLDOWN_SEC
+                    _logger.debug("Vision OCR model %s cooled down %ss (HTTP %s)", model_id, int(_VISION_OCR_COOLDOWN_SEC), resp.status_code)
+                    break
+                if resp.status_code != 200:
+                    break
+                raw_content = str(resp.json()["choices"][0]["message"]["content"] or "")
+                parsed = json.loads(_extract_json(raw_content))
+                raw_lines = parsed.get("lines")
+                if isinstance(raw_lines, list):
+                    cleaned = [str(x).strip() for x in raw_lines if str(x).strip()]
+                    return cleaned, model_id
+                break
+            except Exception as exc:
+                with _VISION_OCR_COOLDOWN_LOCK:
+                    _VISION_OCR_COOLDOWN_UNTIL[model_id] = time.monotonic() + _VISION_OCR_COOLDOWN_SEC
+                _logger.debug("Vision OCR model %s cooled down (%s)", model_id, exc)
+                break
     return None
 
 
@@ -439,28 +461,28 @@ def _call_nemotron_vision_batch(
     last_err: Exception | None = None
 
     for model_id in models_to_try:
-        use_fast_reasoning = True
+        use_max_reasoning = True
         use_json_format = True
         for attempt in range(2):
             payload: dict[str, Any] = {
                 "model": model_id,
                 "temperature": 0.1,
-                "max_tokens": 1800,
+                "max_tokens": 4096,
                 "messages": [
                     {"role": "system", "content": _PANEL_VISION_SYSTEM},
                     {"role": "user", "content": content_parts},
                 ],
             }
-            if use_fast_reasoning:
-                payload["reasoning"] = {"effort": "none"}
+            if use_max_reasoning:
+                payload["reasoning"] = {"effort": "max"}
             if use_json_format:
                 payload["response_format"] = {"type": "json_object"}
             try:
                 with httpx.Client(timeout=timeout_s) as client:
                     resp = client.post(url, json=payload, headers=headers)
-                    if resp.status_code == 400 and (use_fast_reasoning or use_json_format) and attempt == 0:
+                    if resp.status_code == 400 and (use_max_reasoning or use_json_format) and attempt == 0:
                         # Strip optional OpenRouter flags cleanly if a model rejects them
-                        use_fast_reasoning = False
+                        use_max_reasoning = False
                         use_json_format = False
                         continue
                     if resp.status_code in {400, 404}:

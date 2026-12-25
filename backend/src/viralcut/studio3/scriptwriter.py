@@ -241,23 +241,28 @@ def _call_script_llm(
     for url, key, model_id, extra_hdrs in endpoints:
         headers = {"Authorization": f"Bearer {key}", **extra_hdrs}
         is_or = "openrouter.ai" in url
+        is_groq = "api.groq.com" in url
         for attempt in range(2):
             try:
                 body: dict[str, Any] = {
                     "model": model_id,
                     "temperature": 0.45,
-                    "max_tokens": 2200,
+                    "max_tokens": 4096,
                     "messages": [
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": user_prompt},
                     ],
                 }
                 if is_or and attempt == 0:
-                    body["reasoning"] = {"effort": "none"}
+                    # Max reasoning effort supported by OpenRouter (including intellect-4 which requires reasoning)
+                    body["reasoning"] = {"effort": "max"}
                     body["response_format"] = {"type": "json_object"}
-                with httpx.Client(timeout=35.0) as client:
+                elif is_groq and attempt == 0:
+                    # Highest reasoning effort supported across Groq qwen3.8 & gpt-oss models
+                    body["reasoning_effort"] = "high"
+                with httpx.Client(timeout=55.0 if is_or else 35.0) as client:
                     resp = client.post(url, json=body, headers=headers)
-                    if resp.status_code == 400 and is_or and attempt == 0:
+                    if resp.status_code == 400 and attempt == 0:
                         continue
                     if resp.status_code == 429:
                         break
