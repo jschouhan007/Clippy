@@ -1626,6 +1626,9 @@ export interface PickerSelectionItem {
   caption_text?: string;
   voice_override?: string | null;
   emotion?: string;
+  speaker_name?: string;
+  speaker_role?: string;
+  voice_direction?: string;
   audio_path?: string | null;
   audio_duration_s: number;
   word_timings: Studio3ScriptWordTiming[];

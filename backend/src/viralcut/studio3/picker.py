@@ -143,11 +143,121 @@ class _RawPickerNarrationItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
     panel_id: str
     narration: str = ""
+    speaker_name: str = "Narrator"
+    speaker_role: str = "narrator"
+    emotion: str = "neutral"
+    voice_direction: str = ""
 
 
 class _RawPickerNarrationList(BaseModel):
     model_config = ConfigDict(extra="ignore")
     items: list[_RawPickerNarrationItem] = Field(default_factory=list)
+
+
+class _RawAutoCastItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    panel_id: str
+    speaker_name: str = "Narrator"
+    speaker_role: str = "narrator"
+    emotion: str = "neutral"
+    voice_direction: str = ""
+
+
+class _RawAutoCastList(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    items: list[_RawAutoCastItem] = Field(default_factory=list)
+
+
+def _voice_palette_for_engine(base_voice: str, voice_engine: str) -> dict[str, str]:
+    """Return distinct real voice IDs per character role matched to the user's selected engine."""
+    eng = (voice_engine or "").lower()
+    if base_voice.startswith("heygen:") or eng == "heygen_openrouter":
+        pal = {
+            "narrator": base_voice if base_voice.startswith("heygen:") else "heygen:bram",
+            "hero": "heygen:weston",
+            "villain": "heygen:lucian",
+            "female": "heygen:nadine",
+            "female_lead": "heygen:tabitha",
+            "elder": "heygen:gareth",
+            "comic": "heygen:vincent",
+            "sidekick": "heygen:noelle",
+        }
+        alt_narr = "heygen:meredith"
+    elif base_voice.startswith("fish:") or eng == "fish_audio":
+        pal = {
+            "narrator": base_voice if base_voice.startswith("fish:") else "fish:deep_narrator",
+            "hero": "fish:anime_mc",
+            "villain": "fish:villain_dark",
+            "female": "fish:female_story",
+            "female_lead": "fish:female_sharp",
+            "elder": "fish:calm_doc",
+            "comic": "fish:hype_action",
+            "sidekick": "fish:female_warm",
+        }
+        alt_narr = "fish:default"
+    else:
+        pal = {
+            "narrator": base_voice or "male_deep",
+            "hero": "male_hype",
+            "villain": "male_deep",
+            "female": "female_story",
+            "female_lead": "female_warm",
+            "elder": "male_british",
+            "comic": "male_natural",
+            "sidekick": "female_warm",
+        }
+        alt_narr = "male_british"
+
+    # Avoid hero/villain sounding identical to narrator when base_voice matches a role slot
+    base_id = pal["narrator"]
+    if pal["villain"] == base_id:
+        pal["villain"] = alt_narr if alt_narr != base_id else pal["elder"]
+    if pal["hero"] == base_id:
+        pal["hero"] = pal["comic"] if pal["comic"] != base_id else pal["elder"]
+    return pal
+
+
+def _norm_speaker_role(raw_role: str | None) -> str:
+    r = re.sub(r"[^a-z_]+", "", (raw_role or "narrator").strip().lower())
+    if r in {"narrator", "hero", "villain", "female", "female_lead", "elder", "comic", "sidekick"}:
+        return r
+    if any(k in r for k in ("vill", "antag", "demon", "boss", "evil", "monster")):
+        return "villain"
+    if any(k in r for k in ("girl", "woman", "female", "princess", "queen", "sister", "heroine", "lady")):
+        return "female"
+    if any(k in r for k in ("mc", "hero", "protag", "lead", "boy", "fighter")):
+        return "hero"
+    if any(k in r for k in ("old", "elder", "master", "mentor", "king", "father", "sage")):
+        return "elder"
+    if any(k in r for k in ("comic", "funny", "friend", "side")):
+        return "comic"
+    return "narrator"
+
+
+def _assign_role_voices_consistently(
+    entries: list[tuple[str, str, str]],
+    *,
+    base_voice: str,
+    voice_engine: str,
+) -> dict[str, str]:
+    """Map (panel_id, speaker_name, speaker_role) -> locked voice ID so each character keeps 1 voice."""
+    pal = _voice_palette_for_engine(base_voice, voice_engine)
+    by_name: dict[str, str] = {}
+    out: dict[str, str] = {}
+    for pid, spk_name, spk_role in entries:
+        role = _norm_speaker_role(spk_role)
+        key = re.sub(r"\s+", " ", (spk_name or "").strip().lower())
+        if not key or key == "narrator" or role == "narrator":
+            out[pid] = ""  # Use global narrator voice
+            continue
+        if key not in by_name:
+            chosen = pal.get(role, "")
+            # If two distinct female characters appear, alternate nadine/tabitha or female_story/female_sharp
+            if role == "female" and chosen in by_name.values():
+                chosen = pal.get("female_lead", chosen)
+            by_name[key] = chosen if chosen != base_voice else pal.get("hero", chosen)
+        out[pid] = by_name[key]
+    return out
 
 
 def _get_ocr_cache_dir(settings: Settings | None = None) -> Path:
@@ -472,17 +582,20 @@ def generate_selection_narration(
     extra_block = ("\n" + "\n".join(extra_rules)) if extra_rules else ""
 
     sys_prompt = (
-        "You are an expert viral Manhwa Shorts scriptwriter.\n"
+        "You are an award-winning viral Manhwa Shorts scriptwriter AND voice acting director.\n"
         f"Tone: {_PRESET_PROMPTS[eff_tone]}\n"
         f"{_lang_directive(eff_lang)}\n"
         "RULES:\n"
         "1. Read ALL panels in chapter_context for full story understanding, but write narration ONLY for the selected_panels, in their EXACT selected order.\n"
-        "2. First selected panel must open with a punchy storytelling hook.\n"
-        f"3. Keep each panel's narration around {eff_wpp} spoken words (range {max(5, eff_wpp - 5)}-{eff_wpp + 7} words). Bridge skipped panels smoothly.\n"
-        f"4. {spoiler_rule}\n"
-        f"5. {names_rule}\n"
-        "6. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a short atmospheric bridge.\n"
-        '7. Return strictly valid JSON: {"items":[{"panel_id":"p001","narration":"..."}]}. Every target panel_id MUST appear once in order.'
+        "2. First selected panel must open with a gripping hook (question, twist, or punchy tension).\n"
+        f"3. Keep each panel's spoken line around {eff_wpp} words (range {max(5, eff_wpp - 5)}-{eff_wpp + 7} words). VARY rhythm naturally — never make every sentence the same length or monotone!\n"
+        "4. SOUND ALIVE & HUMAN: Use natural pauses (...), sharp dashes (—), exclamations (!), rhetorical questions (?), and authentic character dialogue whenever a panel shows a character speaking or reacting.\n"
+        "5. MULTI-CHARACTER ACTING: Tag EACH panel with who speaks (`speaker_name`, e.g. 'Narrator', 'Hero', 'Villain', 'Princess', or an exact OCR name), `speaker_role` (one of: narrator, hero, villain, female, female_lead, elder, comic, sidekick), `emotion` (one of: neutral, hype, angry, shock, dramatic, mystery, villain, whisper, sad, emotional, comedy), and a crisp 3-7 word `voice_direction` acting note (e.g. 'cold mocking smirk, slow drawl', 'breathless panic, rising pitch', 'soft trembling heartbreak').\n"
+        "6. Build an emotional arc across the reel (do NOT repeat the same emotion on every panel!). Keep each character's speaker_name consistent across panels so they keep the same voice.\n"
+        f"7. {spoiler_rule}\n"
+        f"8. {names_rule}\n"
+        "9. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a short atmospheric bridge.\n"
+        '10. Return strictly valid JSON: {"items":[{"panel_id":"p001","speaker_name":"Narrator","speaker_role":"narrator","emotion":"dramatic","voice_direction":"low gripping hook with pause","narration":"..."}]}. Every target panel_id MUST appear once in order.'
         f"{extra_block}\n"
     )
     user_prompt = (
@@ -491,7 +604,7 @@ def generate_selection_narration(
         f"Full Chapter Context (all panels in reading order):\n{chapter_ctx}"
     )
 
-    mapped_narrations: dict[str, str] = {}
+    mapped_entries: dict[str, _RawPickerNarrationItem] = {}
     llm_res = _call_script_llm(
         sys_prompt=sys_prompt,
         user_prompt=user_prompt,
@@ -505,14 +618,14 @@ def generate_selection_narration(
         raw_list, _model = llm_res
         for entry in raw_list.items:
             if entry.panel_id in panel_by_id:
-                mapped_narrations[entry.panel_id] = entry.narration.strip()[:360]
+                mapped_entries[entry.panel_id] = entry
 
-        missing = [pid for pid in expected_ids if pid not in mapped_narrations]
+        missing = [pid for pid in expected_ids if pid not in mapped_entries]
         if missing and len(expected_ids) > 1:
             repair_prompt = (
                 f"Your JSON missed panel_ids {missing}. Return strictly JSON "
-                '{"items":[{"panel_id":"...","narration":"..."}]} covering ALL selected panel_ids: '
-                f"{json.dumps(expected_ids)}"
+                '{"items":[{"panel_id":"...","speaker_name":"...","speaker_role":"...","emotion":"...","voice_direction":"...","narration":"..."}]} '
+                f"covering ALL selected panel_ids: {json.dumps(expected_ids)}"
             )
             rep_res = _call_script_llm(
                 sys_prompt=sys_prompt,
@@ -522,22 +635,29 @@ def generate_selection_narration(
             )
             if rep_res is not None:
                 for entry in rep_res[0].items:
-                    if entry.panel_id in panel_by_id and entry.panel_id not in mapped_narrations:
-                        mapped_narrations[entry.panel_id] = entry.narration.strip()[:360]
+                    if entry.panel_id in panel_by_id and entry.panel_id not in mapped_entries:
+                        mapped_entries[entry.panel_id] = entry
 
         # Enforce Devanagari Hindi output: free LLMs occasionally drift into English when OCR is English
         if eff_lang == "hi":
             non_hi_items = [
-                {"panel_id": pid, "narration": txt}
-                for pid, txt in mapped_narrations.items()
-                if pid in expected_ids and txt.strip() and not contains_devanagari(txt)
+                {
+                    "panel_id": pid,
+                    "narration": ent.narration.strip(),
+                    "speaker_name": ent.speaker_name,
+                    "speaker_role": ent.speaker_role,
+                    "emotion": ent.emotion,
+                    "voice_direction": ent.voice_direction,
+                }
+                for pid, ent in mapped_entries.items()
+                if pid in expected_ids and ent.narration.strip() and not contains_devanagari(ent.narration)
             ]
             if non_hi_items:
                 hi_rewrite_prompt = (
                     "CRITICAL FIX: The narration lines below MUST be in natural, dramatic spoken Hindi "
                     "using Unicode Devanagari script (हिन्दी), NOT English or Roman letters. "
-                    "Translate and polish every line below into spoken Hindi while keeping the exact panel_id values. "
-                    'Return strictly JSON: {"items":[{"panel_id":"...","narration":"..."}]}.\n'
+                    "Translate and polish every line below into expressive spoken Hindi while keeping the exact panel_id, speaker_name, speaker_role, emotion, and voice_direction values. "
+                    'Return strictly JSON: {"items":[{"panel_id":"...","speaker_name":"...","speaker_role":"...","emotion":"...","voice_direction":"...","narration":"..."}]}.\n'
                     f"Lines to convert: {json.dumps(non_hi_items, ensure_ascii=False)}"
                 )
                 hi_res = _call_script_llm(
@@ -550,19 +670,55 @@ def generate_selection_narration(
                     for entry in hi_res[0].items:
                         clean_hi = entry.narration.strip()[:360]
                         if entry.panel_id in panel_by_id and contains_devanagari(clean_hi):
-                            mapped_narrations[entry.panel_id] = clean_hi
+                            orig = mapped_entries.get(entry.panel_id)
+                            if orig is not None:
+                                orig.narration = clean_hi
+                            else:
+                                mapped_entries[entry.panel_id] = entry
+
+    from viralcut.narration.providers.base import resolve_emotion_key
+
+    # Assign locked distinct voices per character across the entire selection
+    cast_tuples: list[tuple[str, str, str]] = []
+    for it in sel.items:
+        ent = mapped_entries.get(it.panel_id)
+        if ent is not None:
+            cast_tuples.append((it.panel_id, ent.speaker_name, ent.speaker_role))
+        else:
+            cast_tuples.append((it.panel_id, it.speaker_name or "Narrator", it.speaker_role or "narrator"))
+    voice_map = _assign_role_voices_consistently(
+        cast_tuples,
+        base_voice=sel.voice_id or "male_deep",
+        voice_engine=sel.voice_engine or "auto",
+    )
 
     for idx, it in enumerate(sel.items):
         if target_panel_id is not None and it.panel_id != target_panel_id:
             continue
         if it.is_silent:
             it.narration_text = ""
+            it.audio_path = None
+            it.audio_duration_s = 0.0
+            it.word_timings = []
             continue
         pan = panel_by_id.get(it.panel_id)
-        nar = mapped_narrations.get(it.panel_id, "").strip()
+        ent = mapped_entries.get(it.panel_id)
+        nar = ent.narration.strip()[:360] if ent is not None else ""
         if not nar and pan is not None:
             nar = _fallback_panel_narration(pan, is_first=(idx == 0), language=eff_lang)
         it.narration_text = nar
+        if ent is not None:
+            it.speaker_name = (ent.speaker_name or "Narrator").strip() or "Narrator"
+            it.speaker_role = _norm_speaker_role(ent.speaker_role)
+            it.emotion = resolve_emotion_key(ent.emotion)
+            it.voice_direction = (ent.voice_direction or "").strip()[:140]
+            # Auto-assign distinct voice during full generation (preserve manual override on single-line regen)
+            if target_panel_id is None:
+                auto_vo = voice_map.get(it.panel_id, "")
+                it.voice_override = auto_vo or None
+        it.audio_path = None
+        it.audio_duration_s = 0.0
+        it.word_timings = []
         # Reset stale audio when narration changes
         it.audio_path = None
         it.audio_duration_s = 0.0
@@ -651,16 +807,15 @@ def synthesize_selection_tts(
                 else (not sel.burn_captions or sel.caption_style == "none")
             )
             item_voice = (getattr(item, "voice_override", None) or "").strip() or eff_voice
-            item_emotion = (getattr(item, "emotion", None) or "").strip() or ("intense" if idx == 0 else "neutral")
-            item_pitch_adj = (
-                -0.6 if item_emotion in {"mystery", "villain"} else (0.35 if item_emotion in {"hype", "shock"} else 0.0)
-            )
+            item_emotion = (getattr(item, "emotion", None) or "").strip() or ("dramatic" if idx == 0 else "neutral")
+            item_direction = (getattr(item, "voice_direction", None) or "").strip()
             v_res = synthesize(
                 txt,
                 voice=item_voice,
                 speed=eff_speed,
                 emotion=item_emotion,
-                pitch_semitones=max(-6.0, min(6.0, eff_pitch + item_pitch_adj)),
+                voice_direction=item_direction,
+                pitch_semitones=max(-6.0, min(6.0, eff_pitch)),
                 language=sel.language,
                 preferred_provider=eff_eng,
                 pronunciation_dict=getattr(sel, "pronunciation_dict", None) or None,
@@ -2807,7 +2962,9 @@ def auto_cast_selection_voices(
     *,
     settings: Settings | None = None,
 ) -> tuple[PanelSelectionDocument, list[tuple[float, float]], float, dict[str, str]]:
-    """Assign distinct voice_override roles (Narrator / Female / Villain / MC) across selected panels."""
+    """Assign consistent distinct character voices, emotions & acting notes across selected panels (LLM-first + smart fallback)."""
+    from viralcut.narration.providers.base import resolve_emotion_key
+
     cfg = settings or get_settings()
     job = load_studio3_job(job_id, cfg)
     if job is None:
@@ -2819,52 +2976,120 @@ def auto_cast_selection_voices(
     by_pid = {p.id: p for p in job.panels}
     base_voice = sel.voice_id or "male_deep"
     eng = (getattr(sel, "voice_engine", "") or "").lower()
-    if base_voice.startswith("heygen:") or eng == "heygen_openrouter":
-        v_villain, v_female, v_hero = "heygen:lucian", "heygen:nadine", "heygen:weston"
-    elif base_voice.startswith("fish:") or eng == "fish_audio":
-        v_villain, v_female, v_hero = "fish:villain_dark", "fish:female_story", "fish:anime_mc"
-    else:
-        v_villain, v_female, v_hero = "male_deep", "female_story", "male_hype"
+    pal = _voice_palette_for_engine(base_voice, eng)
 
-    female_re = re.compile(
-        r"\b(she|her|girl|princess|queen|sister|lady|woman|mother|mom|noona|unnie|wife|maiden|miss)\b|वो बोली|उसने कहा\s*दीदी|लड़की|रानी|राजकुमारी",
+    # 1. Primary: LLM Voice Director casting (understands real speaker vs narrator talking ABOUT someone)
+    cast_by_pid: dict[str, tuple[str, str, str, str]] = {}  # pid -> (speaker_name, speaker_role, emotion, voice_direction)
+    active_spec = []
+    for i, it in enumerate(sel.items, start=1):
+        if it.is_silent:
+            continue
+        pan = by_pid.get(it.panel_id)
+        active_spec.append(
+            {
+                "order": i,
+                "panel_id": it.panel_id,
+                "narration": (it.narration_text or "")[:240],
+                "ocr": (pan.ocr_text if pan else "")[:200],
+            }
+        )
+
+    if active_spec and not cfg.local_only:
+        cast_sys = (
+            "You are a master anime/manhwa voice-casting director.\n"
+            "Given each panel's narration line and OCR, decide WHO is actually speaking that line "
+            "(do NOT switch away from Narrator just because the narrator mentions 'she' or 'he' — only switch "
+            "to a character role when the line is direct dialogue, reaction, threat, or inner monologue!).\n"
+            "Assign EACH panel:\n"
+            "- speaker_name: consistent short name ('Narrator', 'Hero', 'Villain', or exact OCR name)\n"
+            "- speaker_role: one of narrator, hero, villain, female, female_lead, elder, comic, sidekick\n"
+            "- emotion: one of neutral, hype, angry, shock, dramatic, mystery, villain, whisper, sad, emotional, comedy\n"
+            "- voice_direction: 3-7 word acting direction (e.g. 'cold smug chuckle', 'trembling hushed dread', 'fierce shouting rage')\n"
+            "Vary emotions naturally for storytelling pacing (avoid making every panel identical!).\n"
+            'Return strictly JSON: {"items":[{"panel_id":"...","speaker_name":"...","speaker_role":"...","emotion":"...","voice_direction":"..."}]}'
+        )
+        cast_res = _call_script_llm(
+            sys_prompt=cast_sys,
+            user_prompt=f"Panels:\n{json.dumps(active_spec, ensure_ascii=False)}",
+            settings=cfg,
+            schema_cls=_RawAutoCastList,
+        )
+        if cast_res is not None:
+            for ent in cast_res[0].items:
+                if ent.panel_id in by_pid:
+                    cast_by_pid[ent.panel_id] = (
+                        (ent.speaker_name or "Narrator").strip() or "Narrator",
+                        _norm_speaker_role(ent.speaker_role),
+                        resolve_emotion_key(ent.emotion),
+                        (ent.voice_direction or "").strip()[:140],
+                    )
+
+    # 2. Fallback heuristic for any panel not returned by LLM (or offline mode)
+    female_q_re = re.compile(
+        r"(\"|“).*?(no|please|stop|why|wait|help|don't|sorry|love|miss).*?(\"|”)|रुकिए|प्लीज़|बचाओ|रोओ",
         re.IGNORECASE,
     )
+    female_hint_re = re.compile(r"\b(princess|queen|sister|girl|maiden|lady)\b|राजकुमारी|रानी|दीदी|लड़की", re.IGNORECASE)
     villain_re = re.compile(
-        r"\b(fool|die|kill|pathetic|weakling|kneel|ha+\s*ha+|monster|demon|lord|bastard|destroy|dare you)\b|मर जा|कमजोर|राक्षस|शैतान|खत्म कर",
+        r"\b(fool|die|kill|pathetic|weakling|kneel|ha+\s*ha+|destroy|dare you|insect|worthless)\b|मर जा|कमजोर|राक्षस|शैतान|खत्म कर|औकात",
         re.IGNORECASE,
     )
-    hero_re = re.compile(
-        r"(\"|“|”|\b(i'll|i will|my turn|watch me|let's go|never|stop)\b|मैं|मेरी बारी|रुक जा|अब देख)",
-        re.IGNORECASE,
+    shock_re = re.compile(r"(!\?|!\s*!|\b(impossible|what|no way|wait|really|actually)\b|क्या\?|असंभव|ये कैसे)", re.IGNORECASE)
+    sad_re = re.compile(r"\b(cry|tears|sorry|alone|lost|died|goodbye|broken|pain|miss)\b|रो|आंसू|अकेला|दर्द|खो दिया|अलविदा", re.IGNORECASE)
+    whisper_re = re.compile(r"\b(whisper|quiet|secret|shadow|behind you|hush|silent)\b|धीरे|राज|खामोश|पीछे देखो", re.IGNORECASE)
+    hype_re = re.compile(r"(!|\b(i'll|i will|my turn|watch me|let's go|unstoppable|power|level up)\b|मेरी बारी|अब देख|ताकत)", re.IGNORECASE)
+
+    cast_tuples: list[tuple[str, str, str]] = []
+    for idx, it in enumerate(sel.items):
+        if it.is_silent:
+            continue
+        if it.panel_id in cast_by_pid:
+            sn, sr, _em, _vd = cast_by_pid[it.panel_id]
+            cast_tuples.append((it.panel_id, sn, sr))
+            continue
+        pan = by_pid.get(it.panel_id)
+        txt = f"{it.narration_text or ''} {(pan.ocr_text if pan else '') or ''}".strip()
+        if villain_re.search(txt):
+            sn, sr, em, vd = "Villain", "villain", "villain", "cold menacing authority, slow dark weight"
+        elif female_q_re.search(txt) and female_hint_re.search(txt):
+            sn, sr, em, vd = "Female Lead", "female", "emotional", "expressive fragile human delivery"
+        elif whisper_re.search(txt):
+            sn, sr, em, vd = "Narrator", "narrator", "whisper", "hushed breathless suspense"
+        elif sad_re.search(txt):
+            sn, sr, em, vd = "Narrator", "narrator", "sad", "soft sorrowful tone, gentle pauses"
+        elif shock_re.search(txt):
+            sn, sr, em, vd = "Narrator", "narrator", "shock", "stunned disbelief, sharp energy lift"
+        elif hype_re.search(txt):
+            sn, sr, em, vd = "Hero", "hero", "hype", "bold confident punch, excited momentum"
+        elif idx == 0:
+            sn, sr, em, vd = "Narrator", "narrator", "dramatic", "gripping viral hook, cinematic weight"
+        else:
+            sn, sr, em, vd = "Narrator", "narrator", "neutral", "natural engaging storyteller cadence"
+        cast_by_pid[it.panel_id] = (sn, sr, em, vd)
+        cast_tuples.append((it.panel_id, sn, sr))
+
+    voice_map = _assign_role_voices_consistently(
+        cast_tuples,
+        base_voice=base_voice,
+        voice_engine=eng,
     )
 
     assignments: dict[str, str] = {}
     for it in sel.items:
         if it.is_silent:
             continue
-        pan = by_pid.get(it.panel_id)
-        txt = f"{it.narration_text or ''} {(pan.ocr_text if pan else '') or ''}".strip()
-        if villain_re.search(txt):
-            vo = v_villain
-            em = "angry"
-        elif female_re.search(txt):
-            vo = v_female
-            em = "neutral"
-        elif hero_re.search(txt):
-            vo = v_hero if base_voice != v_hero else v_villain
-            em = "hype"
-        else:
-            vo = ""  # Use global narrator voice
-            em = "neutral"
-
-        if (it.voice_override or "") != vo:
-            it.voice_override = vo or None
+        sn, sr, em, vd = cast_by_pid.get(it.panel_id, ("Narrator", "narrator", "neutral", ""))
+        vo = voice_map.get(it.panel_id, "")
+        if (it.voice_override or "") != vo or (it.emotion or "") != em or (it.voice_direction or "") != vd:
             it.audio_path = None
             it.audio_duration_s = 0.0
             it.word_timings = []
+        it.voice_override = vo or None
+        it.speaker_name = sn
+        it.speaker_role = sr
         it.emotion = em
-        assignments[it.panel_id] = vo or base_voice
+        it.voice_direction = vd
+        assignments[it.panel_id] = vo or pal["narrator"]
 
     saved_sel = save_selection(job_id, sel, cfg)
     slots, total_s = compute_selection_timeline_math(saved_sel.items)

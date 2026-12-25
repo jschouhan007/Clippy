@@ -24,6 +24,117 @@ _logger = get_logger("narration.providers.base")
 
 CancelCheckFn = Callable[[], bool]
 
+# Canonical expressive acting profiles shared across Fish Audio S3 Pro, HeyGen,
+# Kokoro ONNX, and Windows TTS. Speed & pitch vary delivery across every engine;
+# `fish_direction` gives Fish Audio S3 Pro vivid line-by-line acting cues;
+# `audio_fx` applies subtle natural EQ/dynamics so even non-instructed engines
+# sound distinct between whispers, villain threats, hype action, and heartbreak.
+EMOTION_PROFILES: dict[str, dict[str, Any]] = {
+    "neutral": {
+        "speed_mult": 1.00,
+        "pitch_semitones": 0.0,
+        "fish_direction": "Deliver naturally with engaging storyteller inflection and clear pacing.",
+        "audio_fx": "",
+    },
+    "hype": {
+        "speed_mult": 1.11,
+        "pitch_semitones": 0.6,
+        "fish_direction": "Deliver with explosive hype, punchy high energy, rising excitement, and sharp emphasis on key words.",
+        "audio_fx": "equalizer=f=3400:t=q:w=1.2:g=2.4,volume=1.4dB",
+    },
+    "angry": {
+        "speed_mult": 1.08,
+        "pitch_semitones": 0.25,
+        "fish_direction": "Deliver with fierce anger, gritty vocal tension, clipped aggressive consonants, and sharp intensity.",
+        "audio_fx": "equalizer=f=2400:t=q:w=1.1:g=2.8,acompressor=threshold=-22dB:ratio=3.2:attack=5:release=60,volume=1.8dB",
+    },
+    "shock": {
+        "speed_mult": 1.06,
+        "pitch_semitones": 0.8,
+        "fish_direction": "Deliver with sudden stunned shock, sharp gasp energy, wide pitch lift, and urgent disbelief.",
+        "audio_fx": "equalizer=f=3800:t=q:w=1.3:g=2.0,volume=1.0dB",
+    },
+    "dramatic": {
+        "speed_mult": 0.94,
+        "pitch_semitones": -0.45,
+        "fish_direction": "Deliver with cinematic movie-trailer weight, deliberate pauses, rising tension, and commanding gravitas.",
+        "audio_fx": "equalizer=f=130:t=q:w=1.1:g=2.4,equalizer=f=2900:t=q:w=1.3:g=1.4",
+    },
+    "mystery": {
+        "speed_mult": 0.93,
+        "pitch_semitones": -0.75,
+        "fish_direction": "Deliver in an eerie, suspenseful, hushed low tone with intrigued slow pacing and quiet tension.",
+        "audio_fx": "equalizer=f=150:t=q:w=1.2:g=2.0,highshelf=f=5500:g=-1.8",
+    },
+    "villain": {
+        "speed_mult": 0.91,
+        "pitch_semitones": -1.2,
+        "fish_direction": "Deliver coldly and menacingly like a ruthless anime villain — slow, calculating, dark smug authority.",
+        "audio_fx": "equalizer=f=115:t=q:w=1.0:g=3.0,equalizer=f=2800:t=q:w=1.4:g=1.2,acompressor=threshold=-20dB:ratio=2.8:attack=10:release=110",
+    },
+    "whisper": {
+        "speed_mult": 0.89,
+        "pitch_semitones": -0.35,
+        "fish_direction": "Deliver in a hushed, breathless, intimate whisper full of secrecy, suspense, or quiet dread.",
+        "audio_fx": "highpass=f=140,lowpass=f=5200,equalizer=f=3200:t=q:w=1.5:g=1.6,volume=-2.2dB",
+    },
+    "sad": {
+        "speed_mult": 0.88,
+        "pitch_semitones": -0.55,
+        "fish_direction": "Deliver softly with genuine sorrow, fragile vulnerability, gentle slowing pauses, and heartfelt emotion.",
+        "audio_fx": "highshelf=f=4500:g=-2.2,equalizer=f=220:t=q:w=1.1:g=1.6,volume=-1.0dB",
+    },
+    "emotional": {
+        "speed_mult": 0.92,
+        "pitch_semitones": -0.2,
+        "fish_direction": "Deliver with deep heartfelt emotion, warm sincerity, natural breathing pauses, and moving storytelling.",
+        "audio_fx": "equalizer=f=210:t=q:w=1.1:g=1.8,equalizer=f=3000:t=q:w=1.4:g=1.0",
+    },
+    "comedy": {
+        "speed_mult": 1.06,
+        "pitch_semitones": 0.45,
+        "fish_direction": "Deliver with playful witty comedic timing, deadpan-to-amused bounce, and lively sarcastic charm.",
+        "audio_fx": "equalizer=f=3100:t=q:w=1.2:g=1.6",
+    },
+}
+
+_EMOTION_ALIASES: dict[str, str] = {
+    "anger": "angry",
+    "furious": "angry",
+    "rage": "angry",
+    "sadness": "sad",
+    "heartbroken": "sad",
+    "cry": "sad",
+    "crying": "sad",
+    "fear": "whisper",
+    "scared": "whisper",
+    "terrified": "whisper",
+    "suspense": "mystery",
+    "eerie": "mystery",
+    "intense": "dramatic",
+    "epic": "dramatic",
+    "tense": "dramatic",
+    "excited": "hype",
+    "sarcastic": "comedy",
+    "funny": "comedy",
+    "warm": "emotional",
+    "dark": "villain",
+    "cold": "villain",
+    "menacing": "villain",
+    "surprised": "shock",
+}
+
+
+def resolve_emotion_key(emotion: str | None) -> str:
+    raw = re.sub(r"[^a-z]+", "", (emotion or "neutral").strip().lower())
+    if raw in EMOTION_PROFILES:
+        return raw
+    return _EMOTION_ALIASES.get(raw, "neutral")
+
+
+def resolve_emotion_profile(emotion: str | None) -> dict[str, Any]:
+    return EMOTION_PROFILES[resolve_emotion_key(emotion)]
+
 # Documented public preset defaults (never invent unknown IDs).
 # OpenRouter catalogue / custom voice reference mappings can be supplied via
 # VIRALCUT_TTS_VOICE_MAP_JSON='{"fish_audio":{"male_deep":"..."}, "heygen_openrouter":{"female_story":"nadine"}}'.
@@ -119,6 +230,8 @@ class TTSProviderAdapter(Protocol):
         settings: Settings,
         cancel_check: CancelCheckFn | None = None,
         language: str = "en",
+        emotion: str = "neutral",
+        voice_direction: str = "",
     ) -> ProviderAudioResult: ...
 
 

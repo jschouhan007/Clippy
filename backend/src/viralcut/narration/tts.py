@@ -13,7 +13,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -930,6 +929,8 @@ def synthesize_speech_with_timings(
     voice_id: NarratorVoiceId = "male_deep",
     language: SupportedLanguage | None = None,
     speed: float = 1.0,
+    emotion: str = "neutral",
+    voice_direction: str = "",
     cache_dir: Path | None = None,
     settings: Settings | None = None,
     providers: list[Any] | None = None,
@@ -990,9 +991,11 @@ def synthesize_speech_with_timings(
                         "voice_id": voice_id,
                         "language": resolved_lang,
                         "speed": round(clamped_speed, 3),
+                        "emotion": (emotion or "neutral").strip().lower(),
+                        "direction": (voice_direction or "").strip(),
                         "sr": 48000,
                         "ch": 2,
-                        "ver": "tts-v5-hi-voices",
+                        "ver": "tts-v6-expressive",
                     }
                 ),
                 length=16,
@@ -1061,10 +1064,15 @@ def synthesize_speech_with_timings(
                     }
                     try:
                         sig_params = inspect.signature(prov.synthesize_chunk).parameters
-                        if "language" in sig_params or any(
+                        has_var_kw = any(
                             p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-                        ):
+                        )
+                        if "language" in sig_params or has_var_kw:
                             synth_kwargs["language"] = resolved_lang
+                        if "emotion" in sig_params or has_var_kw:
+                            synth_kwargs["emotion"] = (emotion or "neutral").strip().lower()
+                        if "voice_direction" in sig_params or has_var_kw:
+                            synth_kwargs["voice_direction"] = (voice_direction or "").strip()
                     except Exception:
                         pass
 

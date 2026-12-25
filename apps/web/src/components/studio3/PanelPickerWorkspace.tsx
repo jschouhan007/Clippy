@@ -1201,6 +1201,9 @@ export function PanelPickerWorkspace({
       caption_text: string;
       voice_override: string;
       emotion: string;
+      speaker_name: string;
+      speaker_role: string;
+      voice_direction: string;
     }>
   ) => {
     if (!selection) return;
@@ -3190,11 +3193,16 @@ export function PanelPickerWorkspace({
                     >
                       <option value="">Tone: Keep</option>
                       <option value="neutral">Neutral</option>
-                      <option value="hype">Hype</option>
-                      <option value="dramatic">Dramatic</option>
-                      <option value="whisper">Whisper</option>
-                      <option value="sad">Sad</option>
-                      <option value="angry">Angry</option>
+                      <option value="hype">Hype (Fast + Punch)</option>
+                      <option value="angry">Angry (Gritty + Fierce)</option>
+                      <option value="shock">Shock / Reveal</option>
+                      <option value="dramatic">Dramatic (Heavy + Epic)</option>
+                      <option value="mystery">Mystery (Low + Tense)</option>
+                      <option value="villain">Villain (Cold + Deep)</option>
+                      <option value="whisper">Whisper (Hushed + Soft)</option>
+                      <option value="sad">Sad (Slow + Fragile)</option>
+                      <option value="emotional">Emotional (Heartfelt)</option>
+                      <option value="comedy">Comedy / Sarcastic</option>
                     </select>
                   </div>
 
@@ -3502,12 +3510,16 @@ export function PanelPickerWorkspace({
                       className="cf-input py-1 text-[11px] mt-0.5"
                     >
                       <option value="neutral">Neutral</option>
-                      <option value="hype">Hype (Faster + Punch)</option>
+                      <option value="hype">Hype (Fast + Punch)</option>
+                      <option value="angry">Angry (Gritty + Fierce)</option>
                       <option value="shock">Shock / Reveal</option>
-                      <option value="mystery">Mystery (Deeper)</option>
-                      <option value="villain">Villain (Cold / Deep)</option>
-                      <option value="emotional">Emotional (Slower)</option>
-                      <option value="comedy">Comedy</option>
+                      <option value="dramatic">Dramatic (Heavy + Epic)</option>
+                      <option value="mystery">Mystery (Low + Tense)</option>
+                      <option value="villain">Villain (Cold + Deep)</option>
+                      <option value="whisper">Whisper (Hushed + Soft)</option>
+                      <option value="sad">Sad (Slow + Fragile)</option>
+                      <option value="emotional">Emotional (Heartfelt)</option>
+                      <option value="comedy">Comedy / Sarcastic</option>
                     </select>
                   </div>
                   <div>
@@ -3533,6 +3545,63 @@ export function PanelPickerWorkspace({
                         handlePatchItem(activeItem.panel_id, { caption_text: e.target.value })
                       }
                       placeholder="Optional Roman Hinglish screen text"
+                      className="cf-input py-1 text-[11px] mt-0.5"
+                    />
+                  </div>
+                </div>
+                {/* Character Speaker Lock + Per-Line Acting Direction */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] text-cf-dim">Character / Speaker</label>
+                    <input
+                      type="text"
+                      value={activeItem.speaker_name || "Narrator"}
+                      onChange={(e) =>
+                        setSelection((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                items: prev.items.map((it) =>
+                                  it.panel_id === activeItem.panel_id
+                                    ? { ...it, speaker_name: e.target.value }
+                                    : it
+                                ),
+                              }
+                            : prev
+                        )
+                      }
+                      onBlur={(e) =>
+                        handlePatchItem(activeItem.panel_id, { speaker_name: e.target.value })
+                      }
+                      placeholder="Narrator, Hero, Villain..."
+                      className="cf-input py-1 text-[11px] mt-0.5"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="text-[10px] text-cf-dim">
+                      Acting / Delivery Direction <span className="text-cf-muted">(Fish S3 Pro reads directly)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={activeItem.voice_direction || ""}
+                      onChange={(e) =>
+                        setSelection((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                items: prev.items.map((it) =>
+                                  it.panel_id === activeItem.panel_id
+                                    ? { ...it, voice_direction: e.target.value }
+                                    : it
+                                ),
+                              }
+                            : prev
+                        )
+                      }
+                      onBlur={(e) =>
+                        handlePatchItem(activeItem.panel_id, { voice_direction: e.target.value })
+                      }
+                      placeholder="e.g. cold mocking smirk, slow pause / breathless panic whisper"
                       className="cf-input py-1 text-[11px] mt-0.5"
                     />
                   </div>

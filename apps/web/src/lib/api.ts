@@ -1472,6 +1472,9 @@ export const api = {
       caption_text: string;
       voice_override: string;
       emotion: string;
+      speaker_name: string;
+      speaker_role: string;
+      voice_direction: string;
     }>
   ) =>
     request<{
@@ -1732,6 +1735,7 @@ export const api = {
       is_silent?: boolean;
       voice_override?: string;
       emotion?: string;
+      voice_direction?: string;
     }
   ) =>
     request<{

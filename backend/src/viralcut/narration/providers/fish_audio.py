@@ -21,6 +21,7 @@ from viralcut.narration.providers.base import (
     CancelCheckFn,
     ProviderAudioResult,
     parse_retry_after,
+    resolve_emotion_profile,
     resolve_provider_voice,
 )
 from viralcut.narration.schemas import NarratorVoiceId
@@ -94,6 +95,8 @@ class FishAudioTTSProvider:
         settings: Settings,
         cancel_check: CancelCheckFn | None = None,
         language: str = "en",
+        emotion: str = "neutral",
+        voice_direction: str = "",
     ) -> ProviderAudioResult:
         if settings.local_only:
             raise ProviderConfigError("local_only=True blocks Fish Audio", provider_id=self.provider_id)
@@ -113,6 +116,8 @@ class FishAudioTTSProvider:
                 api_key=or_key,
                 cancel_check=cancel_check,
                 language=language,
+                emotion=emotion,
+                voice_direction=voice_direction,
             )
         raise ProviderConfigError("Neither VIRALCUT_FISH_API_KEY nor VIRALCUT_OPENROUTER_API_KEY is configured", provider_id=self.provider_id)
 
@@ -237,6 +242,8 @@ class FishAudioTTSProvider:
         api_key: str,
         cancel_check: CancelCheckFn | None = None,
         language: str = "en",
+        emotion: str = "neutral",
+        voice_direction: str = "",
     ) -> ProviderAudioResult:
         import httpx
 
@@ -255,16 +262,26 @@ class FishAudioTTSProvider:
             else ""
         )
         persona_entry = FISH_PERSONA_MAP.get(persona_key)
-        if persona_entry:
-            tone_hint = persona_entry[3]
-            if language == "hi" and "hindi" not in persona_key.lower():
-                tone_hint = f"{tone_hint} Speak in crisp natural Hindi (हिन्दी)."
-        else:
-            tone_hint = (
-                "Speak naturally in crisp conversational Hindi (हिन्दी) with engaging storyteller pacing."
-                if language == "hi"
-                else "Speak clearly with natural, engaging short-form storytelling pacing."
+        base_hint = (
+            persona_entry[3]
+            if persona_entry
+            else (
+                "Act as an expressive voice actor for a viral manhwa recap."
+                if language != "hi"
+                else "Speak naturally in crisp conversational Hindi (हिन्दी) as an expressive voice actor."
             )
+        )
+        emo_prof = resolve_emotion_profile(emotion)
+        emo_dir = str(emo_prof.get("fish_direction") or "").strip()
+        custom_dir = (voice_direction or "").strip()
+        hint_parts = [base_hint]
+        if emo_dir:
+            hint_parts.append(emo_dir)
+        if custom_dir:
+            hint_parts.append(f"Acting note: {custom_dir}.")
+        if language == "hi" and "hindi" not in base_hint.lower():
+            hint_parts.append("Speak strictly in natural conversational Hindi (हिन्दी) with authentic emotion.")
+        tone_hint = " ".join(p for p in hint_parts if p).strip()
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",

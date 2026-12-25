@@ -1653,6 +1653,13 @@ def bulk_patch_selection_items_route(
                 item.audio_duration_s = 0.0
                 item.word_timings = []
             item.emotion = clean_em
+        if body.voice_direction is not None:
+            clean_vd = body.voice_direction.strip()
+            if clean_vd != item.voice_direction:
+                item.audio_path = None
+                item.audio_duration_s = 0.0
+                item.word_timings = []
+            item.voice_direction = clean_vd
 
     if updated_count == 0:
         raise HTTPException(status_code=404, detail="None of the requested panel_ids are in the selection.")
@@ -1720,6 +1727,17 @@ def patch_selection_item_route(
             item.audio_duration_s = 0.0
             item.word_timings = []
         item.emotion = clean_em
+    if body.speaker_name is not None:
+        item.speaker_name = body.speaker_name.strip() or "Narrator"
+    if body.speaker_role is not None:
+        item.speaker_role = body.speaker_role.strip().lower() or "narrator"
+    if body.voice_direction is not None:
+        clean_vd = body.voice_direction.strip()
+        if clean_vd != item.voice_direction:
+            item.audio_path = None
+            item.audio_duration_s = 0.0
+            item.word_timings = []
+        item.voice_direction = clean_vd
 
     saved = save_selection(job_id, sel, settings)
     slots, total_s = compute_selection_timeline_math(saved.items)

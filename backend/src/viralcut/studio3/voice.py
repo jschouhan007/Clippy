@@ -33,7 +33,12 @@ from viralcut.core.logging import get_logger
 from viralcut.core.resources import get_cpu_thread_budget, low_priority_worker_context
 from viralcut.core.schemas import TranscriptWord
 from viralcut.narration.schemas import NarratorVoiceId
-from viralcut.narration.providers.base import FISH_VOICE_PERSONAS, HEYGEN_FREE_VOICES
+from viralcut.narration.providers.base import (
+    FISH_VOICE_PERSONAS,
+    HEYGEN_FREE_VOICES,
+    resolve_emotion_key,
+    resolve_emotion_profile,
+)
 from viralcut.narration.tts import (
     list_narrator_voices,
     probe_wav_duration,
@@ -223,17 +228,27 @@ def _trim_tts_silence_wav(wav_path: Path, threshold_db: float = -44.0, pad_sec: 
         pass
 
 
-def _apply_pitch_shift_wav(src_wav: Path, dst_wav: Path, pitch_semitones: float) -> None:
-    """Duration-invariant pitch shift via FFmpeg asetrate + atempo."""
+def _apply_pitch_shift_wav(
+    src_wav: Path,
+    dst_wav: Path,
+    pitch_semitones: float,
+    emotion_audio_fx: str = "",
+) -> None:
+    """Duration-invariant pitch shift + subtle emotion EQ/dynamics shaping via FFmpeg."""
     st = max(-6.0, min(6.0, float(pitch_semitones)))
-    if abs(st) < 0.15:
+    fx_clean = (emotion_audio_fx or "").strip().strip(",")
+    if abs(st) < 0.15 and not fx_clean:
         if src_wav != dst_wav:
             dst_wav.write_bytes(src_wav.read_bytes())
         return
-    factor = 2.0 ** (st / 12.0)
-    inv_tempo = 1.0 / factor
-    # Chain atempo cleanly within FFmpeg 0.5..2.0 bounds
-    afilter = f"asetrate=48000*{factor:.5f},aresample=48000,atempo={inv_tempo:.5f}"
+    parts: list[str] = []
+    if abs(st) >= 0.15:
+        factor = 2.0 ** (st / 12.0)
+        inv_tempo = 1.0 / factor
+        parts.append(f"asetrate=48000*{factor:.5f},aresample=48000,atempo={inv_tempo:.5f}")
+    if fx_clean:
+        parts.append(fx_clean)
+    afilter = ",".join(parts)
     run_ffmpeg(
         [
             "-hide_banner", "-loglevel", "error", "-y",
@@ -329,6 +344,7 @@ def synthesize(
     voice: str = "male_deep",
     speed: float = 1.04,
     emotion: str = "neutral",
+    voice_direction: str = "",
     pitch_semitones: float = 0.0,
     language: Studio3Language = "en",
     preferred_provider: str | None = None,
@@ -349,8 +365,12 @@ def synthesize(
     eff_voice: NarratorVoiceId = (
         voice if voice in valid_voices else ("male_deep" if "male_deep" in valid_voices else next(iter(valid_voices)))  # type: ignore[assignment]
     )
-    eff_speed = max(0.75, min(1.50, float(speed) * _EMOTION_SPEED_MULT.get((emotion or "").lower(), 1.0)))
-    eff_pitch = max(-6.0, min(6.0, float(pitch_semitones)))
+    emo_key = resolve_emotion_key(emotion)
+    emo_prof = resolve_emotion_profile(emo_key)
+    clean_dir = (voice_direction or "").strip()
+    eff_speed = max(0.75, min(1.50, float(speed) * float(emo_prof["speed_mult"])))
+    eff_pitch = max(-6.0, min(6.0, float(pitch_semitones) + float(emo_prof["pitch_semitones"])))
+    emo_audio_fx = str(emo_prof.get("audio_fx") or "")
     # Use Hindi TTS whenever Hindi is selected OR text contains Devanagari characters
     tts_lang = "hi" if (language == "hi" or contains_devanagari(spoken_text)) else "en"
     if isinstance(eff_voice, str) and eff_voice.startswith("heygen:"):
@@ -360,19 +380,21 @@ def synthesize(
     else:
         pref_prov = None if (not preferred_provider or preferred_provider == "auto") else preferred_provider
 
-    # Line-level Studio 3 WAV + JSON cache (includes pitch + pronunciation + engine)
+    # Line-level Studio 3 WAV + JSON cache (includes emotion + acting direction + pitch + pronunciation)
     cache_key = short_hash(
         hash_dict(
             {
                 "spoken": spoken_text,
                 "display": clean_display,
                 "voice": eff_voice,
+                "emotion": emo_key,
+                "direction": clean_dir,
                 "speed": round(eff_speed, 3),
                 "pitch": round(eff_pitch, 2),
                 "lang": language,
                 "tts_lang": tts_lang,
                 "provider": pref_prov or "auto",
-                "ver": "s3_v2_hi",
+                "ver": "s3_v3_expressive",
             }
         ),
         length=14,
@@ -407,11 +429,13 @@ def synthesize(
             voice_id=eff_voice,
             language=tts_lang,  # type: ignore[arg-type]
             speed=eff_speed,
+            emotion=emo_key,
+            voice_direction=clean_dir,
             settings=cfg,
             preferred_provider=pref_prov,
             cancel_check=cancel_check,
         )
-        _apply_pitch_shift_wav(raw_tmp, cached_wav, eff_pitch)
+        _apply_pitch_shift_wav(raw_tmp, cached_wav, eff_pitch, emotion_audio_fx=emo_audio_fx)
         _trim_tts_silence_wav(cached_wav)
         dur = probe_wav_duration(cached_wav)
 

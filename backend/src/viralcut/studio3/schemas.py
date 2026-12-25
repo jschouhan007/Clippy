@@ -769,6 +769,9 @@ class PanelSelectionItem(BaseModel):
     caption_text: str = ""
     voice_override: str | None = None
     emotion: str = "neutral"
+    speaker_name: str = "Narrator"
+    speaker_role: str = "narrator"
+    voice_direction: str = ""
     audio_path: str | None = None
     audio_duration_s: float = Field(default=0.0, ge=0.0)
     word_timings: list[ScriptWordTiming] = Field(default_factory=list)
@@ -855,6 +858,9 @@ class PickerSelectionItemPatchRequest(BaseModel):
     caption_text: str | None = None
     voice_override: str | None = None
     emotion: str | None = None
+    speaker_name: str | None = None
+    speaker_role: str | None = None
+    voice_direction: str | None = None
 
 
 class PickerBulkPatchRequest(BaseModel):
@@ -868,6 +874,7 @@ class PickerBulkPatchRequest(BaseModel):
     is_silent: bool | None = None
     voice_override: str | None = None
     emotion: str | None = None
+    voice_direction: str | None = None
 
 
 class StripAutoPickRequest(BaseModel):
