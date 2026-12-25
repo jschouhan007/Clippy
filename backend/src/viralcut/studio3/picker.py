@@ -522,6 +522,61 @@ _FALLBACK_BRIDGES_HINGLISH: tuple[str, ...] = (
 )
 
 
+def _sanitize_script_spacing(
+    text: str,
+    *,
+    protected_names: list[str] | None = None,
+) -> str:
+    """Fix glued punctuation/case joins and OCR spacing artifacts while preserving exact character names."""
+    out = re.sub(r"\s+", " ", (text or "").strip())
+    if not out:
+        return out
+
+    # Temporarily shield exact protected names so camelCase / special spellings stay untouched
+    shields: dict[str, str] = {}
+    for i, name in enumerate(sorted({n.strip() for n in (protected_names or []) if len(n.strip()) >= 2}, key=len, reverse=True)):
+        if name in out:
+            tok = f"__CCNAME_{i}__"
+            shields[tok] = name
+            out = out.replace(name, tok)
+
+    # Space after sentence/clause punctuation when glued directly to the next word (skip decimals & keep ellipses intact)
+    out = re.sub(r"([,;!?।])([^\s\"'”’)\]}.,;!?।])", r"\1 \2", out)
+    out = re.sub(r"(\.{3,})(?=[A-Za-z\u0900-\u097f])", r"\1 ", out)
+    out = re.sub(r"([A-Za-z\u0900-\u097f])\.(?=[A-Za-z\u0900-\u097f])", r"\1. ", out)
+    # Fix missing space around em-dash joins like word—word -> word — word (when tight)
+    out = re.sub(r"(\S)—(\S)", r"\1 — \2", out)
+    # Split obvious lowercase+Uppercase glued English words (e.g. 'waitWhat' -> 'wait What')
+    out = re.sub(r"([a-z]{2,})([A-Z][a-z])", r"\1 \2", out)
+    # Collapse duplicate commas/semicolons & extra spaces before punctuation
+    out = re.sub(r",\s*,+", ",", out)
+    out = re.sub(r"\s+([,.;!?।])", r"\1", out)
+    out = re.sub(r"\s+", " ", out).strip()
+
+    for tok, orig in shields.items():
+        out = out.replace(tok, orig)
+    return out
+
+
+def _extract_protected_names(user_names_raw: str, entries: dict[str, _RawPickerNarrationItem]) -> list[str]:
+    names: list[str] = []
+    if user_names_raw:
+        for chunk in re.split(r"[,;\n/|]+", user_names_raw):
+            clean = chunk.strip()
+            # Handle 'Name (alias)' or 'Name: desc' gracefully by keeping the name token too
+            clean_head = re.split(r"[:(\[]", clean, maxsplit=1)[0].strip()
+            if len(clean_head) >= 2 and clean_head.lower() not in {"narrator", "hero", "villain"}:
+                names.append(clean_head)
+            if len(clean) >= 2 and clean != clean_head:
+                names.append(clean)
+    for ent in entries.values():
+        sn = (ent.speaker_name or "").strip()
+        if len(sn) >= 2 and sn.lower() not in {"narrator", "hero", "villain", "character"}:
+            names.append(sn)
+    # Preserve order while deduping
+    return list(dict.fromkeys(names))
+
+
 def _norm_narration_sig(text: str) -> str:
     return re.sub(r"\W+", " ", (text or "").strip().lower()).strip()
 
@@ -711,7 +766,8 @@ def generate_selection_narration(
         f"8. {names_rule}\n"
         "9. If a panel has is_silent=true, set narration to empty string \"\". If a non-silent panel has no text, write a unique atmospheric beat connecting the previous and next panels.\n"
         "10. STRICT ANTI-DUPLICATE RULE: Every single selected panel MUST have a UNIQUE, completely distinct narration line tailored to THAT panel's exact moment/OCR/crop position! NEVER repeat, copy, or slightly paraphrase the same sentence across two panels — even if two panels share similar OCR or are consecutive visual cuts, move the story forward (setup -> reaction -> escalation -> reveal).\n"
-        '11. Return strictly valid JSON: {"items":[{"panel_id":"p001","speaker_name":"Narrator","speaker_role":"narrator","emotion":"dramatic","voice_direction":"low gripping hook with pause","narration":"..."}]}. Every target panel_id MUST appear once in order.'
+        "11. CLEAN SPACING & PRONUNCIATION: Always put proper single spaces between EVERY word (NEVER merge/glue words together like 'thehero' or 'rightnow' or 'whatisthis'). Keep exact character names untouched.\n"
+        '12. Return strictly valid JSON: {"items":[{"panel_id":"p001","speaker_name":"Narrator","speaker_role":"narrator","emotion":"dramatic","voice_direction":"low gripping hook with pause","narration":"..."}]}. Every target panel_id MUST appear once in order.'
         f"{extra_block}\n"
     )
     user_prompt = (
@@ -836,7 +892,66 @@ def generate_selection_narration(
                             mapped_entries[entry.panel_id] = entry
                             seen_ok.append(clean_n)
 
+        # AI Proofread & Word-Spacing Refinement Pass (fixes glued/connected words & stiff phrasing, keeps names verbatim!)
+        protected_names = _extract_protected_names(eff_names, mapped_entries)
+        refine_payload = [
+            {
+                "panel_id": pid,
+                "speaker_name": mapped_entries[pid].speaker_name,
+                "speaker_role": mapped_entries[pid].speaker_role,
+                "emotion": mapped_entries[pid].emotion,
+                "voice_direction": mapped_entries[pid].voice_direction,
+                "narration": _sanitize_script_spacing(mapped_entries[pid].narration, protected_names=protected_names),
+            }
+            for pid in expected_ids
+            if pid in mapped_entries and mapped_entries[pid].narration.strip()
+        ]
+        if refine_payload and not cfg.local_only:
+            names_shield = (
+                f"PROTECTED CHARACTER NAMES (DO NOT rename, translate, split, merge, or alter spelling!): {json.dumps(protected_names, ensure_ascii=False)}\n"
+                if protected_names
+                else "Keep EVERY proper character name exactly as spelled in the input — NEVER rename, split, or alter names!\n"
+            )
+            refine_sys = (
+                "You are a perfectionist voiceover script editor and proofreader for viral Manhwa Shorts.\n"
+                f"{_lang_directive(eff_lang)}\n"
+                "YOUR JOB:\n"
+                "1. Separate ANY merged, glued, or connected words into clean properly spaced words (e.g. 'theherodraws' -> 'the hero draws', 'rightnow' -> 'right now', 'cantbelieve' -> 'can't believe', 'whatisthis' -> 'what is this', glued Hindi words -> properly spaced Hindi words).\n"
+                "2. Fix awkward phrasing, typos, broken grammar, and leftover OCR glitches so every line sounds 100% natural, punchy, and smooth when spoken aloud by TTS.\n"
+                f"3. {names_shield}"
+                "4. Keep EVERY panel_id, speaker_name, speaker_role, emotion, and voice_direction EXACTLY as given.\n"
+                "5. Keep every line UNIQUE (never merge two panels or repeat a sentence). Preserve natural punctuation pauses (..., —, !, ?).\n"
+                '6. Return strictly valid JSON: {"items":[{"panel_id":"...","speaker_name":"...","speaker_role":"...","emotion":"...","voice_direction":"...","narration":"..."}]}.'
+            )
+            ref_res = _call_script_llm(
+                sys_prompt=refine_sys,
+                user_prompt=f"Refine and fix word spacing on these lines:\n{json.dumps(refine_payload, ensure_ascii=False)}",
+                settings=cfg,
+                schema_cls=_RawPickerNarrationList,
+            )
+            if ref_res is not None:
+                ref_seen: list[str] = []
+                for entry in ref_res[0].items:
+                    pid = entry.panel_id
+                    if pid not in mapped_entries or pid not in expected_ids:
+                        continue
+                    polished = _sanitize_script_spacing(entry.narration, protected_names=protected_names)[:360]
+                    if not polished:
+                        continue
+                    if eff_lang == "hi" and not contains_devanagari(polished):
+                        continue
+                    # Never let the editor introduce a duplicate or wipe a character name that was present before
+                    orig_line = mapped_entries[pid].narration
+                    if any(nm in orig_line and nm not in polished for nm in protected_names):
+                        continue
+                    if _is_duplicate_narration(polished, ref_seen):
+                        continue
+                    mapped_entries[pid].narration = polished
+                    ref_seen.append(polished)
+
     from viralcut.narration.providers.base import resolve_emotion_key
+
+    protected_names_final = _extract_protected_names(eff_names, mapped_entries)
 
     # Assign locked distinct voices per character across the entire selection
     cast_tuples: list[tuple[str, str, str]] = []
@@ -868,7 +983,10 @@ def generate_selection_narration(
             continue
         pan = panel_by_id.get(it.panel_id)
         ent = mapped_entries.get(it.panel_id)
-        nar = ent.narration.strip()[:360] if ent is not None else ""
+        nar = _sanitize_script_spacing(
+            ent.narration.strip()[:360] if ent is not None else "",
+            protected_names=protected_names_final,
+        )
         if (not nar or _is_duplicate_narration(nar, used_final_lines)) and pan is not None:
             nar = _fallback_panel_narration(
                 pan,
